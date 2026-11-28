@@ -155,8 +155,8 @@ Without a display the window tests (`platform.native_*`, `integration.native_pla
 Debian 13 (trixie) container, no Nix, rootless Docker, build user uid 1000. Run with
 `DOCKER_HOST=unix:///run/user/1000/docker.sock tools/verify-non-nix.sh --tmpfs-size 12g`.
 
-Date: 2026-11-28. Source: `origin/main` at `8ca8a99` plus the change set that introduced this page (the
-working tree of that change; the page itself was written after the run).
+Date: 2026-11-28 (first run, `origin/main` at `8ca8a99` plus the change set that introduced this page) and
+2026-11-29 (rerun with the Draco Adapter of #475, branch `feat/draco-adapter` at commit `7d3f281`, same command).
 
 | Component | Version found |
 | --- | --- |
@@ -168,13 +168,16 @@ working tree of that change; the page itself was written after the run).
 | VulkanMemoryAllocator | 3.2.1 (`libvulkan-memory-allocator-dev` 3.2.1+dfsg-1) |
 | stb | `libstb-dev` 0.0~git20241109.5c20573+ds-1, found by the search |
 | cgltf | revision `85cd623`, from `tools/fetch-deps.sh` |
+| Draco | `libdraco-dev` 1.5.6+dfsg-3+b3 (headers, static and shared library, `draco-config.cmake` in `/usr/lib/x86_64-linux-gnu/cmake/draco`), found by `find_package(draco CONFIG)` with no variable; the build used `draco::draco_static` |
 | Vulkan device and layer | Mesa lavapipe 25.0.7 (LLVM 19.1.7, Vulkan 1.4.305), `vulkan-validationlayers` 1.4.309.0-1 |
 | Display | Xvfb through `xvfb-run` (1280x1024x24) |
 
 Configuration: Debug, `-DTERREATE_BUILD_DOCS=OFF`, `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR` and
-`-DTERREATE_CGLTF_INCLUDE_DIR` as in the commands above, `VULKAN_SDK` exported for the package test. Result:
-configure and build succeeded (203 build steps, no environment variable other than `VULKAN_SDK` for the
-package test); CTest ran 95 tests: **93 passed, 2 skipped, 0 failed, 0 BLOCKED**. This includes the window
+`-DTERREATE_CGLTF_INCLUDE_DIR` as in the commands above, `VULKAN_SDK` exported for the package test. Result of
+the rerun with Draco: configure and build succeeded (216 build steps); CTest ran 100 tests: **98 passed, 2
+skipped, 0 failed, 0 BLOCKED**, including `adapter.asset_draco`, `adapter.asset_gltf_cgltf_draco`,
+`cmake.component_matrix` and `cmake.package_smoke` against Debian's Draco 1.5.6. The first run (before the Draco
+Adapter) had 203 build steps and 95 tests, 93 passed, 2 skipped. The run includes the window
 tests (`platform.native_*`, `integration.native_platform_graphics`, `integration.two_window_swapchain`,
 `example.triangle`), which passed under Xvfb, and `cmake.component_matrix` and `cmake.package_smoke`. The two
 skips, with the reason each test prints:
