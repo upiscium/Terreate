@@ -15,6 +15,7 @@ add_library(terreate_asset STATIC
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
+  include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
   include/terreate/asset/image_data.hpp
   include/terreate/asset/mip_chain.hpp

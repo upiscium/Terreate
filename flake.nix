@@ -40,6 +40,10 @@
           # The directory that contains cgltf.h (the root of the pinned flake
           # input); read by the AdapterAssetGltfCgltf configure step.
           CGLTF_INCLUDE = "${cgltf}";
+          # The directory that contains draco-config.cmake (nixpkgs installs it in
+          # share/cmake/draco); read by the AdapterAssetDraco configure step. Draco is a
+          # compiled library, so unlike stb and cgltf the installed package needs it again.
+          DRACO_DIR = "${pkgs.draco}/share/cmake/draco";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -79,6 +83,10 @@
             glm
             spdlog
             stbHeaders
+
+            # Draco (Apache-2.0): the backend of the optional AdapterAssetDraco component
+            # (#475); its draco_encoder tool makes the test fixtures (tests/tools).
+            draco
 
             # Shader and SPIR-V authoring/inspection tools.
             shader-slang

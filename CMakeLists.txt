@@ -131,6 +131,50 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF
   "Build the optional Terreate cgltf Adapter (decodes glTF 2.0 and GLB to Asset ModelData)"
   ${_terreate_adapter_asset_gltf_cgltf_default})
+# The Draco Adapter (#475) decodes Draco-compressed triangle meshes into an Asset MeshData.
+# Unlike stb_image and cgltf, Draco is a compiled library: it is linked privately into the
+# Adapter's static library, and the installed package therefore needs it again when the
+# Adapter is requested (see TerreateConfig.cmake.in). Where it comes from, in order: the cache
+# variable TERREATE_DRACO_DIR, the environment variable DRACO_DIR (the project devShell sets
+# it; both name the directory that contains draco-config.cmake), then a standard
+# find_package(draco CONFIG) search (CMAKE_PREFIX_PATH, system prefixes). The first one that
+# is set decides: a set but wrong value is an error, never a fall-through to another Draco.
+set(TERREATE_DRACO_DIR "" CACHE PATH
+  "Directory that contains draco-config.cmake (AdapterAssetDraco build input)")
+set(_terreate_draco_target "")
+if(NOT "${TERREATE_DRACO_DIR}" STREQUAL "")
+  set(_terreate_draco_source "TERREATE_DRACO_DIR")
+  set(_terreate_draco_dir "${TERREATE_DRACO_DIR}")
+elseif(DEFINED ENV{DRACO_DIR} AND NOT "$ENV{DRACO_DIR}" STREQUAL "")
+  set(_terreate_draco_source "DRACO_DIR")
+  set(_terreate_draco_dir "$ENV{DRACO_DIR}")
+endif()
+if(DEFINED _terreate_draco_dir)
+  if(EXISTS "${_terreate_draco_dir}/draco-config.cmake")
+    find_package(draco CONFIG QUIET NO_DEFAULT_PATH PATHS "${_terreate_draco_dir}")
+  else()
+    set(_terreate_draco_invalid_source "${_terreate_draco_source}")
+  endif()
+else()
+  find_package(draco CONFIG QUIET)
+endif()
+# The static library is preferred: the Adapter's decode guard derives from Draco's decoder
+# classes, whose symbols a shared library need not export.
+if(TARGET draco::draco_static)
+  set(_terreate_draco_target draco::draco_static)
+elseif(TARGET draco::draco)
+  set(_terreate_draco_target draco::draco)
+endif()
+# On by default only when Asset is on and Draco was found. Asking for it without Asset, or
+# without Draco, is a configure error below, never a silent correction.
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_draco_target}" STREQUAL "")
+  set(_terreate_adapter_asset_draco_default ON)
+else()
+  set(_terreate_adapter_asset_draco_default OFF)
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_DRACO
+  "Build the optional Terreate Draco Adapter (decodes Draco-compressed meshes to Asset MeshData)"
+  ${_terreate_adapter_asset_draco_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -597,6 +641,29 @@ if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
   message(STATUS "cgltf include directory: ${_terreate_cgltf_include_dir}")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON requires "
+      "TERREATE_BUILD_ASSET=ON; Terreate does not enable a component implicitly. "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  if(DEFINED _terreate_draco_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON needs draco-config.cmake, but "
+      "${_terreate_draco_invalid_source} does not name a directory that contains it. "
+      "Fix it, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  if("${_terreate_draco_target}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON needs Draco (find_package(draco CONFIG)), "
+      "which was not found. Set TERREATE_DRACO_DIR (or the environment variable DRACO_DIR) "
+      "to the directory that contains draco-config.cmake, add Draco's prefix to "
+      "CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  message(STATUS "Draco: ${_terreate_draco_target} (${draco_DIR})")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -638,6 +705,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
   add_subdirectory(adapters/asset-gltf-cgltf)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+  add_subdirectory(adapters/asset-draco)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -1417,6 +1487,34 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     endif()
   endif()
 
+  # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
+  # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
+  # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
+  # or linker-specific mechanism.
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    add_executable(terreate_adapter_asset_draco_tests
+      tests/test_adapter_asset_draco.cpp)
+    target_link_libraries(terreate_adapter_asset_draco_tests PRIVATE
+      Terreate::AdapterAssetDraco)
+    terreate_configure_target(terreate_adapter_asset_draco_tests)
+    add_test(NAME adapter.asset_draco COMMAND terreate_adapter_asset_draco_tests)
+    set_tests_properties(adapter.asset_draco PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_draco: draco=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_draco: (assertion=FAIL|.*BLOCKED)")
+    if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
+      add_executable(terreate_adapter_asset_gltf_cgltf_draco_tests
+        tests/test_adapter_asset_gltf_cgltf_draco.cpp)
+      target_link_libraries(terreate_adapter_asset_gltf_cgltf_draco_tests PRIVATE
+        Terreate::AdapterAssetGltfCgltf Terreate::AdapterAssetDraco)
+      terreate_configure_target(terreate_adapter_asset_gltf_cgltf_draco_tests)
+      add_test(NAME adapter.asset_gltf_cgltf_draco
+        COMMAND terreate_adapter_asset_gltf_cgltf_draco_tests)
+      set_tests_properties(adapter.asset_gltf_cgltf_draco PROPERTIES
+        PASS_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_draco: gltf-draco=PASS"
+        FAIL_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_draco: (assertion=FAIL|.*BLOCKED)")
+    endif()
+  endif()
+
   # #279 part 1: a MeshData becomes Graphics buffers and upload items. `plan` is
   # CPU only; the GPU test needs the validation layer and a device, and fails
   # (never passes) without the layer. No linker or platform mechanism is used.
@@ -1591,6 +1689,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_CGLTF_INCLUDE_DIR=${_terreate_cgltf_include_dir}")
   endif()
+  if(DEFINED draco_DIR AND NOT "${draco_DIR}" STREQUAL "" AND NOT "${_terreate_draco_target}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_DRACO_DIR=${draco_DIR}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -1683,6 +1785,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetGltfCgltfTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    export(TARGETS terreate_adapter_asset_draco
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetDracoTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -1768,6 +1875,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
     install(EXPORT TerreateAdapterAssetGltfCgltfTargets
       FILE TerreateAdapterAssetGltfCgltfTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    install(EXPORT TerreateAdapterAssetDracoTargets
+      FILE TerreateAdapterAssetDracoTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()
