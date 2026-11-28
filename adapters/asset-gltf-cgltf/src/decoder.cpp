@@ -43,6 +43,8 @@ constexpr std::uint64_t parse_bytes_per_input_byte = 64;
 constexpr std::size_t report_cap = 64;
 // At most this many distinct extension names are collected from the objects of a file.
 constexpr std::size_t extension_name_cap = 256;
+// The one extension the Adapter implements, and only while a Draco decoder is bound.
+constexpr std::string_view draco_extension_name = "KHR_draco_mesh_compression";
 
 constexpr std::uint32_t glb_magic = 0x46546C67U;      // "glTF"
 constexpr std::uint32_t glb_json_chunk = 0x4E4F534AU; // "JSON"
@@ -64,7 +66,8 @@ public:
     case GltfDecodeError::unsupported_version:
       return "the glTF version is not 2.x";
     case GltfDecodeError::unsupported_required_extension:
-      return "the glTF requires an extension this adapter does not implement";
+      return "the glTF requires an extension this adapter does not implement (or "
+             "KHR_draco_mesh_compression without a bound Draco decoder)";
     case GltfDecodeError::missing_resolver:
       return "the glTF refers to an external resource and no resolver is bound";
     case GltfDecodeError::missing_image_decoder:
@@ -81,6 +84,10 @@ public:
       return "the decoded geometry and images exceed the decoded size limit";
     case GltfDecodeError::out_of_memory:
       return "an allocation failed or the parser's memory budget was exceeded";
+    case GltfDecodeError::draco_decoder_failed:
+      return "the Draco decoder threw an exception";
+    case GltfDecodeError::draco_mismatch:
+      return "a Draco-compressed primitive does not agree with its decoded mesh";
     }
     return "unknown glTF decode error";
   }
@@ -710,8 +717,10 @@ struct ImageUse {
 class Decoder {
 public:
   Decoder(const asset::DecodeInput &input, asset::ResourceResolverView resolver,
-          ImageDecoderView image_decoder, const GltfDecodeOptions &options)
-      : input_(input), resolver_(resolver), image_decoder_(image_decoder), options_(options),
+          ImageDecoderView image_decoder, const GltfDecodeOptions &options,
+          DracoDecoderView draco_decoder)
+      : input_(input), resolver_(resolver), image_decoder_(image_decoder),
+        draco_decoder_(draco_decoder), options_(options),
         session_(resolver, options.limits, input.source, options.references),
         reporter_(input.source.name) {}
 
@@ -749,6 +758,9 @@ private:
                       std::vector<AttributePlan> &plans) -> bool;
   auto readStream(const AttributePlan &plan, std::size_t vertex_count, const std::string &path)
       -> terreate::Result<asset::AttributeStream>;
+  auto decodeDraco(const cgltf_primitive &primitive, const std::vector<AttributePlan> &plans,
+                   std::vector<bool> &decoded, asset::MeshData &mesh, const std::string &path,
+                   const std::string &pointer) -> terreate::Result<std::size_t>;
   auto readIndices(const cgltf_accessor &accessor, std::size_t vertex_count,
                    const std::string &path) -> terreate::Result<asset::IndexBuffer>;
   auto locate(const cgltf_accessor &accessor, std::size_t element_size, const std::string &path)
@@ -771,6 +783,7 @@ private:
   const asset::DecodeInput &input_;
   asset::ResourceResolverView resolver_;
   ImageDecoderView image_decoder_;
+  DracoDecoderView draco_decoder_;
   const GltfDecodeOptions &options_;
   asset::ResolveSession session_;
   Reporter reporter_;
@@ -851,17 +864,29 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
   for (std::size_t i = 0; i < gltf_->extensions_used_count; ++i)
     native_.extensions_used.push_back(text(gltf_->extensions_used[i]));
 
-  if (gltf_->extensions_required_count > 0) {
-    std::string names;
-    for (std::size_t i = 0; i < gltf_->extensions_required_count && i < 8; ++i) {
+  // A required extension that the Adapter implements is accepted: only Draco, and only while a
+  // Draco decoder is bound.
+  std::string names;
+  std::size_t refused = 0;
+  for (std::size_t i = 0; i < gltf_->extensions_required_count; ++i) {
+    const std::string name = text(gltf_->extensions_required[i]);
+    if (name == draco_extension_name && draco_decoder_)
+      continue;
+    if (++refused <= 8) {
       if (!names.empty())
         names += ", ";
-      names += text(gltf_->extensions_required[i]);
+      names += name;
     }
-    if (gltf_->extensions_required_count > 8)
+  }
+  if (refused > 0) {
+    if (refused > 8)
       names += ", ...";
     return fail(GltfDecodeError::unsupported_required_extension,
-                "extensionsRequired lists " + names + "; this adapter implements no extension");
+                "extensionsRequired lists " + names +
+                    "; this adapter implements no such extension" +
+                    (names.find(draco_extension_name) != std::string::npos
+                         ? " (KHR_draco_mesh_compression needs a bound Draco decoder)"
+                         : ""));
   }
   return {};
 }
@@ -1016,12 +1041,16 @@ void Decoder::reportExtensions() {
     }
   }
 
-  // extensionsUsed names every extension the file uses; the adapter implements none of them.
+  // extensionsUsed names every extension the file uses; the adapter implements only Draco, and
+  // only while a Draco decoder is bound.
   for (const std::string &name : native_.extensions_used)
     extension_names_.try_emplace(name, "extensionsUsed");
-  for (const auto &[name, where] : extension_names_)
+  for (const auto &[name, where] : extension_names_) {
+    if (name == draco_extension_name && draco_decoder_)
+      continue; // implemented while a Draco decoder is bound
     reporter_.unsupported(
         Finding{"extension", name, "the extension is not implemented (" + where + ")", where});
+  }
   if (extension_overflow_ > 0)
     reporter_.unsupported(Finding{
         "extension", "(further)",
@@ -1502,6 +1531,152 @@ auto Decoder::closeLineLoop(asset::MeshData &mesh, std::size_t vertex_count,
   return {};
 }
 
+// Decodes the Draco data of a primitive through the application's decoder and checks the result
+// against the accessors, which must match the decompressed data (the extension says so). The
+// streams of the attributes the extension lists and the indices go into `mesh`; `decoded` marks
+// the plans that were served. Everything the callable returns is untrusted: counts, shapes and
+// every index are checked here, and the decoded size is charged to the budget.
+auto Decoder::decodeDraco(const cgltf_primitive &primitive, const std::vector<AttributePlan> &plans,
+                          std::vector<bool> &decoded, asset::MeshData &mesh,
+                          const std::string &path, const std::string &pointer)
+    -> terreate::Result<std::size_t> {
+  const cgltf_draco_mesh_compression &extension = primitive.draco_mesh_compression;
+  const std::string where = path + ".extensions.KHR_draco_mesh_compression";
+  if (extension.buffer_view == nullptr)
+    return fail(GltfDecodeError::draco_mismatch, where + " has no bufferView");
+  if (primitive.indices == nullptr)
+    return fail(GltfDecodeError::draco_mismatch,
+                path + " is Draco-compressed but has no indices accessor to check the decoded "
+                       "faces against");
+
+  asset::CompressedMeshRequest request;
+  std::vector<std::size_t> served; // plan index of each requested attribute
+  bool has_position = false;
+  for (std::size_t k = 0; k < extension.attributes_count; ++k) {
+    const cgltf_attribute &entry = extension.attributes[k];
+    const std::string name = text(entry.name);
+    std::size_t found = plans.size();
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+      if (plans[i].name == name)
+        found = i;
+    }
+    if (found == plans.size()) {
+      bool in_primitive = false;
+      for (std::size_t i = 0; i < primitive.attributes_count; ++i)
+        in_primitive = in_primitive || text(primitive.attributes[i].name) == name;
+      if (!in_primitive)
+        return fail(GltfDecodeError::draco_mismatch,
+                    where + " lists " + name + ", which is not an attribute of the primitive");
+      continue; // JOINTS_n, WEIGHTS_n, custom: not kept, already reported by planAttributes
+    }
+    if (decoded[found])
+      return fail(GltfDecodeError::draco_mismatch, where + " lists " + name + " twice");
+    decoded[found] = true;
+    served.push_back(found);
+    has_position = has_position || plans[found].key.semantic == asset::AttributeSemantic::position;
+    request.attributes.push_back(asset::CompressedMeshAttribute{
+        plans[found].key, static_cast<std::uint32_t>(entry.data - gltf_->accessors), name});
+  }
+  if (!has_position)
+    return fail(GltfDecodeError::draco_mismatch, where + " does not list POSITION");
+
+  auto bytes = viewBytes(extension.buffer_view, where + ".bufferView");
+  if (!bytes)
+    return std::unexpected(std::move(bytes.error()));
+  request.input.bytes = *bytes;
+  request.input.source = asset::SourceIdentity{input_.source.name + "#" + path, input_.source.base};
+  request.topology = asset::PrimitiveTopology::triangle_list;
+  request.limits = options_.limits;
+  request.geometry_limits = options_.compressed_mesh_limits;
+  const std::uint64_t remaining =
+      options_.max_decoded_bytes > decoded_bytes_ ? options_.max_decoded_bytes - decoded_bytes_ : 0;
+  request.geometry_limits.max_decoded_bytes =
+      std::min(request.geometry_limits.max_decoded_bytes, remaining);
+
+  terreate::Result<asset::CompressedMeshResult> result =
+      std::unexpected(terreate::Error{make_error_code(GltfDecodeError::draco_decoder_failed)});
+  try {
+    result = draco_decoder_.decode(request);
+  } catch (const std::bad_alloc &) {
+    throw;
+  } catch (const std::exception &error) {
+    return fail(GltfDecodeError::draco_decoder_failed,
+                where + ": the Draco decoder threw: " + error.what());
+  } catch (...) {
+    return fail(GltfDecodeError::draco_decoder_failed,
+                where + ": the Draco decoder threw a non-standard exception");
+  }
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+
+  asset::MeshData &geometry = result->mesh;
+  const asset::AttributeStream *position = geometry.positions();
+  if (geometry.topology != asset::PrimitiveTopology::triangle_list || position == nullptr)
+    return fail(GltfDecodeError::draco_mismatch,
+                where + ": the decoded mesh is not a triangle list with positions");
+  const std::size_t vertices = position->count;
+  const std::size_t index_count = geometry.indexCount();
+  const asset::CompressedMeshLimits &limits = options_.compressed_mesh_limits;
+  if (vertices == 0 || vertices > limits.max_vertices || index_count == 0 ||
+      index_count > limits.max_indices || index_count % 3 != 0)
+    return fail(GltfDecodeError::draco_mismatch,
+                where + ": the decoded mesh has " + std::to_string(vertices) + " vertices and " +
+                    std::to_string(index_count) + " indices, which is not a valid or allowed size");
+  if (primitive.indices->count != index_count)
+    return fail(GltfDecodeError::draco_mismatch,
+                path + ": the indices accessor has " + std::to_string(primitive.indices->count) +
+                    " element(s), the decoded mesh has " + std::to_string(index_count));
+
+  std::uint64_t charged = static_cast<std::uint64_t>(index_count) *
+                          static_cast<std::uint64_t>(asset::byteSize(geometry.indexType()));
+  for (const std::size_t i : served) {
+    const AttributePlan &plan = plans[i];
+    if (plan.accessor->count != vertices)
+      return fail(GltfDecodeError::draco_mismatch, path + ": " + plan.name + " has " +
+                                                       std::to_string(plan.accessor->count) +
+                                                       " element(s), the decoded mesh has " +
+                                                       std::to_string(vertices) + " vertices");
+    const asset::AttributeStream *stream = geometry.find(plan.key);
+    if (stream == nullptr || stream->count != vertices || !stream->sizeConsistent() ||
+        stream->components() != componentsOf(plan.accessor->type))
+      return fail(GltfDecodeError::draco_mismatch,
+                  where + ": the decoded mesh has no valid stream for " + plan.name);
+    charged += stream->data.size();
+  }
+  // Every index, whatever the callable says, must be a vertex.
+  const auto indices_ok = [vertices](const auto &list) {
+    return std::all_of(list.begin(), list.end(), [vertices](auto value) {
+      return static_cast<std::size_t>(value) < vertices;
+    });
+  };
+  if (const auto *narrow = std::get_if<std::vector<std::uint16_t>>(&geometry.indices)) {
+    if (!indices_ok(*narrow))
+      return fail(GltfDecodeError::draco_mismatch, where + ": a decoded index is not a vertex");
+  } else if (const auto *wide = std::get_if<std::vector<std::uint32_t>>(&geometry.indices)) {
+    if (!indices_ok(*wide))
+      return fail(GltfDecodeError::draco_mismatch, where + ": a decoded index is not a vertex");
+  }
+  if (auto done = charge(charged, where); !done)
+    return std::unexpected(std::move(done.error()));
+
+  for (const std::size_t i : served)
+    mesh.attributes.push_back(std::move(*geometry.find(plans[i].key)));
+  mesh.indices = std::move(geometry.indices);
+  for (asset::DecodeDiagnostic &diagnostic : result->diagnostics)
+    reporter_.note(Note{diagnostic.severity, std::move(diagnostic.code),
+                        std::move(diagnostic.message),
+                        diagnostic.location.path.empty() ? pointer : diagnostic.location.path});
+  for (asset::UnsupportedFeature &feature : result->unsupported)
+    reporter_.unsupported(Finding{std::move(feature.kind), std::move(feature.name),
+                                  std::move(feature.detail), pointer});
+  reporter_.note(
+      Note{asset::DecodeSeverity::info, "gltf.draco.decoded",
+           path + " was decoded from KHR_draco_mesh_compression: " + std::to_string(vertices) +
+               " vertices, " + std::to_string(index_count / 3) + " triangles",
+           pointer});
+  return vertices;
+}
+
 auto Decoder::buildPrimitive(std::size_t mesh_index, std::size_t primitive_index,
                              const cgltf_primitive &primitive)
     -> terreate::Result<std::optional<asset::ModelPrimitive>> {
@@ -1517,9 +1692,21 @@ auto Decoder::buildPrimitive(std::size_t mesh_index, std::size_t primitive_index
                 path + " has a mode that is not a glTF mode, the primitive is skipped", pointer});
     return std::optional<asset::ModelPrimitive>{};
   }
-  if (primitive.has_draco_mesh_compression) {
+  const bool draco = primitive.has_draco_mesh_compression != 0;
+  if (draco && !draco_decoder_) {
     reporter_.unsupported(Finding{"compression", "KHR_draco_mesh_compression",
-                                  path + " is Draco-compressed, the primitive is skipped",
+                                  path + " is Draco-compressed and no Draco decoder is bound, the "
+                                         "primitive is skipped",
+                                  pointer});
+    return std::optional<asset::ModelPrimitive>{};
+  }
+  // The extension allows TRIANGLES and TRIANGLE_STRIP, but does not say how the decoded faces
+  // form a strip, so only the triangle list is decoded; nothing is guessed.
+  if (draco && primitive.type != cgltf_primitive_type_triangles) {
+    reporter_.unsupported(Finding{"compression", "KHR_draco_mesh_compression",
+                                  path + " is Draco-compressed in a mode other than TRIANGLES "
+                                         "(the extension does not define how the decoded faces "
+                                         "form a strip), the primitive is skipped",
                                   pointer});
     return std::optional<asset::ModelPrimitive>{};
   }
@@ -1537,20 +1724,7 @@ auto Decoder::buildPrimitive(std::size_t mesh_index, std::size_t primitive_index
                                       " morph target(s) are not kept; the base geometry is",
                                   pointer});
 
-  // The position accessor defines the vertex count; every other stream must match it.
-  const AttributePlan *position = nullptr;
-  for (const AttributePlan &plan : plans) {
-    if (plan.key.semantic == asset::AttributeSemantic::position)
-      position = &plan;
-  }
-  if (position == nullptr || position->accessor->count == 0 ||
-      position->accessor->count > std::numeric_limits<std::uint32_t>::max())
-    return fail(GltfDecodeError::invalid_accessor,
-                path + ": the position accessor is empty or has more than 2^32 - 1 elements");
-  const auto vertex_count = static_cast<std::size_t>(position->accessor->count);
-
-  asset::MeshData mesh;
-  mesh.topology = *topology;
+  // Every kept attribute must have the type its semantic allows (cheap, before any decoding).
   for (const AttributePlan &plan : plans) {
     const auto semantic = plan.key.semantic;
     const std::size_t components = componentsOf(plan.accessor->type);
@@ -1563,12 +1737,40 @@ auto Decoder::buildPrimitive(std::size_t mesh_index, std::size_t primitive_index
     if (!shape_ok)
       return fail(GltfDecodeError::invalid_accessor,
                   path + ": " + plan.name + " has a type its semantic does not allow");
-    auto stream = readStream(plan, vertex_count, pointer);
+  }
+
+  asset::MeshData mesh;
+  mesh.topology = *topology;
+  std::vector<bool> decoded(plans.size(), false);
+  std::size_t vertex_count = 0;
+  if (draco) {
+    // The decoded mesh defines the vertex count and the indices; accessors must agree with it.
+    auto vertices = decodeDraco(primitive, plans, decoded, mesh, path, pointer);
+    if (!vertices)
+      return std::unexpected(std::move(vertices.error()));
+    vertex_count = *vertices;
+  } else {
+    // The position accessor defines the vertex count; every other stream must match it.
+    const AttributePlan *position = nullptr;
+    for (const AttributePlan &plan : plans) {
+      if (plan.key.semantic == asset::AttributeSemantic::position)
+        position = &plan;
+    }
+    if (position == nullptr || position->accessor->count == 0 ||
+        position->accessor->count > std::numeric_limits<std::uint32_t>::max())
+      return fail(GltfDecodeError::invalid_accessor,
+                  path + ": the position accessor is empty or has more than 2^32 - 1 elements");
+    vertex_count = static_cast<std::size_t>(position->accessor->count);
+  }
+  for (std::size_t i = 0; i < plans.size(); ++i) {
+    if (decoded[i])
+      continue; // came from the Draco data
+    auto stream = readStream(plans[i], vertex_count, pointer);
     if (!stream)
       return std::unexpected(std::move(stream.error()));
     mesh.attributes.push_back(std::move(*stream));
   }
-  if (primitive.indices != nullptr) {
+  if (!draco && primitive.indices != nullptr) {
     auto indices = readIndices(*primitive.indices, vertex_count, pointer);
     if (!indices)
       return std::unexpected(std::move(indices.error()));
@@ -2047,10 +2249,10 @@ auto make_error_code(GltfDecodeError error) noexcept -> std::error_code {
 }
 
 auto decodeGltf(const asset::DecodeInput &input, asset::ResourceResolverView resolver,
-                ImageDecoderView image_decoder, const GltfDecodeOptions &options)
-    -> terreate::Result<GltfDecodeResult> {
+                ImageDecoderView image_decoder, const GltfDecodeOptions &options,
+                DracoDecoderView draco_decoder) -> terreate::Result<GltfDecodeResult> {
   try {
-    Decoder decoder{input, resolver, image_decoder, options};
+    Decoder decoder{input, resolver, image_decoder, options, draco_decoder};
     return decoder.run();
   } catch (const std::bad_alloc &) {
     return std::unexpected(terreate::Error{make_error_code(GltfDecodeError::out_of_memory)});

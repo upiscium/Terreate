@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <terreate/asset/compressed_mesh.hpp>
 #include <terreate/asset/decode.hpp>
 #include <terreate/asset/image_data.hpp>
 #include <terreate/asset/model_data.hpp>
@@ -27,16 +28,21 @@
 /// through the application's `asset::ResourceResolverView` (never through a file or a socket of
 /// the Adapter), glTF images are decoded to `asset::ImageData` by an application-provided
 /// callable (`ImageDecoderView`; the stb_image Adapter's `decodeImage` can be wrapped as that
-/// callable), no GPU resource is created, no thread is started and no global state is kept.
+/// callable), no GPU resource is created, no thread is started and no global state is kept. A
+/// primitive compressed with `KHR_draco_mesh_compression` is decoded by an application-provided
+/// callable too (`DracoDecoderView`; the Draco Adapter's `decodeDracoMesh` can be wrapped as it):
+/// this Adapter depends neither on the Draco Adapter nor on Draco.
 ///
 /// Supported: scenes, nodes (TRS or matrix) and the hierarchy, meshes and primitives
 /// (POSITION, NORMAL, TANGENT, TEXCOORD_n, COLOR_n, indices, every glTF mode: points, lines,
 /// line strip, line loop (closed into a line strip), triangles, triangle strip and triangle fan),
-/// materials (core metallic-roughness, alpha mode and cutoff, double sided, normal, occlusion and
-/// emissive textures with texcoord sets), textures, samplers and images. Everything else the file
+/// `KHR_draco_mesh_compression` (only when a Draco decoder is bound; mode triangles), materials
+/// (core metallic-roughness, alpha mode and cutoff, double sided, normal, occlusion and emissive
+/// textures with texcoord sets), textures, samplers and images. Everything else the file
 /// contains (animations, skins, morph targets, cameras, lights, extensions, extras, other
 /// attributes, a primitive with an unknown mode) is listed in `asset::ModelData::unsupported` and
-/// in the diagnostics, never dropped silently, and a file that *requires* an extension is refused.
+/// in the diagnostics, never dropped silently, and a file that *requires* an extension is refused
+/// (`KHR_draco_mesh_compression` counts as implemented only while a Draco decoder is bound).
 namespace terreate::adapter::asset_gltf_cgltf {
 
 /// The container the input was in.
@@ -117,6 +123,56 @@ public:
   }
 };
 
+/// A small, non-owning, synchronous view of an application-provided Draco decoder, for
+/// `KHR_draco_mesh_compression`.
+///
+/// Like ImageDecoderView: the bound target (an object with `operator()` or any callable object)
+/// is borrowed, must outlive this view and every call, and binding allocates nothing. The target
+/// is called as `Result<asset::CompressedMeshResult>(const asset::CompressedMeshRequest &)`; its
+/// errors are returned by the glTF decoder unchanged and an exception is reported as
+/// GltfDecodeError::draco_decoder_failed. The Draco Adapter's `decodeDracoMesh` has exactly
+/// that signature, so the wrapping is a one-line callable (see the architecture page).
+class DracoDecoderView {
+private:
+  using Callback = terreate::Result<asset::CompressedMeshResult> (*)(
+      const asset::CompressedMeshRequest &, void *);
+
+  constexpr DracoDecoderView(Callback callback, void *state) noexcept
+      : callback_(callback), state_(state) {}
+
+  template <typename Target>
+  static auto invoke(const asset::CompressedMeshRequest &request, void *state)
+      -> terreate::Result<asset::CompressedMeshResult> {
+    return std::invoke(*static_cast<Target *>(state), request);
+  }
+
+  Callback callback_ = nullptr;
+  void *state_ = nullptr;
+
+public:
+  /// An unbound view: Draco-compressed primitives are skipped and reported as unsupported, and a
+  /// file that requires `KHR_draco_mesh_compression` is refused.
+  constexpr DracoDecoderView() noexcept = default;
+
+  /// Binds a borrowed callable object without allocating or taking ownership.
+  template <typename Target>
+    requires std::is_object_v<Target> && std::is_same_v<Target, std::remove_cv_t<Target>> &&
+             std::is_invocable_r_v<terreate::Result<asset::CompressedMeshResult>, Target &,
+                                   const asset::CompressedMeshRequest &>
+  [[nodiscard]] static constexpr DracoDecoderView bind(Target &target) noexcept {
+    return DracoDecoderView{&invoke<Target>, static_cast<void *>(std::addressof(target))};
+  }
+
+  /// Whether a decoder is bound.
+  [[nodiscard]] constexpr explicit operator bool() const noexcept { return callback_ != nullptr; }
+
+  /// Calls the bound decoder. Must only be called when bound (check `operator bool`).
+  [[nodiscard]] auto decode(const asset::CompressedMeshRequest &request) const
+      -> terreate::Result<asset::CompressedMeshResult> {
+    return callback_(request, state_);
+  }
+};
+
 /// The options of one decode. Plain data with documented defaults.
 struct GltfDecodeOptions {
   /// The resource limits: input size, node, mesh and primitive counts, hierarchy depth, the
@@ -142,6 +198,11 @@ struct GltfDecodeOptions {
   /// reference check unless `references.allowed_schemes` lists `data`, in which case the
   /// resolver is asked for it.
   bool embedded_data_uris = true;
+  /// The geometry limits handed to the Draco decoder for each compressed primitive (vertices,
+  /// indices, attributes and the estimated decoded bytes; the decoded bytes are further capped
+  /// by what is left of `max_decoded_bytes`). The decoder checks them before it decodes.
+  /// Default: `asset::CompressedMeshLimits{}`.
+  asset::CompressedMeshLimits compressed_mesh_limits{};
 };
 
 /// What the decoder found in the file's header, kept as plain data (the escape hatch). The same
@@ -159,7 +220,7 @@ struct GltfSourceInfo {
   /// `asset.copyright`, when present.
   std::string copyright{};
   /// The names listed in `extensionsUsed`, in file order. All of them are reported as
-  /// unsupported (the Adapter implements none).
+  /// unsupported, except `KHR_draco_mesh_compression` while a Draco decoder is bound.
   std::vector<std::string> extensions_used{};
 };
 
@@ -200,8 +261,10 @@ enum class GltfDecodeError : std::uint8_t {
   /// `asset.version` is missing or is not 2.x, or `asset.minVersion` is above 2.0, or the GLB
   /// container version is not 2.
   unsupported_version,
-  /// The file lists an extension in `extensionsRequired`; the Adapter implements none, so it
-  /// refuses instead of decoding something other than the author meant. The detail names it.
+  /// The file lists an extension in `extensionsRequired` that the Adapter does not implement
+  /// (it implements only `KHR_draco_mesh_compression`, and only while a Draco decoder is
+  /// bound), so it refuses instead of decoding something other than the author meant. The
+  /// detail names it.
   unsupported_required_extension,
   /// An external buffer or image is referenced and no resolver is bound. The detail names the
   /// reference.
@@ -225,6 +288,14 @@ enum class GltfDecodeError : std::uint8_t {
   /// An allocation failed, or the parser's memory budget (16 MiB plus 64 bytes per input byte)
   /// was exceeded.
   out_of_memory,
+  /// The Draco decoder threw an exception (its own errors are returned unchanged).
+  draco_decoder_failed,
+  /// A Draco-compressed primitive does not agree with its decoded mesh: the extension data is
+  /// not valid (no compressed buffer view, no POSITION, a name that is not an attribute of the
+  /// primitive), an accessor count differs from the decoded vertex or index count, the
+  /// primitive has no indices accessor, or the decoded mesh lacks or mis-shapes a requested
+  /// stream. The detail names the primitive and the numbers.
+  draco_mismatch,
 };
 
 /// The category of GltfDecodeError codes (name "terreate.adapter.asset_gltf_cgltf").
@@ -237,7 +308,8 @@ enum class GltfDecodeError : std::uint8_t {
 /// `input.source` is the identity of the bytes: its `base` is the directory against which the
 /// relative URIs of external buffers and images resolve (see `asset::makeSourceIdentity`).
 /// `resolver` may be unbound when the file has no external resource; `image_decoder` may be
-/// unbound when the file has no image. Both are borrowed for the call.
+/// unbound when the file has no image; `draco_decoder` may be unbound when the file has no
+/// Draco-compressed primitive (see DracoDecoderView). All are borrowed for the call.
 ///
 /// The order is fixed and every step that can reject does so before the next allocates: the
 /// input size (`asset::checkInputSize`), the container (a GLB header and its chunks are checked
@@ -260,8 +332,8 @@ enum class GltfDecodeError : std::uint8_t {
 /// call (the result owns everything and does not borrow it).
 [[nodiscard]] auto
 decodeGltf(const asset::DecodeInput &input, asset::ResourceResolverView resolver = {},
-           ImageDecoderView image_decoder = {}, const GltfDecodeOptions &options = {})
-    -> terreate::Result<GltfDecodeResult>;
+           ImageDecoderView image_decoder = {}, const GltfDecodeOptions &options = {},
+           DracoDecoderView draco_decoder = {}) -> terreate::Result<GltfDecodeResult>;
 
 } // namespace terreate::adapter::asset_gltf_cgltf
 
