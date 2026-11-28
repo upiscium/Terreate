@@ -40,6 +40,7 @@ something else on the system.
 | VulkanMemoryAllocator | Graphics | 3.2.1 verified (the Nix shell has 3.3.0); an older minimum is not determined | `find_package(VulkanMemoryAllocator CONFIG)` (provides `GPUOpen::VulkanMemoryAllocator`) | `libvulkan-memory-allocator-dev` (3.2.1) | |
 | stb (`stb_image.h`) | `AdapterAssetImageStb` only | the header at any 2.x revision that builds (Debian: 2024-11-09) | cache variable `TERREATE_STB_INCLUDE_DIR`, else environment variable `STB_INCLUDE`, else a search for `stb_image.h` (also below an `stb` directory) | `libstb-dev` (installs `/usr/include/stb/stb_image.h`, found by the search) | A private build input of that one library, never a package dependency. Without it the Adapter is off by default |
 | cgltf (`cgltf.h`) | `AdapterAssetGltfCgltf` only | the pinned revision `85cd623` (flake.lock) | cache variable `TERREATE_CGLTF_INCLUDE_DIR`, else environment variable `CGLTF_INCLUDE`, else a search for `cgltf.h` (also below a `cgltf` directory) | **Not packaged** | Use `tools/fetch-deps.sh cgltf`. A private build input, like stb. Without it the Adapter is off by default |
+| Draco (libdraco) | `AdapterAssetDraco` only | 1.5.6 verified (Debian), 1.5.7 in the Nix shell; older not determined | cache variable `TERREATE_DRACO_DIR` (the directory that contains `draco-config.cmake`), else environment variable `DRACO_DIR`, else `find_package(draco CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | `libdraco-dev` (1.5.6; headers, static and shared libraries and `draco-config.cmake`, found without a variable) | Unlike stb and cgltf a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(draco CONFIG)`) only for the `AdapterAssetDraco` component. Without it the Adapter is off by default |
 | Vulkan ICD for the tests | GPU tests | Vulkan 1.3 device | the Vulkan loader | `mesa-vulkan-drivers` (Mesa lavapipe, a software device) | Any real driver works as well |
 | Khronos validation layer | GPU tests | any recent | the Vulkan loader (`VK_LAYER_PATH` if you installed it privately) | `vulkan-validationlayers` | Some tests fail without it; see below |
 | X server (optional) | window tests | any | `DISPLAY` | `xvfb`, `xauth` (run under `xvfb-run`) | Without a display the window tests report SKIP |
@@ -52,7 +53,8 @@ Not needed by the build: the shader tools of the Nix shell (Slang, shaderc, glsl
 `spdlog` (the verified Debian build installs none of them).
 
 An installed Terreate is checked by `cmake/TerreateConfig.cmake.in`: it runs `find_package(Vulkan)`,
-`find_package(VulkanMemoryAllocator CONFIG)` and `find_package(glfw3 3.4 CONFIG)` for the components requested,
+`find_package(VulkanMemoryAllocator CONFIG)`, `find_package(glfw3 3.4 CONFIG)` and (only for
+`AdapterAssetDraco`) `find_package(draco CONFIG)` for the components requested,
 and compiles a small probe against the `Vulkan::Vulkan` include directories to check that they hold Vulkan-Hpp
 complete and new enough for Terreate's public headers. It does not read `TERREATE_VULKAN_HEADERS_INCLUDE_DIR`
 or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides such headers (see the note about
@@ -64,7 +66,7 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 # Packages (root). Everything except cgltf and the Vulkan-Hpp headers comes from Debian.
 apt-get install --no-install-recommends \
   build-essential cmake ninja-build pkg-config git ca-certificates curl \
-  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
+  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libdraco-dev \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
 # cgltf and Vulkan-Headers 1.4.350: explicit download, pinned commit, SHA-256 checked before use.
@@ -102,13 +104,17 @@ Notes:
 - Graphics fails closed at configure time without an explicit Vulkan-Hpp directory (the cache variable above or
   `VULKAN_HEADERS_INCLUDE`), and again if the directory does not hold complete Vulkan-Hpp headers new enough for
   Terreate. A Core-only, Asset-only or Graphics-off configure needs neither.
-- stb needs no variable when `libstb-dev` is installed. The cgltf and stb Adapters turn themselves off by default
-  when their header is not found; asking for one explicitly without its header is a configure error.
+- stb needs no variable when `libstb-dev` is installed, nor does Draco when `libdraco-dev` is (its
+  `draco-config.cmake` is in a system prefix). The cgltf, stb and Draco Adapters turn themselves off by default
+  when their dependency is not found; asking for one explicitly without it is a configure error. A Draco in a
+  private prefix is given as `-DTERREATE_DRACO_DIR=<prefix>/lib/cmake/draco` (or `share/cmake/draco`), or through
+  `CMAKE_PREFIX_PATH`.
 - If a directory is also the compiler's own system include directory (`/usr/include` for Vulkan-Hpp on a
   distribution whose headers are new enough), pass it the same way: `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=/usr/include`.
 - Package and matrix tests (`cmake.package_smoke`, `cmake.component_matrix`) start their own configures; they
-  receive the Vulkan-Hpp, stb and cgltf directories from the parent configure, so the cache variables are enough
-  for those three.
+  receive the Vulkan-Hpp, stb, cgltf and Draco directories from the parent configure, so the cache variables are
+  enough for those four; the package test hands the Draco directory to its consumers as `draco_DIR`. (Your own
+  consumer of the installed package finds Draco through `CMAKE_PREFIX_PATH`, `draco_DIR` or the system, like GLFW.)
 - An **installed** Terreate, and the external consumer that `cmake.package_smoke` builds, find Vulkan through
   `find_package(Vulkan)`, not through the Terreate variable. If the Vulkan headers that `FindVulkan` sees first
   (usually `/usr/include`) are older than 1.4.321, as on Debian 13, point it at the newer ones: for the test run
