@@ -12,15 +12,16 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_CGLTF_INCLUDE_DIR and TERREATE_TEST_DRACO_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
-# configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE and
-# CGLTF_INCLUDE, so publish each passed value there. Under Nix they are the values
+# configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
+# CGLTF_INCLUDE and DRACO_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
-    "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR")
+    "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
+    "DRACO_DIR;TERREATE_TEST_DRACO_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -46,7 +47,7 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # case passes the option explicitly), and `ARGV10` = DEFAULT_OPTION leaves the Adapter's
 # option unset so that its own default decides. `ARGV11` and `ARGV12` do the same for the cgltf
 # Adapter (#278): its expected presence (default: present when Asset is built) and
-# DEFAULT_OPTION.
+# DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -88,6 +89,14 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV11}" STREQUAL "")
     set(_expect_gltf "${ARGV11}")
   endif()
+  if("${_asset}" STREQUAL "ON")
+    set(_expect_draco ON)
+  else()
+    set(_expect_draco OFF)
+  endif()
+  if(NOT "${ARGV13}" STREQUAL "")
+    set(_expect_draco "${ARGV13}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -113,6 +122,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_GRAPHICS=${_expect_asset_graphics}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_IMAGE_STB=${_expect_adapter}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}"
+    "-DTERREATE_EXPECT_ADAPTER_ASSET_DRACO=${_expect_draco}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -122,6 +132,9 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV12}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}")
+  endif()
+  if(NOT "${ARGV14}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_DRACO=${_expect_draco}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -717,3 +730,100 @@ terreate_matrix_expect_gltf_adapter_error(gltf_adapter_bad_environment ON ""
   "CGLTF_INCLUDE=${_terreate_matrix_root}/no-such-cgltf")
 terreate_matrix_expect_gltf_adapter_error(gltf_adapter_cgltf_not_found ON ""
   "needs cgltf.h, which was not found" --unset=CGLTF_INCLUDE)
+
+# The Draco Adapter (#475): the build input is the Draco of the project devShell (DRACO_DIR, the
+# directory of draco-config.cmake; the matrix never fetches anything). Unlike stb_image and
+# cgltf, Draco is a compiled library, so the cases also check that the Adapter links it
+# privately and that no other component sees it.
+if(NOT DEFINED ENV{DRACO_DIR} OR "$ENV{DRACO_DIR}" STREQUAL "" OR
+   NOT EXISTS "$ENV{DRACO_DIR}/draco-config.cmake")
+  message(FATAL_ERROR
+    "the Draco Adapter cases require Draco's package directory (DRACO_DIR)")
+endif()
+terreate_matrix_case(adapter_asset_draco AdapterAssetDraco ON OFF OFF)
+terreate_matrix_case(adapter_asset_draco_with_graphics AdapterAssetDraco ON ON ON)
+# The trailing arguments are, in order: integration expectation (ARGV5), extra definition,
+# Asset, Asset-Graphics expectation, stb expectation (ARGV9), stb DEFAULT_OPTION, cgltf
+# expectation (ARGV11), cgltf DEFAULT_OPTION, Draco expectation (ARGV13), Draco DEFAULT_OPTION.
+set(_s "")
+terreate_matrix_case(draco_adapter_off Asset ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(draco_adapter_without_gltf_adapter AdapterAssetDraco ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(gltf_adapter_without_draco_adapter AdapterAssetGltfCgltf ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(draco_adapter_default_on AdapterAssetDraco ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" ON DEFAULT_OPTION)
+terreate_matrix_case(draco_adapter_default_without_draco Asset ON OFF OFF
+  "${_s}" "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/no-such-draco" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_case(draco_adapter_default_without_asset Core ON OFF OFF
+  "${_s}" "${_s}" OFF "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+
+# The options and the diagnostics of an unsatisfiable Draco Adapter request name Draco.
+function(terreate_matrix_expect_draco_adapter_error name asset expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME), -D definitions, or
+  # the marker NO_PACKAGE_SEARCH, which disables find_package(draco).
+  set(_environment)
+  set(_disable_search)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _disable_search "${_extra}")
+    elseif("${_extra}" STREQUAL "NO_PACKAGE_SEARCH")
+      list(APPEND _disable_search -DCMAKE_DISABLE_FIND_PACKAGE_draco=ON)
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=${asset}
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=ON
+    ${_disable_search})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR "${name}: the unsatisfiable Draco Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_draco_adapter_error(draco_adapter_without_asset OFF
+  "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON requires TERREATE_BUILD_ASSET=ON")
+terreate_matrix_expect_draco_adapter_error(draco_adapter_without_draco ON
+  "needs draco-config.cmake, but TERREATE_DRACO_DIR does not name a directory that contains it"
+  "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/no-such-draco")
+terreate_matrix_expect_draco_adapter_error(draco_adapter_bad_environment ON
+  "needs draco-config.cmake, but DRACO_DIR does not name a directory that contains it"
+  "DRACO_DIR=${_terreate_matrix_root}/no-such-draco")
+# Not found at all: the variable is unset and the package search is disabled, so no ambient
+# Draco (a system prefix, CMAKE_PREFIX_PATH) can satisfy it.
+terreate_matrix_expect_draco_adapter_error(draco_adapter_draco_not_found ON
+  "needs Draco \\(find_package\\(draco CONFIG\\)\\), which was not found"
+  --unset=DRACO_DIR NO_PACKAGE_SEARCH)

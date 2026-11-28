@@ -24,6 +24,7 @@ echo "libvulkan-dev (loader and distribution headers; the headers are too old fo
 echo "Vulkan-Hpp headers used: $vulkan_headers_dir (VK_HEADER_VERSION $(sed -n 's/^#define VK_HEADER_VERSION \([0-9]*\)$/\1/p' "$vulkan_headers_dir/vulkan/vulkan_core.h"))"
 echo "VulkanMemoryAllocator: $(dpkg-query -W -f='${Version}' libvulkan-memory-allocator-dev)"
 echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
+echo "Draco: $(dpkg-query -W -f='${Version}' libdraco-dev)"
 echo "mesa-vulkan-drivers (lavapipe): $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "vulkan-validationlayers: $(dpkg-query -W -f='${Version}' vulkan-validationlayers)"
 echo "cgltf: ${cgltf_dir:-NOT FOUND}"

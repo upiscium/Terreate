@@ -10,14 +10,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Toolchain: GCC/g++, CMake, Ninja, ccache (optional), pkg-config.
 # Libraries: GLFW (+ its X11/Wayland development packages as dependencies),
-# Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb.
+# Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb,
+# Draco (libdraco-dev: headers, a static and a shared library and draco-config.cmake, found by
+# find_package(draco CONFIG) without any variable).
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libdraco-dev \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*
