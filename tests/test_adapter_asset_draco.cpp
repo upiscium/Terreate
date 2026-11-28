@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <set>
 #include <string>
 #include <utility>
@@ -481,17 +482,22 @@ void errorCategory() {
 
 } // namespace
 
-int main() noexcept {
-  headers();
-  decodesTriangle();
-  decodesQuad();
-  decodesQuantized();
-  decodesCube();
-  determinism();
-  requestErrors();
-  hostileCounts();
-  hostileBytes();
-  errorCategory();
+int main() {
+  try {
+    headers();
+    decodesTriangle();
+    decodesQuad();
+    decodesQuantized();
+    decodesCube();
+    determinism();
+    requestErrors();
+    hostileCounts();
+    hostileBytes();
+    errorCategory();
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "%s: assertion=FAIL: unexpected exception: %s\n", test_name, error.what());
+    return EXIT_FAILURE;
+  }
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL: %d check(s) failed\n", test_name, failures);
     return EXIT_FAILURE;

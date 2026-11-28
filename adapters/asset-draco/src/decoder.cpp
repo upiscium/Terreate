@@ -133,6 +133,12 @@ auto checkAttributes(Guard &guard, const draco::PointCloud &cloud) -> bool {
                         " components, the most is " + std::to_string(max_components));
       return false;
     }
+    if (attribute->data_type() == draco::DT_INVALID ||
+        static_cast<int>(attribute->data_type()) >= static_cast<int>(draco::DT_TYPES_COUNT)) {
+      guard.failure = makeError(DracoDecodeError::invalid_attribute,
+                                "attribute " + std::to_string(i) + " has an invalid data type");
+      return false;
+    }
     const std::uint64_t length =
         static_cast<std::uint64_t>(draco::DataTypeLength(attribute->data_type()));
     // The attribute itself, its portable (integer) form and the float32 output.
@@ -208,12 +214,12 @@ auto describe(const asset::CompressedMeshAttribute &attribute) -> std::string {
 }
 
 auto note(asset::DecodeSeverity severity, std::string code, std::string message,
-          const std::string &source) -> asset::DecodeDiagnostic {
+          const asset::SourceIdentity &source) -> asset::DecodeDiagnostic {
   asset::DecodeDiagnostic diagnostic;
   diagnostic.severity = severity;
   diagnostic.code = std::move(code);
   diagnostic.message = std::move(message);
-  diagnostic.location.source = source;
+  diagnostic.location.source = source.name;
   return diagnostic;
 }
 
@@ -297,7 +303,7 @@ auto decodeImpl(const asset::CompressedMeshRequest &request)
                 "the decoded mesh has no points or no triangles");
 
   asset::CompressedMeshResult result;
-  const std::string &source = request.input.source.name;
+  const asset::SourceIdentity &source = request.input.source;
   result.mesh.topology = asset::PrimitiveTopology::triangle_list;
 
   // 5. The requested attributes as float32 streams.

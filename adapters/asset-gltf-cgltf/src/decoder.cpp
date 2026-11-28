@@ -1566,11 +1566,26 @@ auto Decoder::decodeDraco(const cgltf_primitive &primitive, const std::vector<At
         in_primitive = in_primitive || text(primitive.attributes[i].name) == name;
       if (!in_primitive)
         return fail(GltfDecodeError::draco_mismatch,
-                    where + " lists " + name + ", which is not an attribute of the primitive");
+                    std::string{where}.append(" lists ").append(name).append(
+                        ", which is not an attribute of the primitive"));
       continue; // JOINTS_n, WEIGHTS_n, custom: not kept, already reported by planAttributes
     }
     if (decoded[found])
-      return fail(GltfDecodeError::draco_mismatch, where + " lists " + name + " twice");
+      return fail(GltfDecodeError::draco_mismatch,
+                  std::string{where}.append(" lists ").append(name).append(" twice"));
+    if (entry.data == nullptr || entry.data < gltf_->accessors ||
+        entry.data >= gltf_->accessors + gltf_->accessors_count)
+      return fail(GltfDecodeError::draco_mismatch,
+                  std::string{where}.append(": the id of ").append(name).append(" is not valid"));
+    for (const asset::CompressedMeshAttribute &other : request.attributes) {
+      if (other.key == plans[found].key)
+        return fail(GltfDecodeError::draco_mismatch, std::string{where}
+                                                         .append(": ")
+                                                         .append(name)
+                                                         .append(" and ")
+                                                         .append(other.source_name)
+                                                         .append(" name the same stream"));
+    }
     decoded[found] = true;
     served.push_back(found);
     has_position = has_position || plans[found].key.semantic == asset::AttributeSemantic::position;
