@@ -28,15 +28,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   reported. Draco has a history of hostile-input vulnerabilities, so vertices, indices, attributes and
   estimated bytes are limited before decoding, from counts the Adapter reads from the header itself, and again
   between Draco's connectivity and attribute data (`DracoDecodeError`: `malformed_draco`, `unsupported_draco`,
-  `limit_exceeded`, `missing_attribute`, `invalid_attribute`, `out_of_memory`). Known limit: libdraco itself
-  can be made to spend several seconds and allocate up to 256 MiB by a stream of about 190 bytes (an unchecked
-  count in its texture-coordinate predictor), which no limit of the Adapter can bound; decode untrusted Draco in
-  a process with a memory and a time limit (see the Draco Adapter page). The backend is libdraco
-  (Apache-2.0; 1.5.7 in nixpkgs, 1.5.6 in Debian 13): a compiled library found with
+  `limit_exceeded`, `missing_attribute`, `invalid_attribute`, `out_of_memory`). Draco 1.5.7 and older can
+  be made to spend several seconds and allocate up to 256 MiB by a stream of about 190 bytes (an unchecked
+  orientation count in the texture-coordinate predictor), which no limit of the Adapter can bound, so **Draco 1.5.8
+  or newer is required** (fixed upstream in 1.5.8) and the build refuses an older one with a configure error, in the
+  source tree (the option stays off by default; an explicit `ON` is the error) and in the installed package. With
+  1.5.9 a mutation fuzz of the real fixtures under sanitizers found no slow or memory-hungry input; decode
+  untrusted Draco in a process with a memory and a time limit as defense in depth (see the Draco Adapter page). The
+  backend is libdraco (Apache-2.0; the devShell overrides nixpkgs' 1.5.7 with the pinned 1.5.9, and on Debian 13,
+  whose `libdraco-dev` is 1.5.6, `tools/fetch-deps.sh draco` builds it): a compiled library found with
   `find_package(draco CONFIG)` (`TERREATE_DRACO_DIR`, the environment variable `DRACO_DIR` set by the devShell,
   or a standard search), linked privately, and found again by the installed package for this component only
   (`find_dependency(draco)`); no other component receives it and no Draco header is public or installed. The
-  option is on by default only when Asset is built and Draco is found. Fixtures are real `draco_encoder` output
+  option is on by default only when Asset is built and a sufficient Draco is found. Fixtures are real `draco_encoder` output
   (`tests/tools/make_draco_fixtures.py`).
 - **glTF line strip, line loop and triangle fan modes** (#475, part 1): Asset `PrimitiveTopology` gains
   `line_strip` and `triangle_fan` (appended, earlier values unchanged; `validate` accepts a fan with 0 or at least

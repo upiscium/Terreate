@@ -2940,6 +2940,41 @@ if(NOT _draco_required_flat MATCHES "[Dd]raco")
     "the failure of a required Draco Adapter does not name Draco\n${_draco_required_output}")
 endif()
 
+# The installed config also rejects a Draco that is too old (an unbounded orientation count in
+# older versions): a tiny fake Draco package with version 1.5.7 stands in for it. A required
+# request fails naming the found version and the minimum; an optional one leaves Core usable.
+set(_draco_old_dir "${_terreate_package_root}/fake-draco-1.5.7")
+file(MAKE_DIRECTORY "${_draco_old_dir}")
+file(WRITE "${_draco_old_dir}/draco-config.cmake"
+  "if(NOT TARGET draco::draco_static)\n  add_library(draco::draco_static INTERFACE IMPORTED)\nendif()\n")
+file(WRITE "${_draco_old_dir}/draco-config-version.cmake"
+  "set(PACKAGE_VERSION \"1.5.7\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+terreate_configure_consumer(draco-old-required "${all_components_PREFIX}" "
+set(draco_DIR \"${_draco_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)
+" _draco_old_required_result _draco_old_required_output)
+if(_draco_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required Draco Adapter with Draco 1.5.7 unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _draco_old_required_flat "${_draco_old_required_output}")
+if(NOT _draco_old_required_flat MATCHES
+   "requires Draco >= 1\\.5\\.8 \\(found Draco 1\\.5\\.7\\).*unbounded orientation count")
+  message(FATAL_ERROR
+    "the failure with Draco 1.5.7 does not name the version and the minimum\n${_draco_old_required_output}")
+endif()
+terreate_configure_consumer(draco-old-optional "${all_components_PREFIX}" "
+set(draco_DIR \"${_draco_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetDraco)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetDraco_FOUND OR TARGET Terreate::AdapterAssetDraco)
+  message(FATAL_ERROR \"an optional Draco Adapter with Draco 1.5.7 was accepted\")
+endif()
+" _draco_old_optional_result _draco_old_optional_output)
+if(NOT _draco_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional Draco Adapter with Draco 1.5.7 failed configuration\n${_draco_old_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics

@@ -14,6 +14,12 @@ jobs=${TERREATE_VERIFY_JOBS:-$(nproc)}
 cgltf_dir=$(find /opt/deps -maxdepth 1 -type d -name 'cgltf-*' | head -n 1)
 vulkan_headers_root=$(find /opt/deps -maxdepth 1 -type d -name 'Vulkan-Headers-*' | head -n 1)
 vulkan_headers_dir=$vulkan_headers_root/include
+draco_prefix=$(find /opt/deps -maxdepth 1 -type d -name 'draco-[0-9]*.[0-9]*.[0-9]*' | head -n 1)
+draco_dir=$(dirname "$(find "$draco_prefix" -name draco-config.cmake | head -n 1)")
+if [ -z "$draco_prefix" ] || [ "$draco_dir" = . ]; then
+  echo "no installed Draco under /opt/deps"
+  exit 1
+fi
 
 echo "== versions"
 g++ --version | head -n 1
@@ -24,7 +30,8 @@ echo "libvulkan-dev (loader and distribution headers; the headers are too old fo
 echo "Vulkan-Hpp headers used: $vulkan_headers_dir (VK_HEADER_VERSION $(sed -n 's/^#define VK_HEADER_VERSION \([0-9]*\)$/\1/p' "$vulkan_headers_dir/vulkan/vulkan_core.h"))"
 echo "VulkanMemoryAllocator: $(dpkg-query -W -f='${Version}' libvulkan-memory-allocator-dev)"
 echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
-echo "Draco: $(dpkg-query -W -f='${Version}' libdraco-dev)"
+draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix/include/draco/core/draco_version.h")
+echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
 echo "mesa-vulkan-drivers (lavapipe): $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "vulkan-validationlayers: $(dpkg-query -W -f='${Version}' vulkan-validationlayers)"
 echo "cgltf: ${cgltf_dir:-NOT FOUND}"
@@ -41,7 +48,8 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
   -DTERREATE_BUILD_DOCS=OFF \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$vulkan_headers_dir" \
-  -DTERREATE_CGLTF_INCLUDE_DIR="$cgltf_dir"
+  -DTERREATE_CGLTF_INCLUDE_DIR="$cgltf_dir" \
+  -DTERREATE_DRACO_DIR="$draco_dir"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"

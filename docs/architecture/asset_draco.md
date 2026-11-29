@@ -124,29 +124,40 @@ What this bounds: the allocations of Draco's connectivity and attribute buffers 
 formats the stream *declares*, checked before they are made; the estimate is deliberately conservative (three
 values per triangle) and may refuse a legal mesh near the limit, which a larger `max_decoded_bytes` allows.
 
-What is **not** bounded, and cannot be from outside Draco: the prediction data that follows the attribute
-descriptors is parsed inside Draco, and some of its counts are unchecked fields of the stream. The one found
-by running mutated fixtures under the sanitizers is the **orientation count** of the texture-coordinate
-predictor in libdraco 1.5.7 (`MeshPredictionSchemeTexCoordsPortableDecoder::DecodePredictionData`): it is a raw
-`int32` read from the stream, so a stream of about 190 bytes can make Draco allocate a bit vector of up to
-256 MiB and then loop over all of it, which takes several seconds of CPU (about 3.6 s measured in an optimized
-build). It is not covered by `max_decoded_bytes` or any other limit, because the number is not visible before
-Draco acts on it, and the Adapter starts no thread and installs no timer, so it cannot cut the call short. A
-stream that exceeds the available memory fails with `out_of_memory`. This is a bounded but real
-**denial-of-service amplification of a few seconds and a transient 256 MiB per call**; other predictors may have
-similar fields. Also not bounded before Draco acts: the metadata of a stream (refused by its header flag, never
-parsed). A boolean attribute is refused when it is requested, because Draco's conversion reads its bytes as
-`bool`, which is undefined behavior for other byte values (this was found the same way and is fixed here).
-Draco's own sanity checks (for example that the vertex count is plausible for the face count) stay in force on
-top.
+What is **not** bounded by the Adapter, because it happens inside Draco: the prediction data that follows the
+attribute descriptors is parsed by Draco, and its counts are fields of the stream that the Adapter cannot see before
+Draco acts on them. The one found by running mutated fixtures under the sanitizers is the **orientation count** of
+the texture-coordinate predictor (`MeshPredictionSchemeTexCoordsPortableDecoder::DecodePredictionData`). In libdraco
+1.5.7 and older it is a raw `int32` read from the stream, so a stream of about 190 bytes made Draco allocate a bit
+vector of up to 256 MiB and loop over all of it (about 3.6 s of CPU in an optimized build), outside every limit of the
+Adapter. Draco **1.5.8** bounds it (the count is checked against the number of predicted values), so the Adapter
+**requires Draco 1.5.8 or newer**, and the build refuses an older one: CMake reports a configure error that names the
+found version, the minimum and this reason, both when the Adapter is configured in the source tree (the option is
+then off by default and an explicit `ON` is the error) and in the installed package (a required
+`AdapterAssetDraco` fails, an optional one is reported as not found). The version is read from the Draco package
+version (`draco-config-version.cmake`) or, without one, from `draco/core/draco_version.h`; a version that cannot be
+determined is refused too. The project provides Draco 1.5.9 (see below). The header offers no compile-time version
+macro (only a `static const char[]`, which cannot be evaluated in a constant expression), so the check is a
+configure-time check, not a `static_assert`.
+
+With 1.5.9 the 188-byte input that took seconds is rejected in milliseconds, and the same mutation run found nothing
+slow: about 2.8 million mutated inputs (random one to four edits of the four real fixtures) and every value at every
+byte position of the fixtures plus runs of repeated `0x00`, `0x7f`, `0x80` and `0xFF` bytes (about 166 thousand
+inputs), decoded under tight limits with libdraco and the Adapter built with the address and undefined-behavior
+sanitizers, took at most 8 ms per input (under the sanitizers), about 57 MiB peak resident memory with the sanitizer
+quarantine off, and produced no sanitizer report. That is evidence, not a proof: a mutation fuzz of four small
+fixtures does not exercise every path of Draco (large meshes, other encoder settings, other predictors), and the
+Adapter still cannot cut a call short (it starts no thread and installs no timer) or bound what Draco allocates
+beyond the declared counts it checks. Also not bounded before Draco acts: the metadata of a stream (refused by its
+header flag, never parsed). A boolean attribute is refused when it is requested, because Draco's conversion reads its
+bytes as `bool`, which is undefined behavior for other byte values (this was found the same way and is fixed here).
+Draco's own sanity checks (for example that the vertex count is plausible for the face count) stay in force on top.
 
 The tests decode every truncation and many byte flips of the real fixtures under tight limits, a header that
-declares four billion points or faces, and lying counts under tight limits; during development the same
-mutations (several hundred thousand inputs), with libdraco itself built with address and undefined-behavior
-sanitizers, found the two issues above and no memory error. That is not a fuzzing campaign and does not replace
-updating libdraco when it publishes a security fix: **the version of libdraco is part of your attack surface**.
-Run the decoder on untrusted input with the smallest limits that fit your assets, and decode untrusted Draco
-in a process of its own that has a memory limit and a time limit.
+declares four billion points or faces, and lying counts under tight limits. That is not a fuzzing campaign and does
+not replace updating libdraco when it publishes a security fix: **the version of libdraco is part of your attack
+surface**. As defense in depth, run the decoder on untrusted input with the smallest limits that fit your assets, and
+decode untrusted Draco in a process of its own that has a memory limit and a time limit.
 
 ## Errors and diagnostics
 
@@ -164,15 +175,20 @@ is empty today.
 
 - Required: Asset (and Core).
 - Build input: Draco, found with `find_package(draco CONFIG)`. The option `TERREATE_BUILD_ADAPTER_ASSET_DRACO`
-  is **on by default only when Asset is built and Draco is found**; asking for it without Asset, or without
+  is **on by default only when Asset is built and a sufficient Draco is found**; asking for it without Asset, or without
   Draco, is a configure error that names what is missing, never a silent correction. Draco is looked up in this
   order, and the first source that is set decides: the cache variable `TERREATE_DRACO_DIR`, the environment
   variable `DRACO_DIR` (both name the directory that contains `draco-config.cmake`; the project devShell sets
   it), then the standard `find_package(draco CONFIG)` search (`CMAKE_PREFIX_PATH`, system prefixes). A set but
   wrong directory turns the default OFF; an explicit `ON` then fails with an error that names the variable.
+  A found Draco older than 1.5.8 is refused the same way (the default turns OFF, an explicit `ON` is a configure
+  error that names the found version, the minimum and the reason).
   CMake holds no Nix-specific logic. The static library `draco::draco_static` is preferred when the package has
   it, because the Adapter's decode guard derives from Draco's decoder classes; otherwise `draco::draco`.
-- Versions: the devShell has Draco 1.5.7 (nixpkgs); Debian 13 has `libdraco-dev` 1.5.6. See
+- Versions: **Draco 1.5.8 or newer is required** (see Limits and security notes; enforced at configure time, in the
+  source tree and in the installed package). The devShell has Draco 1.5.9: nixpkgs' 1.5.7 is overridden in `flake.nix`
+  with the pinned 1.5.9 release. Debian 13's `libdraco-dev` is 1.5.6 and is too old: `tools/fetch-deps.sh draco`
+  builds the pinned 1.5.9 into a prefix you choose. See
   [Building without Nix](../development/non-nix-build.md).
 - A consumer writes `find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)` and links
   `Terreate::AdapterAssetDraco`; that imports Asset and Core and searches for Draco. With `OPTIONAL_COMPONENTS`

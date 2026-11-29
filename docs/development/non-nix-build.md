@@ -40,7 +40,7 @@ something else on the system.
 | VulkanMemoryAllocator | Graphics | 3.2.1 verified (the Nix shell has 3.3.0); an older minimum is not determined | `find_package(VulkanMemoryAllocator CONFIG)` (provides `GPUOpen::VulkanMemoryAllocator`) | `libvulkan-memory-allocator-dev` (3.2.1) | |
 | stb (`stb_image.h`) | `AdapterAssetImageStb` only | the header at any 2.x revision that builds (Debian: 2024-11-09) | cache variable `TERREATE_STB_INCLUDE_DIR`, else environment variable `STB_INCLUDE`, else a search for `stb_image.h` (also below an `stb` directory) | `libstb-dev` (installs `/usr/include/stb/stb_image.h`, found by the search) | A private build input of that one library, never a package dependency. Without it the Adapter is off by default |
 | cgltf (`cgltf.h`) | `AdapterAssetGltfCgltf` only | the pinned revision `85cd623` (flake.lock) | cache variable `TERREATE_CGLTF_INCLUDE_DIR`, else environment variable `CGLTF_INCLUDE`, else a search for `cgltf.h` (also below a `cgltf` directory) | **Not packaged** | Use `tools/fetch-deps.sh cgltf`. A private build input, like stb. Without it the Adapter is off by default |
-| Draco (libdraco) | `AdapterAssetDraco` only | 1.5.6 verified (Debian), 1.5.7 in the Nix shell; older not determined | cache variable `TERREATE_DRACO_DIR` (the directory that contains `draco-config.cmake`), else environment variable `DRACO_DIR`, else `find_package(draco CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | `libdraco-dev` (1.5.6; headers, static and shared libraries and `draco-config.cmake`, found without a variable) | Unlike stb and cgltf a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(draco CONFIG)`) only for the `AdapterAssetDraco` component. Without it the Adapter is off by default |
+| Draco (libdraco) | `AdapterAssetDraco` only | **1.5.8** (1.5.9 verified, 1.5.9 in the Nix shell). Older versions have an unbounded orientation count in the texture-coordinate prediction decoder (about 190 hostile bytes make them allocate up to 256 MiB and loop for seconds), fixed in 1.5.8; CMake refuses them at configure time | cache variable `TERREATE_DRACO_DIR` (the directory that contains `draco-config.cmake`), else environment variable `DRACO_DIR`, else `find_package(draco CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | **Not packaged new enough**: Debian 13's `libdraco-dev` is 1.5.6, too old (the Adapter is off by default with it, and an explicit `ON` is a configure error). `tools/fetch-deps.sh draco` downloads the pinned 1.5.9 source archive (SHA-256 verified before unpacking) and builds a static decoder library into `<dir>/draco-1.5.9` (needs cmake and a C++ compiler) | Unlike stb and cgltf a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(draco CONFIG)`) only for the `AdapterAssetDraco` component, and refuses a Draco older than 1.5.8 there too. Without a sufficient Draco the Adapter is off by default |
 | Vulkan ICD for the tests | GPU tests | Vulkan 1.3 device | the Vulkan loader | `mesa-vulkan-drivers` (Mesa lavapipe, a software device) | Any real driver works as well |
 | Khronos validation layer | GPU tests | any recent | the Vulkan loader (`VK_LAYER_PATH` if you installed it privately) | `vulkan-validationlayers` | Some tests fail without it; see below |
 | X server (optional) | window tests | any | `DISPLAY` | `xvfb`, `xauth` (run under `xvfb-run`) | Without a display the window tests report SKIP |
@@ -63,17 +63,20 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 ## Quick path on Debian 13
 
 ```sh
-# Packages (root). Everything except cgltf and the Vulkan-Hpp headers comes from Debian.
+# Packages (root). Everything except cgltf, the Vulkan-Hpp headers and Draco comes from Debian
+# (Debian's libdraco-dev is 1.5.6; the Draco Adapter needs 1.5.8 or newer, so do not install it).
 apt-get install --no-install-recommends \
   build-essential cmake ninja-build pkg-config git ca-certificates curl \
-  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libdraco-dev \
+  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
-# cgltf and Vulkan-Headers 1.4.350: explicit download, pinned commit, SHA-256 checked before use.
+# cgltf, Vulkan-Headers 1.4.350 and Draco 1.5.9: explicit download, pinned commit, SHA-256 checked before use
+# (Draco is built from the verified source into $HOME/terreate-deps/draco-1.5.9; it needs cmake and g++).
 tools/fetch-deps.sh "$HOME/terreate-deps"
 # It prints the exact lines to use, for example:
 #   export CGLTF_INCLUDE="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00"
 #   export VULKAN_HEADERS_INCLUDE="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include"
+#   export DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco"
 #   (or the -D spellings below)
 ```
 
@@ -90,7 +93,8 @@ cmake -S . -B build -G Ninja \
   -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
   -DTERREATE_BUILD_DOCS=OFF \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include" \
-  -DTERREATE_CGLTF_INCLUDE_DIR="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00"
+  -DTERREATE_CGLTF_INCLUDE_DIR="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00" \
+  -DTERREATE_DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco"
 cmake --build build -j "$(nproc)"
 export VULKAN_SDK="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77"   # for cmake.package_smoke, see the notes
 ctest --test-dir build --output-on-failure -j "$(nproc)"      # with a display: xvfb-run -a ctest ...
@@ -104,11 +108,15 @@ Notes:
 - Graphics fails closed at configure time without an explicit Vulkan-Hpp directory (the cache variable above or
   `VULKAN_HEADERS_INCLUDE`), and again if the directory does not hold complete Vulkan-Hpp headers new enough for
   Terreate. A Core-only, Asset-only or Graphics-off configure needs neither.
-- stb needs no variable when `libstb-dev` is installed, nor does Draco when `libdraco-dev` is (its
-  `draco-config.cmake` is in a system prefix). The cgltf, stb and Draco Adapters turn themselves off by default
-  when their dependency is not found; asking for one explicitly without it is a configure error. A Draco in a
-  private prefix is given as `-DTERREATE_DRACO_DIR=<prefix>/lib/cmake/draco` (or `share/cmake/draco`), or through
-  `CMAKE_PREFIX_PATH`.
+- stb needs no variable when `libstb-dev` is installed. The cgltf, stb and Draco Adapters turn themselves off by
+  default when their dependency is not found; asking for one explicitly without it is a configure error. Draco is
+  different: Debian's `libdraco-dev` (1.5.6) is **too old** (the Adapter needs 1.5.8 or newer; older versions let
+  about 190 hostile bytes make Draco allocate up to 256 MiB and loop for seconds), so it turns the Adapter off by
+  default and an explicit `ON` fails with an error that names the found version, the minimum and the reason. Run
+  `tools/fetch-deps.sh <dir> draco` and give the printed prefix: `-DTERREATE_DRACO_DIR=<dir>/draco-1.5.9/share/cmake/draco`
+  (the exact line is printed; the directory is `lib/cmake/draco` or `share/cmake/draco` depending on the install),
+  or `export DRACO_DIR=...`, or through `CMAKE_PREFIX_PATH`. The first source that is set decides, so a wrong
+  `TERREATE_DRACO_DIR` is an error, never a fall-through to the system's old Draco.
 - If a directory is also the compiler's own system include directory (`/usr/include` for Vulkan-Hpp on a
   distribution whose headers are new enough), pass it the same way: `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=/usr/include`.
 - Package and matrix tests (`cmake.package_smoke`, `cmake.component_matrix`) start their own configures; they
@@ -145,7 +153,7 @@ Without a display the window tests (`platform.native_*`, `integration.native_pla
 
 | Script | What it does |
 | --- | --- |
-| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
+| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers] [draco]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350; Draco 1.5.9, which it also builds and installs as a static decoder library into `<dir>/draco-1.5.9` with CMake) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
 | `tools/verify-non-nix.sh [--no-xvfb] [--build-type T] [--ccache-dir D] [--tmpfs-size S] [--log F]` | Builds the Debian 13 image, copies the working tree into a container, configures, builds, runs CTest as a non-root user and prints a summary: passed, skipped, failed and BLOCKED counts, and each skipped test with the reason it prints. Uses `docker` (or `podman`) and honours an already set `DOCKER_HOST`; if no container tool is usable it says so and exits with status 2 without building. `--tmpfs-size 12g` keeps the build tree in memory on a host with little disk |
 | `tools/non-nix/Dockerfile` | The image: Debian 13, the apt packages above, a non-root `builder` user, and `tools/fetch-deps.sh` for the rest. No Nix |
 | `tools/non-nix/build-and-test.sh` | Runs inside the container: prints versions, configures, builds, runs CTest and prints the summary. It is what the verification section below records |

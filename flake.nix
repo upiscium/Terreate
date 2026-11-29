@@ -26,6 +26,21 @@
         # optional AdapterAssetImageStb component (#277). It is a build-time
         # input of that one static library only, never of the CMake package.
         stbHeaders = pkgs.stb;
+        # Draco >= 1.5.8 is required by the optional AdapterAssetDraco component (#475):
+        # 1.5.7 (the current nixpkgs version) has an unbounded orientation count in the
+        # texture-coordinate prediction decoder (a ~190 byte input makes it allocate up to
+        # 256 MiB), fixed in 1.5.8. The nixpkgs derivation is reused as is (build flags,
+        # cmake config) and only its version and source change; drop this override when
+        # nixpkgs ships Draco >= 1.5.8.
+        dracoRelease = pkgs.draco.overrideAttrs (old: rec {
+          version = "1.5.9";
+          src = pkgs.fetchFromGitHub {
+            owner = "google";
+            repo = "draco";
+            rev = version; # tag 1.5.9 = 554628821c3448319d7d4ae48db170b8c63e1aaf
+            hash = "sha256-g0RnJ5kDj6YKpk2KqbUQKrwW6NDphcl4YMjT5xrXcE0=";
+          };
+        });
       in {
         devShells.default = pkgs.mkShell {
           # GCC/g++ is the project compiler.  The generic compiler and
@@ -43,7 +58,7 @@
           # The directory that contains draco-config.cmake (nixpkgs installs it in
           # share/cmake/draco); read by the AdapterAssetDraco configure step. Draco is a
           # compiled library, so unlike stb and cgltf the installed package needs it again.
-          DRACO_DIR = "${pkgs.draco}/share/cmake/draco";
+          DRACO_DIR = "${dracoRelease}/share/cmake/draco";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -86,7 +101,7 @@
 
             # Draco (Apache-2.0): the backend of the optional AdapterAssetDraco component
             # (#475); its draco_encoder tool makes the test fixtures (tests/tools).
-            draco
+            dracoRelease
 
             # Shader and SPIR-V authoring/inspection tools.
             shader-slang

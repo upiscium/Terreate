@@ -21,6 +21,10 @@
 /// attribute data is allocated. The architecture page lists exactly what is bounded before
 /// and what only after decoding.
 ///
+/// The Adapter is built only against Draco 1.5.8 or newer (older versions have an unbounded
+/// orientation count in the texture-coordinate prediction decoder that no limit can bound);
+/// CMake refuses an older Draco.
+///
 /// Supported: triangle meshes (sequential and edgebreaker encodings, bitstream 2.0 to 2.2),
 /// returned as a triangle list; attributes of any numeric type, converted to float32 (a
 /// quantized attribute is returned dequantized, with a diagnostic). Not supported (named

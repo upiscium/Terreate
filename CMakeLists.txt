@@ -165,12 +165,53 @@ if(TARGET draco::draco_static)
 elseif(TARGET draco::draco)
   set(_terreate_draco_target draco::draco)
 endif()
-# On by default only when Asset is on and Draco was found. Asking for it without Asset, or
-# without Draco, is a configure error below, never a silent correction.
-if(TERREATE_BUILD_ASSET AND NOT "${_terreate_draco_target}" STREQUAL "")
+# The Adapter requires Draco >= 1.5.8: Draco 1.5.7 and older have an unbounded orientation
+# count in the texture-coordinate prediction decoder, so a few hundred hostile bytes make the
+# decoder allocate up to 256 MiB and loop for seconds, which no Adapter limit can bound. The
+# version comes from the Draco package version (draco_VERSION, set by find_package) or, when
+# the package has no version file, from the kDracoVersion/DRACO_VERSION constant of
+# draco/core/draco_version.h; a version that cannot be determined is refused too.
+set(TERREATE_MINIMUM_DRACO_VERSION "1.5.8")
+set(_terreate_draco_version "")
+set(_terreate_draco_too_old FALSE)
+if(NOT "${_terreate_draco_target}" STREQUAL "")
+  if(DEFINED draco_VERSION AND NOT "${draco_VERSION}" STREQUAL "")
+    set(_terreate_draco_version "${draco_VERSION}")
+  else()
+    get_target_property(_terreate_draco_include_dirs ${_terreate_draco_target}
+      INTERFACE_INCLUDE_DIRECTORIES)
+    if(DEFINED draco_INCLUDE_DIRS)
+      list(APPEND _terreate_draco_include_dirs ${draco_INCLUDE_DIRS})
+    endif()
+    foreach(_terreate_draco_include_dir IN LISTS _terreate_draco_include_dirs)
+      if(EXISTS "${_terreate_draco_include_dir}/draco/core/draco_version.h")
+        file(STRINGS "${_terreate_draco_include_dir}/draco/core/draco_version.h"
+          _terreate_draco_version_lines REGEX "(kDracoVersion|DRACO_VERSION)")
+        foreach(_terreate_draco_version_line IN LISTS _terreate_draco_version_lines)
+          if(_terreate_draco_version_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+            set(_terreate_draco_version "${CMAKE_MATCH_1}")
+          endif()
+        endforeach()
+        break()
+      endif()
+    endforeach()
+  endif()
+  if("${_terreate_draco_version}" STREQUAL "" OR
+     "${_terreate_draco_version}" VERSION_LESS "${TERREATE_MINIMUM_DRACO_VERSION}")
+    set(_terreate_draco_too_old TRUE)
+  endif()
+endif()
+# On by default only when Asset is on and a sufficient Draco was found. Asking for it without
+# Asset, without Draco or with a too old Draco is a configure error below, never a silent
+# correction (the default only stays OFF).
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_draco_target}" STREQUAL "" AND
+   NOT _terreate_draco_too_old)
   set(_terreate_adapter_asset_draco_default ON)
 else()
   set(_terreate_adapter_asset_draco_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_draco_too_old)
+    message(STATUS "AdapterAssetDraco is off by default: found Draco \"${_terreate_draco_version}\" is older than ${TERREATE_MINIMUM_DRACO_VERSION} (unbounded orientation count; see TERREATE_DRACO_DIR)")
+  endif()
 endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_DRACO
   "Build the optional Terreate Draco Adapter (decodes Draco-compressed meshes to Asset MeshData)"
@@ -661,7 +702,21 @@ if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
       "to the directory that contains draco-config.cmake, add Draco's prefix to "
       "CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
   endif()
-  message(STATUS "Draco: ${_terreate_draco_target} (${draco_DIR})")
+  if(_terreate_draco_too_old)
+    if("${_terreate_draco_version}" STREQUAL "")
+      set(_terreate_draco_found_text "its version could not be determined")
+    else()
+      set(_terreate_draco_found_text "found Draco ${_terreate_draco_version}")
+    endif()
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON requires Draco >= ${TERREATE_MINIMUM_DRACO_VERSION} "
+      "(${_terreate_draco_found_text}, ${draco_DIR}): Draco 1.5.7 and older have an unbounded "
+      "orientation count in the texture-coordinate prediction decoder, so a small hostile "
+      "input makes them allocate hundreds of MiB and loop for seconds. Point "
+      "TERREATE_DRACO_DIR (or DRACO_DIR, CMAKE_PREFIX_PATH) at Draco "
+      "${TERREATE_MINIMUM_DRACO_VERSION} or newer, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  message(STATUS "Draco: ${_terreate_draco_target} ${_terreate_draco_version} (${draco_DIR})")
 endif()
 
 # Keep C++ policy on every component target, including when Terreate is added

@@ -757,6 +757,38 @@ terreate_matrix_case(draco_adapter_default_on AdapterAssetDraco ON OFF OFF
 terreate_matrix_case(draco_adapter_default_without_draco Asset ON OFF OFF
   "${_s}" "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/no-such-draco" "${_s}" "${_s}" "${_s}"
   "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+# Fake Draco packages that are too old (a tiny draco-config.cmake that defines the target, and
+# either a version file or only the draco_version.h header): the Adapter requires Draco >= 1.5.8
+# (an unbounded orientation count in older texture-coordinate prediction decoders). The default
+# option stays OFF with them and an explicit ON is a configure error naming the found version.
+function(terreate_matrix_write_fake_draco name version with_version_file with_header)
+  set(_dir "${_terreate_matrix_root}/${name}")
+  file(MAKE_DIRECTORY "${_dir}")
+  file(WRITE "${_dir}/draco-config.cmake"
+    "if(NOT TARGET draco::draco_static)\n  add_library(draco::draco_static INTERFACE IMPORTED)\n")
+  if(with_header)
+    file(MAKE_DIRECTORY "${_dir}/include/draco/core")
+    file(WRITE "${_dir}/include/draco/core/draco_version.h"
+      "namespace draco {\nstatic const char kDracoVersion[] = \"${version}\";\n}\n")
+    file(APPEND "${_dir}/draco-config.cmake"
+      "  set_target_properties(draco::draco_static PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES \"${_dir}/include\")\n")
+  endif()
+  file(APPEND "${_dir}/draco-config.cmake" "endif()\n")
+  if(with_version_file)
+    file(WRITE "${_dir}/draco-config-version.cmake"
+      "set(PACKAGE_VERSION \"${version}\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+  endif()
+endfunction()
+terreate_matrix_write_fake_draco(fake-draco-1.5.7 1.5.7 TRUE FALSE)
+terreate_matrix_write_fake_draco(fake-draco-header-1.5.6 1.5.6 FALSE TRUE)
+terreate_matrix_write_fake_draco(fake-draco-unversioned 1.5.9 FALSE FALSE)
+terreate_matrix_case(draco_adapter_default_with_old_draco Asset ON OFF OFF
+  "${_s}" "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-1.5.7" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_case(draco_adapter_default_with_old_header_draco Asset ON OFF OFF
+  "${_s}" "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-header-1.5.6" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+
 terreate_matrix_case(draco_adapter_default_without_asset Core ON OFF OFF
   "${_s}" "${_s}" OFF "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
 
@@ -827,3 +859,17 @@ terreate_matrix_expect_draco_adapter_error(draco_adapter_bad_environment ON
 terreate_matrix_expect_draco_adapter_error(draco_adapter_draco_not_found ON
   "needs Draco \\(find_package\\(draco CONFIG\\)\\), which was not found"
   --unset=DRACO_DIR NO_PACKAGE_SEARCH)
+terreate_matrix_expect_draco_adapter_error(draco_adapter_old_draco ON
+  "requires Draco >= 1\\.5\\.8 \\(found Draco 1\\.5\\.7, .*unbounded orientation count"
+  "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-1.5.7")
+terreate_matrix_expect_draco_adapter_error(draco_adapter_old_draco_environment ON
+  "requires Draco >= 1\\.5\\.8 \\(found Draco 1\\.5\\.7, .*unbounded orientation count"
+  "DRACO_DIR=${_terreate_matrix_root}/fake-draco-1.5.7")
+# No version file: the version comes from draco/core/draco_version.h.
+terreate_matrix_expect_draco_adapter_error(draco_adapter_old_draco_header ON
+  "requires Draco >= 1\\.5\\.8 \\(found Draco 1\\.5\\.6, .*unbounded orientation count"
+  "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-header-1.5.6")
+# Neither a version file nor a header: the version cannot be determined, which is refused too.
+terreate_matrix_expect_draco_adapter_error(draco_adapter_unversioned_draco ON
+  "requires Draco >= 1\\.5\\.8 \\(its version could not be determined"
+  "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-unversioned")

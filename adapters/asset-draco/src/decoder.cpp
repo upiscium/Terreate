@@ -369,7 +369,7 @@ auto decodeImpl(const asset::CompressedMeshRequest &request)
   (wide ? wide_indices.reserve(static_cast<std::size_t>(faces) * 3U)
         : narrow_indices.reserve(static_cast<std::size_t>(faces) * 3U));
   for (std::uint32_t f = 0; f < faces; ++f) {
-    for (const draco::PointIndex corner : mesh.face(draco::FaceIndex(f))) {
+    for (const draco::PointIndex &corner : mesh.face(draco::FaceIndex(f))) {
       if (corner.value() >= points)
         return fail(DracoDecodeError::malformed_draco,
                     "a face refers to a point that is not there");
