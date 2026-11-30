@@ -46,6 +46,16 @@ struct FormatProperties {
       return (optimal_tiling & required) == required;
     return false;
   }
+  /// True when an Image of this format and `tiling` can be both the source and the destination of a
+  /// blit with `filter`: blit-src and blit-dst, and for `eLinear` also linear sampling filter. The
+  /// source and the destination of one blit may be different formats; then check each side with
+  /// `supports`.
+  [[nodiscard]] bool supportsBlit(vk::ImageTiling tiling, vk::Filter filter) const noexcept {
+    auto required = vk::FormatFeatureFlagBits2::eBlitSrc | vk::FormatFeatureFlagBits2::eBlitDst;
+    if (filter == vk::Filter::eLinear)
+      required |= vk::FormatFeatureFlagBits2::eSampledImageFilterLinear;
+    return supports(tiling, required);
+  }
   /// True when every bit of `required` is among the buffer features.
   [[nodiscard]] bool supportsBuffer(vk::FormatFeatureFlags2 required) const noexcept {
     return (buffer & required) == required;
