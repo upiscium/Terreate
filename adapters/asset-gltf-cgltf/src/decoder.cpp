@@ -45,6 +45,15 @@ constexpr std::size_t report_cap = 64;
 constexpr std::size_t extension_name_cap = 256;
 // The one extension the Adapter implements, and only while a Draco decoder is bound.
 constexpr std::string_view draco_extension_name = "KHR_draco_mesh_compression";
+// The material extensions the Adapter applies (#476): they are read into `MaterialData`, so they
+// are neither reported as unsupported nor refused when required.
+constexpr std::string_view texture_transform_extension_name = "KHR_texture_transform";
+constexpr std::string_view emissive_strength_extension_name = "KHR_materials_emissive_strength";
+constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
+constexpr bool appliedMaterialExtension(std::string_view name) noexcept {
+  return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
+         name == unlit_extension_name;
+}
 
 constexpr std::uint32_t glb_magic = 0x46546C67U;      // "glTF"
 constexpr std::uint32_t glb_json_chunk = 0x4E4F534AU; // "JSON"
@@ -870,7 +879,7 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
   std::size_t refused = 0;
   for (std::size_t i = 0; i < gltf_->extensions_required_count; ++i) {
     const std::string name = text(gltf_->extensions_required[i]);
-    if (name == draco_extension_name && draco_decoder_)
+    if ((name == draco_extension_name && draco_decoder_) || appliedMaterialExtension(name))
       continue;
     if (++refused <= 8) {
       if (!names.empty())
@@ -1041,13 +1050,13 @@ void Decoder::reportExtensions() {
     }
   }
 
-  // extensionsUsed names every extension the file uses; the adapter implements only Draco, and
-  // only while a Draco decoder is bound.
+  // extensionsUsed names every extension the file uses; the adapter implements Draco (only while a
+  // Draco decoder is bound) and the three material extensions of #476.
   for (const std::string &name : native_.extensions_used)
     extension_names_.try_emplace(name, "extensionsUsed");
   for (const auto &[name, where] : extension_names_) {
-    if (name == draco_extension_name && draco_decoder_)
-      continue; // implemented while a Draco decoder is bound
+    if ((name == draco_extension_name && draco_decoder_) || appliedMaterialExtension(name))
+      continue; // implemented (Draco while a decoder is bound, the material extensions always)
     reporter_.unsupported(
         Finding{"extension", name, "the extension is not implemented (" + where + ")", where});
   }
@@ -1874,10 +1883,6 @@ auto Decoder::textureRef(const cgltf_texture_view &view, asset::ColorInterpretat
   if (view.texcoord < 0)
     return fail(GltfDecodeError::malformed_gltf, path + " has a negative texCoord");
   const auto texture = static_cast<std::size_t>(view.texture - gltf_->textures);
-  if (view.has_transform)
-    reporter_.unsupported(Finding{"texture-transform", path,
-                                  path + " uses KHR_texture_transform; the transform is ignored",
-                                  path});
   if (view.texture->image != nullptr) {
     const auto image = static_cast<std::size_t>(view.texture->image - gltf_->images);
     ImageUse &image_use = image_use_[image];
@@ -1895,8 +1900,24 @@ auto Decoder::textureRef(const cgltf_texture_view &view, asset::ColorInterpretat
                           indexPath("images", image)});
     }
   }
-  return std::optional<asset::TextureRef>{
-      asset::TextureRef{texture, static_cast<std::uint32_t>(view.texcoord)}};
+  asset::TextureRef reference{texture, static_cast<std::uint32_t>(view.texcoord), std::nullopt};
+  if (view.has_transform != 0) {
+    // KHR_texture_transform (#476): the transform is kept as it is; an own texCoord replaces the
+    // set.
+    const cgltf_texture_transform &native = view.transform;
+    if (native.has_texcoord != 0) {
+      if (native.texcoord < 0)
+        return fail(GltfDecodeError::malformed_gltf,
+                    path + " KHR_texture_transform has a negative texCoord");
+      reference.texcoord = static_cast<std::uint32_t>(native.texcoord);
+    }
+    asset::TextureTransform transform;
+    transform.offset = {native.offset[0], native.offset[1]};
+    transform.rotation = native.rotation;
+    transform.scale = {native.scale[0], native.scale[1]};
+    reference.transform = transform;
+  }
+  return std::optional<asset::TextureRef>{reference};
 }
 
 auto Decoder::buildMaterials() -> terreate::Result<void> {
@@ -1919,6 +1940,10 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       out.normal_scale = material.normal_texture.scale;
     if (material.occlusion_texture.texture != nullptr)
       out.occlusion_strength = material.occlusion_texture.scale;
+    // KHR_materials_emissive_strength and KHR_materials_unlit (#476) are applied, not reported.
+    if (material.has_emissive_strength != 0)
+      out.emissive_strength = material.emissive_strength.emissive_strength;
+    out.unlit = material.unlit != 0;
     out.alpha_cutoff = material.alpha_cutoff;
     out.double_sided = material.double_sided != 0;
     switch (material.alpha_mode) {
@@ -1961,7 +1986,7 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 13> flags{{
+    const std::array<Flag, 11> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
         {material.has_clearcoat, "KHR_materials_clearcoat"},
         {material.has_transmission, "KHR_materials_transmission"},
@@ -1969,12 +1994,10 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
         {material.has_ior, "KHR_materials_ior"},
         {material.has_specular, "KHR_materials_specular"},
         {material.has_sheen, "KHR_materials_sheen"},
-        {material.has_emissive_strength, "KHR_materials_emissive_strength"},
         {material.has_iridescence, "KHR_materials_iridescence"},
         {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},
         {material.has_anisotropy, "KHR_materials_anisotropy"},
         {material.has_dispersion, "KHR_materials_dispersion"},
-        {material.unlit, "KHR_materials_unlit"},
     }};
     for (const Flag &flag : flags) {
       if (flag.present != 0)

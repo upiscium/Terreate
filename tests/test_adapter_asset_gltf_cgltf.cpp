@@ -1090,8 +1090,8 @@ void unsupportedFeatures() {
     return;
   const auto &model = result->model;
   for (const char *kind :
-       {"animation", "skin", "morph-target", "camera", "light", "texture-transform", "extras",
-        "extension", "material-extension", "attribute", "primitive-mode", "mesh"}) {
+       {"animation", "skin", "morph-target", "camera", "light", "extras", "extension",
+        "material-extension", "attribute", "primitive-mode", "mesh"}) {
     check(hasUnsupported(model, kind), (std::string{"unsupported kind reported: "} + kind).c_str());
     check(hasDiagnostic(*result, std::string{"gltf.unsupported."} + kind,
                         asset::DecodeSeverity::warning),
@@ -1117,8 +1117,18 @@ void unsupportedFeatures() {
   check(near(positionsOf(model.meshes[0]), {0, 0, 0, 1, 0, 0, 0, 1, 0}),
         "the base geometry of a morphed, skinned primitive is kept");
   check(model.meshes[0].attributes.size() == 2, "only the position and texcoord streams are kept");
-  check(model.materials.size() == 1 && model.materials[0].base_color_texture.has_value(),
-        "the material and its texture reference are kept despite the transform");
+  // KHR_texture_transform is applied (#476), so it is neither a texture-transform finding nor an
+  // unsupported extension; the clearcoat extension next to it still is.
+  check(!hasUnsupported(model, "texture-transform") &&
+            !hasUnsupported(model, "extension", "KHR_texture_transform"),
+        "an applied extension is not reported as unsupported");
+  const asset::TextureRef kept_texture =
+      model.materials.empty() ? asset::TextureRef{}
+                              : model.materials[0].base_color_texture.value_or(asset::TextureRef{});
+  check(model.materials.size() == 1 && kept_texture.transform.has_value() &&
+            kept_texture.transform.value_or(asset::TextureTransform{}).scale ==
+                std::array<float, 2>{2.0F, 2.0F},
+        "the material and its texture reference are kept, with the transform");
   check(model.primitives[0].material == 0, "the primitive keeps its material");
   check(customValue(model, "gltf.version") == "2.0" && result->native.extensions_used.size() == 4,
         "native info lists the extensions used");
@@ -1286,13 +1296,30 @@ void lineLoopLimit() {
 
 void requiredExtensionsAndVersions() {
   Doc doc = triangleDoc(dataUri(triangleBin()));
-  doc.set("extensionsUsed", R"(["KHR_materials_unlit"])");
-  doc.set("extensionsRequired", R"(["KHR_materials_unlit"])");
+  doc.set("extensionsUsed", R"(["KHR_materials_clearcoat"])");
+  doc.set("extensionsRequired", R"(["KHR_materials_clearcoat"])");
   const auto required = decodeText(doc.str());
   if (failedWith(required, GltfDecodeError::unsupported_required_extension,
-                 "a required extension is refused"))
-    check(required.error().detail().find("KHR_materials_unlit") != std::string::npos,
+                 "a required extension that is not implemented is refused"))
+    check(required.error().detail().find("KHR_materials_clearcoat") != std::string::npos,
           "the error names the extension");
+  // The three material extensions of #476 are applied, so they may be required.
+  Doc applied = triangleDoc(dataUri(triangleBin()));
+  applied.set(
+      "extensionsUsed",
+      R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform"])");
+  applied.set(
+      "extensionsRequired",
+      R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform"])");
+  decodesValid(decodeText(applied.str()), "applied material extensions may be required");
+  // One that is not applied next to applied ones is still refused, and named alone.
+  applied.set("extensionsRequired", R"(["KHR_materials_unlit","KHR_materials_sheen"])");
+  const auto mixed = decodeText(applied.str());
+  if (failedWith(mixed, GltfDecodeError::unsupported_required_extension,
+                 "a required extension that is not implemented is refused among applied ones"))
+    check(mixed.error().detail().find("KHR_materials_sheen") != std::string::npos &&
+              mixed.error().detail().find("KHR_materials_unlit") == std::string::npos,
+          "only the extension that is not implemented is named");
   Doc draco = triangleDoc(dataUri(triangleBin()));
   draco.set("extensionsRequired", R"(["KHR_draco_mesh_compression"])");
   failedWith(decodeText(draco.str()), GltfDecodeError::unsupported_required_extension,
@@ -1968,7 +1995,81 @@ void materialDefaults() {
              GltfDecodeError::invalid_resource, "a mipmap filter as magFilter");
 }
 
+// #476: KHR_texture_transform, KHR_materials_emissive_strength and KHR_materials_unlit are read
+// into MaterialData, reported by neither the unsupported list nor the extension findings, and bad
+// values are refused, never silently dropped.
+void appliedMaterialExtensions() {
+  const auto materialDoc = [](const std::string &materials) {
+    Doc doc = triangleDoc(dataUri(triangleBin()));
+    doc.set("extensionsUsed",
+            R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform"])");
+    doc.set("materials", materials);
+    doc.set("textures", R"([{"source":0}])");
+    doc.set("images", R"([{"uri":"data:image/png;base64,YWJj"}])");
+    return doc;
+  };
+  StubImages images;
+  const auto decodeWith = [&](const std::string &materials) {
+    return decodeText(materialDoc(materials).str(), {}, ImageDecoderView::bind(images));
+  };
+  const auto result = decodeWith(
+      R"([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":0,"extensions":)"
+      R"({"KHR_texture_transform":{"offset":[0.5,0.25],"rotation":1.5,"scale":[2,3],"texCoord":1}}}},)"
+      R"("emissiveTexture":{"index":0},"emissiveFactor":[1,0.5,0.25],)"
+      R"("extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":5}}},)"
+      R"({"extensions":{"KHR_materials_unlit":{}}},{}])");
+  if (!decodesValid(result, "materials with applied extensions decode"))
+    return;
+  const auto &model = result->model;
+  check(model.materials.size() == 3, "all three materials are kept");
+  const auto &fancy = model.materials[0];
+  check(fancy.emissive_strength == 5.0F && !fancy.unlit, "the emissive strength is read");
+  check(fancy.base_color_texture && fancy.base_color_texture->texcoord == 1 &&
+            fancy.base_color_texture->transform &&
+            fancy.base_color_texture->transform->offset[0] == 0.5F &&
+            fancy.base_color_texture->transform->offset[1] == 0.25F &&
+            fancy.base_color_texture->transform->rotation == 1.5F &&
+            fancy.base_color_texture->transform->scale[0] == 2.0F &&
+            fancy.base_color_texture->transform->scale[1] == 3.0F,
+        "the transform is read, and its texCoord replaces the set");
+  check(fancy.emissive_texture && !fancy.emissive_texture->transform,
+        "a texture without the extension has no transform");
+  check(model.materials[1].unlit && model.materials[1].emissive_strength == 1.0F, "unlit is read");
+  check(!model.materials[2].unlit && model.materials[2].emissive_strength == 1.0F &&
+            !model.materials[2].base_color_texture,
+        "a plain material keeps the defaults");
+  check(!hasUnsupported(model, "texture-transform") && !hasUnsupported(model, "extension") &&
+            !hasUnsupported(model, "material-extension"),
+        "applied extensions are not reported as unsupported");
+  check(!hasDiagnostic(*result, "gltf.unsupported.texture-transform",
+                       asset::DecodeSeverity::warning) &&
+            !hasDiagnostic(*result, "gltf.unsupported.material-extension",
+                           asset::DecodeSeverity::warning) &&
+            !hasDiagnostic(*result, "gltf.unsupported.extension", asset::DecodeSeverity::warning),
+        "no warning for applied extensions");
+  check(result->native.extensions_used.size() == 3, "native info still lists the extensions used");
+  check(asset::validate(model).has_value(), "the decoded model validates");
+
+  // A texture transform on a slot the Adapter does not read is not applied, and the extension that
+  // owns the slot is reported.
+  const auto clearcoat = decodeWith(
+      R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatTexture":{"index":0,"extensions":)"
+      R"({"KHR_texture_transform":{"scale":[2,2]}}}}}}])");
+  if (decodesValid(clearcoat, "a transform inside an unsupported extension decodes"))
+    check(hasUnsupported(clearcoat->model, "material-extension", "KHR_materials_clearcoat"),
+          "the extension that owns the texture is reported");
+
+  // Bad values are refused (never clamped or dropped).
+  failedWith(decodeWith(R"([{"emissiveFactor":[1,1,1],"extensions":)"
+                        R"({"KHR_materials_emissive_strength":{"emissiveStrength":-1}}}])"),
+             asset::ModelDataError::invalid_material_value, "a negative emissive strength");
+  failedWith(decodeWith(R"([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":)"
+                        R"({"KHR_texture_transform":{"texCoord":-1}}}}}])"),
+             GltfDecodeError::malformed_gltf, "a negative transform texCoord");
+}
+
 void runAll() {
+  appliedMaterialExtensions();
   materialDefaults();
   referenceTriangle();
   boxWithResolverAndImages();

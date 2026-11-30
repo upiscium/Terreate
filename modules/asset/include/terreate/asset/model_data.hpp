@@ -75,15 +75,37 @@ struct TextureData {
   [[nodiscard]] friend bool operator==(const TextureData &, const TextureData &) = default;
 };
 
+/// A 2D transform of texture coordinates (glTF `KHR_texture_transform`, #476). A consumer
+/// applies it to the coordinates of the texture reference's set before sampling: the
+/// coordinate is scaled, then rotated, then translated, i.e. `uv' = T(offset) * R(rotation) *
+/// S(scale) * uv`, with the rotation counter-clockwise in radians about the origin (as the glTF
+/// extension defines). The identity is the default. All values must be finite.
+struct TextureTransform {
+  /// The translation, in texture coordinate units.
+  std::array<float, 2> offset{0.0F, 0.0F};
+  /// The rotation about the origin, in radians, counter-clockwise.
+  float rotation = 0.0F;
+  /// The scale along u and v.
+  std::array<float, 2> scale{1.0F, 1.0F};
+
+  /// Transforms are equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const TextureTransform &,
+                                       const TextureTransform &) = default;
+};
+
 /// A reference from a material to a texture.
 struct TextureRef {
   /// Index into ModelData::textures.
   std::size_t texture = 0;
   /// The texture coordinate set (AttributeKey::set of a `texcoord` attribute)
-  /// of the mesh that is used to sample the texture.
+  /// of the mesh that is used to sample the texture. With a transform that names
+  /// its own `texCoord` (`KHR_texture_transform`), this is that set.
   std::uint32_t texcoord = 0;
+  /// The texture coordinate transform, or none for the identity (#476). It is
+  /// applied to the coordinates of `texcoord` before sampling.
+  std::optional<TextureTransform> transform;
 
-  /// References are equal when texture and texcoord are equal.
+  /// References are equal when texture, texcoord and transform are equal.
   [[nodiscard]] friend bool operator==(const TextureRef &, const TextureRef &) = default;
 };
 
@@ -123,6 +145,14 @@ struct MaterialData {
   std::array<float, 3> emissive_factor{0.0F, 0.0F, 0.0F};
   /// The emissive texture (sRGB color), multiplied with the factor.
   std::optional<TextureRef> emissive_texture;
+  /// A scale of the emissive color (glTF `KHR_materials_emissive_strength`, #476): the
+  /// emitted radiance is `emissive_factor * emissive_texture * emissive_strength`, which lets
+  /// emission exceed 1. Finite and at least 0; the default 1 is the glTF default (no extension).
+  float emissive_strength = 1.0F;
+  /// Whether the material is unlit (glTF `KHR_materials_unlit`, #476): the surface shows its base
+  /// color (factor, texture and vertex color) without lighting, ignoring the other lighting
+  /// fields. The glTF extension does not define the rest; consumers decide how alpha applies.
+  bool unlit = false;
   /// The occlusion texture (occlusion in red).
   std::optional<TextureRef> occlusion_texture;
   /// How strongly the occlusion texture applies, in 0..1.

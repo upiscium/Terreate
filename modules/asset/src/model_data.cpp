@@ -101,6 +101,13 @@ terreate::Result<void> checkTextureRef(const ModelData &model, const std::option
                 at("materials", material) + "." + field + ".texture " +
                     std::to_string(ref->texture) + " is not below " +
                     std::to_string(model.textures.size()) + " textures");
+  if (ref && ref->transform) {
+    const TextureTransform &t = *ref->transform;
+    if (!finite(t.offset[0]) || !finite(t.offset[1]) || !finite(t.rotation) ||
+        !finite(t.scale[0]) || !finite(t.scale[1]))
+      return fail(ModelDataError::invalid_material_value,
+                  at("materials", material) + "." + field + ".transform");
+  }
   return {};
 }
 
@@ -117,6 +124,8 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
     return fail(ModelDataError::invalid_material_value, where + ".normal_scale");
   if (!allInUnit(m.emissive_factor))
     return fail(ModelDataError::invalid_material_value, where + ".emissive_factor");
+  if (!finite(m.emissive_strength) || m.emissive_strength < 0.0F)
+    return fail(ModelDataError::invalid_material_value, where + ".emissive_strength");
   if (!inUnit(m.occlusion_strength))
     return fail(ModelDataError::invalid_material_value, where + ".occlusion_strength");
   if (!finite(m.alpha_cutoff) || m.alpha_cutoff < 0.0F)
