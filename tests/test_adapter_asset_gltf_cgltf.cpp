@@ -2068,7 +2068,99 @@ void appliedMaterialExtensions() {
              GltfDecodeError::malformed_gltf, "a negative transform texCoord");
 }
 
+// #476: KHR_mesh_quantization. Integer POSITION and TEXCOORD that are not normalized are read as
+// they are, only when the file declares the extension; the other attributes keep the core rules.
+void meshQuantization() {
+  // Positions: three int16 VEC3 elements in a view with stride 8; texcoords: three uint8 VEC2
+  // elements in a view with stride 4; normals: three normalized int8 VEC3 elements in a view with
+  // stride 4.
+  Bytes bin;
+  const auto put16 = [&](std::int16_t value) {
+    bin.push_back(static_cast<std::byte>(static_cast<std::uint16_t>(value) & 0xFFU));
+    bin.push_back(static_cast<std::byte>(static_cast<std::uint16_t>(value) >> 8U));
+  };
+  const auto put8 = [&](std::uint8_t value) { bin.push_back(static_cast<std::byte>(value)); };
+  const std::array<std::array<std::int16_t, 3>, 3> positions{
+      {{100, -200, 300}, {0, 0, 0}, {1, 2, 3}}};
+  for (const auto &p : positions) {
+    put16(p[0]);
+    put16(p[1]);
+    put16(p[2]);
+    put16(0); // padding to the 8-byte stride
+  }
+  const std::array<std::array<std::uint8_t, 2>, 3> uvs{{{0, 255}, {255, 0}, {10, 20}}};
+  for (const auto &uv : uvs) {
+    put8(uv[0]);
+    put8(uv[1]);
+    put8(0);
+    put8(0);
+  }
+  const std::array<std::array<std::int8_t, 3>, 3> normals{{{127, 0, 0}, {0, -127, 0}, {0, 0, 127}}};
+  for (const auto &n : normals) {
+    put8(static_cast<std::uint8_t>(n[0]));
+    put8(static_cast<std::uint8_t>(n[1]));
+    put8(static_cast<std::uint8_t>(n[2]));
+    put8(0);
+  }
+  // `layout` is {attributes, accessors} as JSON text.
+  const auto document = [&](const std::array<std::string, 2> &layout, bool declared) {
+    Doc doc = triangleDoc(dataUri(bin));
+    if (declared) {
+      doc.set("extensionsUsed", R"(["KHR_mesh_quantization"])");
+      doc.set("extensionsRequired", R"(["KHR_mesh_quantization"])");
+    }
+    doc.set("meshes", R"([{"primitives":[{"attributes":)" + layout[0] + "}]}]");
+    doc.set("accessors", layout[1]);
+    doc.set("bufferViews", R"([{"buffer":0,"byteOffset":0,"byteLength":24,"byteStride":8},)"
+                           R"({"buffer":0,"byteOffset":24,"byteLength":12,"byteStride":4},)"
+                           R"({"buffer":0,"byteOffset":36,"byteLength":12,"byteStride":4}])");
+    doc.set("buffers", R"([{"byteLength":48,"uri":")" + dataUri(bin) + R"("}])");
+    return doc;
+  };
+  const std::string accessors =
+      R"([{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"},)"
+      R"({"bufferView":1,"componentType":5121,"count":3,"type":"VEC2"},)"
+      R"({"bufferView":2,"componentType":5120,"count":3,"type":"VEC3","normalized":true}])";
+  const std::string attributes = R"({"POSITION":0,"TEXCOORD_0":1,"NORMAL":2})";
+
+  const auto result = decodeText(document({attributes, accessors}, true).str());
+  if (decodesValid(result, "quantized attributes decode when the extension is declared")) {
+    const auto &mesh = result->model.meshes[0];
+    check(near(positionsOf(mesh), {100, -200, 300, 0, 0, 0, 1, 2, 3}),
+          "quantized positions are the raw integers");
+    check(
+        near(floatsOf(mesh, {asset::AttributeSemantic::texcoord, 0, {}}), {0, 255, 255, 0, 10, 20}),
+        "quantized texture coordinates are the raw integers");
+    check(near(floatsOf(mesh, {asset::AttributeSemantic::normal, 0, {}}),
+               {1, 0, 0, 0, -1, 0, 0, 0, 1}),
+          "normalized byte normals are normalized");
+    check(
+        hasDiagnostic(*result, "gltf.attribute.quantized_converted", asset::DecodeSeverity::info) &&
+            hasDiagnostic(*result, "gltf.attribute.normalized_converted",
+                          asset::DecodeSeverity::info),
+        "the conversions are noted");
+    check(!hasUnsupported(result->model, "extension", "KHR_mesh_quantization"),
+          "an applied extension is not reported as unsupported");
+  }
+  // Without the declaration the same accessors are refused, as before.
+  failedWith(decodeText(document({attributes, accessors}, false).str()),
+             GltfDecodeError::invalid_accessor,
+             "an integer position without KHR_mesh_quantization");
+  // The extension does not widen the other attributes: an unnormalized NORMAL is still refused.
+  failedWith(
+      decodeText(document({R"({"POSITION":0,"NORMAL":3})",
+                           R"([{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"},)"
+                           R"({"bufferView":1,"componentType":5121,"count":3,"type":"VEC2"},)"
+                           R"({"bufferView":2,"componentType":5120,"count":3,"type":"VEC3",)"
+                           R"("normalized":true},)"
+                           R"({"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"}])"},
+                          true)
+                     .str()),
+      GltfDecodeError::invalid_accessor, "an unnormalized integer normal");
+}
+
 void runAll() {
+  meshQuantization();
   appliedMaterialExtensions();
   materialDefaults();
   referenceTriangle();

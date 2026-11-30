@@ -8,6 +8,11 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **`KHR_mesh_quantization` in the glTF adapter** (#476): when the file lists the extension in `extensionsUsed`, `POSITION`
+  and `TEXCOORD_n` accessors that are 8 or 16-bit integers without normalization are read as their raw values
+  (info `gltf.attribute.quantized_converted`; the dequantization stays in the file's node transform). Without the
+  declaration they are still `invalid_accessor`, `NORMAL`/`TANGENT` stay normalized, and the extension may be listed in
+  `extensionsRequired` and is no longer reported as unsupported.
 - **glTF material extensions, first set** (#476): the glTF adapter now applies `KHR_texture_transform`,
   `KHR_materials_emissive_strength` and `KHR_materials_unlit`. `asset::TextureRef` gets an optional
   `TextureTransform` (`transform`; an own `texCoord` of the extension replaces `texcoord`), `asset::MaterialData` gets
