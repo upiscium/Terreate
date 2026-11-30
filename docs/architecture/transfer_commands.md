@@ -109,3 +109,35 @@ is refused, and that what was recorded is submitted without a validation message
 one-element span to `recordBarriers`, which makes one call); no test counts native calls,
 because the tests avoid linker-specific call counting. A non-empty `SwapchainImage` is covered
 only through the Swapchain tests that use the examples' path, not by a unit test here.
+
+## Image blit recording (#481)
+
+`recordBlitImage(device, command, src, src_layout, dst, dst_layout, regions, filter)` records
+exactly one `vkCmdBlitImage2` with caller-specified `VkImageBlit2` regions. It is the scaling
+counterpart of `recordCopyImage` and has the same contract: no barriers, no layout tracking, no
+submission, no waits; the barriers between the levels of a mip chain are the application's.
+
+- **Regions:** null `pNext`, correct `sType`, matching source and destination aspect and layer
+  count, valid subresources, and two native offsets per axis that differ (swapping them mirrors the
+  box) and lie inside the level. The boxes may differ in size: that is the scaling.
+- **Filter:** `vk::Filter::eNearest` or `eLinear`. Any other value (the cubic filters need an
+  extension) gives `TransferCommandError::invalid_filter`, as does `eLinear` on a depth or stencil
+  aspect.
+- **Usage and samples:** transfer-src on the source, transfer-dst on the destination, one sample
+  each; a missing usage gives `missing_usage`.
+- **Format support is the caller's check.** The helper has no physical device, so it cannot query the
+  format. Ask first: `queryFormatProperties(...)->supportsBlit(tiling, filter)` is true when the
+  format has blit-src and blit-dst and, for `eLinear`, the linear sampling filter. For a blit between
+  two formats, check each side with `FormatProperties::supports`. A format that fails the check is
+  invalid usage of the native command.
+- **Queue:** `vkCmdBlitImage2` needs a queue family with graphics capability; a transfer-only queue
+  cannot record it. The helper does not check this.
+- **sRGB:** blitting a `*_SRGB` format filters in linear space in hardware (decode, filter, encode),
+  which is not what a filter on the stored sRGB values does. This matters for the later mip
+  generation built on this command.
+
+`graphics.blit_image` records an identity nearest blit (bit-exact) and a linear 4x4 to 2x2 blit on a
+graphics queue, submits through a real fence, and compares the readback: the identity blit must be
+bit-exact and the halving blit must equal the 2x2 block average with a tolerance of 1 per channel.
+Rejected calls never reach Vulkan (counted by a linker wrapper) and no device-idle wait occurs. It
+reports **BLOCKED** when the device lacks a graphics queue or a linear-blit format.

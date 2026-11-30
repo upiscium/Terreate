@@ -23,6 +23,7 @@ enum class TransferCommandError : std::uint8_t {
   invalid_region,
   missing_usage,
   out_of_bounds,
+  invalid_filter,
 };
 [[nodiscard]] const std::error_category &transfer_command_error_category() noexcept;
 [[nodiscard]] std::error_code make_error_code(TransferCommandError error) noexcept;
@@ -69,6 +70,20 @@ recordCopyBufferToImage(const Device &device, const CommandBuffer &command, cons
 recordCopyImageToBuffer(const Device &device, const CommandBuffer &command, const Image &src,
                         vk::ImageLayout src_layout, const Buffer &dst,
                         std::span<const VkBufferImageCopy2> regions);
+
+/// Record exactly one `vkCmdBlitImage2` with caller-specified `VkImageBlit2` regions (null `pNext`,
+/// native offsets). Unlike the copies this scales, so the source and destination boxes may differ
+/// in size; a box may be mirrored by swapping its two offsets. `filter` is `eNearest` or `eLinear`
+/// (a depth or stencil aspect allows `eNearest` only); anything else gives `invalid_filter`. The
+/// Images need transfer-src and transfer-dst usage, one sample, and the formats the blit needs:
+/// query them first with `FormatProperties::supportsBlit` (this helper cannot, it has no physical
+/// device). The command needs a queue family with graphics capability. No barriers, layout
+/// tracking, submission or waits are performed, and the barriers between mip levels are the
+/// application's.
+[[nodiscard]] terreate::Result<void>
+recordBlitImage(const Device &device, const CommandBuffer &command, const Image &src,
+                vk::ImageLayout src_layout, const Image &dst, vk::ImageLayout dst_layout,
+                std::span<const VkImageBlit2> regions, vk::Filter filter);
 
 } // namespace terreate::graphics
 

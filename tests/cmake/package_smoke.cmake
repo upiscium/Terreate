@@ -873,8 +873,9 @@ int main() {
   const auto transfer_copy_image = &terreate::graphics::recordCopyImage;
   const auto transfer_to_image = &terreate::graphics::recordCopyBufferToImage;
   const auto transfer_from_image = &terreate::graphics::recordCopyImageToBuffer;
+  const auto transfer_blit_image = &terreate::graphics::recordBlitImage;
   if (!transfer_barriers || !transfer_copy_buffer || !transfer_copy_image ||
-      !transfer_to_image || !transfer_from_image ||
+      !transfer_to_image || !transfer_from_image || !transfer_blit_image ||
       terreate::graphics::make_error_code(
           terreate::graphics::TransferCommandError::invalid_region).value() == 0) return 25;
   // Exercise an installed, linked submission entry point without native work.

@@ -33,6 +33,8 @@ public:
       return "resource missing transfer usage";
     case TransferCommandError::out_of_bounds:
       return "buffer transfer range out of bounds";
+    case TransferCommandError::invalid_filter:
+      return "blit filter is not nearest or linear, or not allowed for the aspect";
     }
     return "unknown transfer command error";
   }
@@ -90,6 +92,26 @@ bool validBufferImageOffset(const BufferConfiguration &buffer_cfg,
   // the caller must supply Vulkan-valid row pitch/size and bounds. This checks
   // only the definitely invalid offset, without pretending to infer format.
   return region.bufferOffset < buffer_cfg.size;
+}
+// A blit box is two native offsets per axis; each axis must be non-empty (the offsets differ, in
+// either order, which mirrors) and lie inside the level.
+bool validBlitBox(const ImageConfiguration &cfg, const VkImageSubresourceLayers &sub,
+                  const VkOffset3D (&offsets)[2]) {
+  if (!validImageSubresource(cfg, sub))
+    return false;
+  const auto mip_dimension = [level = sub.mipLevel](std::uint32_t dimension) {
+    const auto shifted = dimension >> (level < 32 ? level : 31);
+    return shifted ? shifted : 1U;
+  };
+  const std::int64_t limits[3] = {mip_dimension(cfg.extent.width), mip_dimension(cfg.extent.height),
+                                  mip_dimension(cfg.extent.depth)};
+  const std::int64_t first[3] = {offsets[0].x, offsets[0].y, offsets[0].z};
+  const std::int64_t second[3] = {offsets[1].x, offsets[1].y, offsets[1].z};
+  for (int axis = 0; axis < 3; ++axis)
+    if (first[axis] == second[axis] || first[axis] < 0 || second[axis] < 0 ||
+        first[axis] > limits[axis] || second[axis] > limits[axis])
+      return false;
+  return true;
 }
 bool validImages(const Device &device, const Image &src, const Image &dst) {
   return src.valid() && dst.valid() && src.configuration() && dst.configuration() &&
@@ -257,6 +279,47 @@ terreate::Result<void> recordCopyImageToBuffer(const Device &device, const Comma
   info.regionCount = static_cast<std::uint32_t>(regions.size());
   info.pRegions = regions.data();
   vkCmdCopyImageToBuffer2(static_cast<VkCommandBuffer>(command.nativeHandle()), &info);
+  return {};
+}
+
+terreate::Result<void> recordBlitImage(const Device &device, const CommandBuffer &command,
+                                       const Image &src, vk::ImageLayout src_layout,
+                                       const Image &dst, vk::ImageLayout dst_layout,
+                                       std::span<const VkImageBlit2> regions, vk::Filter filter) {
+  if (auto check = validate(device, command, false, "recordBlitImage"); !check)
+    return check;
+  if (!validImages(device, src, dst))
+    return fail(TransferCommandError::invalid_resource, "recordBlitImage");
+  if (!(src.configuration()->usage & vk::ImageUsageFlagBits::eTransferSrc) ||
+      !(dst.configuration()->usage & vk::ImageUsageFlagBits::eTransferDst))
+    return fail(TransferCommandError::missing_usage, "recordBlitImage");
+  if (filter != vk::Filter::eNearest && filter != vk::Filter::eLinear)
+    return fail(TransferCommandError::invalid_filter, "recordBlitImage");
+  if (src.configuration()->samples != vk::SampleCountFlagBits::e1 ||
+      dst.configuration()->samples != vk::SampleCountFlagBits::e1)
+    return fail(TransferCommandError::invalid_resource, "recordBlitImage");
+  if (regions.empty() || regions.size() > std::numeric_limits<std::uint32_t>::max())
+    return fail(TransferCommandError::missing_regions, "recordBlitImage");
+  for (const auto &region : regions) {
+    if (region.sType != VK_STRUCTURE_TYPE_IMAGE_BLIT_2 || region.pNext ||
+        region.srcSubresource.aspectMask != region.dstSubresource.aspectMask ||
+        region.srcSubresource.layerCount != region.dstSubresource.layerCount ||
+        !validBlitBox(*src.configuration(), region.srcSubresource, region.srcOffsets) ||
+        !validBlitBox(*dst.configuration(), region.dstSubresource, region.dstOffsets))
+      return fail(TransferCommandError::invalid_region, "recordBlitImage");
+    if (filter == vk::Filter::eLinear &&
+        !(region.srcSubresource.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT))
+      return fail(TransferCommandError::invalid_filter, "recordBlitImage");
+  }
+  VkBlitImageInfo2 info{VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2};
+  info.srcImage = src.nativeImage();
+  info.srcImageLayout = static_cast<VkImageLayout>(src_layout);
+  info.dstImage = dst.nativeImage();
+  info.dstImageLayout = static_cast<VkImageLayout>(dst_layout);
+  info.regionCount = static_cast<std::uint32_t>(regions.size());
+  info.pRegions = regions.data();
+  info.filter = static_cast<VkFilter>(filter);
+  vkCmdBlitImage2(static_cast<VkCommandBuffer>(command.nativeHandle()), &info);
   return {};
 }
 } // namespace terreate::graphics

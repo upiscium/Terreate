@@ -938,6 +938,16 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_RETURN_CODE 77
       FAIL_REGULAR_EXPRESSION "graphics\\.submission: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_graphics_blit_image_tests tests/test_graphics_blit_image.cpp)
+    target_link_libraries(terreate_graphics_blit_image_tests PRIVATE Terreate::Graphics)
+    target_link_options(terreate_graphics_blit_image_tests PRIVATE
+      "-Wl,--wrap=vkCmdBlitImage2" "-Wl,--wrap=vkDeviceWaitIdle")
+    terreate_configure_target(terreate_graphics_blit_image_tests)
+    add_test(NAME graphics.blit_image COMMAND terreate_graphics_blit_image_tests)
+    set_tests_properties(graphics.blit_image PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.blit_image: headless-blit=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.blit_image: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_graphics_transfer_commands_tests tests/test_graphics_transfer_commands.cpp)
     target_link_libraries(terreate_graphics_transfer_commands_tests PRIVATE Terreate::Graphics)
     target_link_options(terreate_graphics_transfer_commands_tests PRIVATE
