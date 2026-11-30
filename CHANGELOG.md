@@ -8,6 +8,13 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **glTF material extensions, first set** (#476): the glTF adapter now applies `KHR_texture_transform`,
+  `KHR_materials_emissive_strength` and `KHR_materials_unlit`. `asset::TextureRef` gets an optional
+  `TextureTransform` (`transform`; an own `texCoord` of the extension replaces `texcoord`), `asset::MaterialData` gets
+  `emissive_strength` (default 1) and `unlit` (default false), and `asset::validate` checks them (finite values, a
+  non-negative strength). The three are no longer reported as unsupported (`texture-transform`, `material-extension`,
+  `extension` findings) and may be listed in `extensionsRequired`; every other extension is still reported when used
+  and refused when required.
 - **GPU image blit and GPU mip generation** (#481): `graphics::recordBlitImage` records one `vkCmdBlitImage2` from
   caller-specified `VkImageBlit2` regions (validated structure, bounds, usage, one sample, nearest or linear filter;
   no barriers, layout tracking, submission or waits), and `FormatProperties::supportsBlit(tiling, filter)` is the

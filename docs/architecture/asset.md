@@ -518,12 +518,21 @@ optional `base_color_texture`, `metallic_factor` and `roughness_factor` with an 
 `metallic_roughness_texture`, an optional `normal_texture` with `normal_scale`, `emissive_factor` with an
 optional `emissive_texture`, an optional `occlusion_texture` with `occlusion_strength`, `alpha_mode`
 (`opaque`, `mask`, `blend`) with `alpha_cutoff`, and `double_sided`. A `TextureRef` is a texture index plus
-the texcoord set that samples it (`TEXCOORD_n` is the `MeshData` attribute `texcoord` with set `n`).
+the texcoord set that samples it (`TEXCOORD_n` is the `MeshData` attribute `texcoord` with set `n`) and an
+optional `TextureTransform` (#476).
+
+Three glTF extensions have a representation (#476), each with the default of a file that does not use it:
+
+| Extension | Representation | Meaning and validation |
+| --- | --- | --- |
+| `KHR_texture_transform` | `TextureRef::transform`, a `std::optional<TextureTransform>` (`offset`, `rotation`, `scale`; none is the identity) | applied to the coordinates of the reference's set before sampling: scaled, rotated counter-clockwise about the origin (radians), then translated. An own `texCoord` of the extension replaces `TextureRef::texcoord`. Every value must be finite (`invalid_material_value`) |
+| `KHR_materials_emissive_strength` | `MaterialData::emissive_strength` (default 1) | multiplies the emissive color (`emissive_factor` times `emissive_texture`), so emission can exceed 1. Finite and at least 0 (`invalid_material_value`) |
+| `KHR_materials_unlit` | `MaterialData::unlit` (default false) | the surface shows its base color without lighting. The glTF extension does not say more, so alpha and the other fields stay the consumer's decision |
 
 - **Mapping**: core glTF 2.0 PBR (no extensions) maps to these fields without loss: every core material property has a
   field with the same meaning, and the factor ranges follow core glTF.
-- **Deliberately out of scope**: glTF material extensions (clearcoat, transmission, specular, sheen, IOR,
-  emissive strength, unlit, texture transform and others) and the legacy specular-glossiness model; a
+- **Deliberately out of scope**: the other glTF material extensions (clearcoat, transmission, specular, sheen, IOR
+  and others; only texture transform, emissive strength and unlit are represented, #476) and the legacy specular-glossiness model; a
   decoder lists each it meets in `unsupported`. Rendering the material (shaders, lighting) is the PBR work
   of #250, not part of Asset.
 - The color interpretation of a texture image (`srgb` for base color and emissive, `linear` or
