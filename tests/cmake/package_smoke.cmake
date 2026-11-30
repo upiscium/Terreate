@@ -2946,7 +2946,7 @@ endif()
 set(_draco_old_dir "${_terreate_package_root}/fake-draco-1.5.7")
 file(MAKE_DIRECTORY "${_draco_old_dir}")
 file(WRITE "${_draco_old_dir}/draco-config.cmake"
-  "if(NOT TARGET draco::draco_static)\n  add_library(draco::draco_static INTERFACE IMPORTED)\nendif()\n")
+  "if(NOT TARGET draco::draco_static)\n  add_library(draco::draco_static INTERFACE IMPORTED)\nendif()\nif(NOT TARGET draco::draco)\n  add_library(draco::draco INTERFACE IMPORTED)\nendif()\n")
 file(WRITE "${_draco_old_dir}/draco-config-version.cmake"
   "set(PACKAGE_VERSION \"1.5.7\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
 terreate_configure_consumer(draco-old-required "${all_components_PREFIX}" "
