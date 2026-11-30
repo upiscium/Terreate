@@ -8,6 +8,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **GPU image blit and GPU mip generation** (#481): `graphics::recordBlitImage` records one `vkCmdBlitImage2` from
+  caller-specified `VkImageBlit2` regions (validated structure, bounds, usage, one sample, nearest or linear filter;
+  no barriers, layout tracking, submission or waits), and `FormatProperties::supportsBlit(tiling, filter)` is the
+  format check the caller makes first. The image upload gets the explicit, opt-in `MipGeneration::gpu_blit`: the
+  plan uploads the base level only and lists the blit steps (`ImageUploadPlan::blit_steps`, `blit_settle`),
+  `recordImageMipBlit` records the chain after the upload batch, and `checkMipBlitSupport` names
+  `ImageUploadError::blit_unsupported` when the device cannot blit the format linearly. The result is a chain of
+  linear blits, not the CPU box filter (sRGB is filtered in linear space; odd sizes weigh differently). It needs a
+  queue with graphics capability, and the convenience layer refuses it. New errors: `TransferCommandError::invalid_filter`,
+  `ImageUploadError::no_mip_blit`, `ImageUploadError::blit_unsupported`. Tests `graphics.blit_image` and
+  `integration.asset_graphics.mip_blit`.
 - **Draco Adapter and `KHR_draco_mesh_compression`** (#475, part 2; `Terreate::AdapterAssetDraco`,
   `terreate::adapter::asset_draco`, header `<terreate/adapter/asset_draco/decoder.hpp>`, option
   `TERREATE_BUILD_ADAPTER_ASSET_DRACO`, `find_package` component `AdapterAssetDraco`): a separate Adapter that

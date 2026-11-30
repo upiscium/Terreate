@@ -251,7 +251,7 @@ void errors() {
   ag::ImageUploadDescription forged;
   // The choices have few enumerators on purpose; forging an undefined value is the point.
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  forged.mip_generation = static_cast<ag::MipGeneration>(2);
+  forged.mip_generation = static_cast<ag::MipGeneration>(3);
   check(hasError(ag::planImageUpload(image, forged), ag::ImageUploadError::unsupported_option),
         "an undefined mip_generation value is unsupported_option");
   forged = {};

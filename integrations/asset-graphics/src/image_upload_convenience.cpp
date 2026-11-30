@@ -57,6 +57,12 @@ auto submitImageUpload(const graphics::Device &device, const graphics::Allocator
                        const asset::ImageData &image_data,
                        const ImageUploadConvenienceDescription &description)
     -> terreate::Result<ImageUploadSubmission> {
+  // The convenience cannot query the format for a linear blit (it has no physical device) and
+  // records no mip blit: the explicit steps (recordImageMipBlit) are the way to use gpu_blit.
+  if (description.mip_generation == MipGeneration::gpu_blit)
+    return std::unexpected(terreate::Error{make_error_code(ImageUploadError::unsupported_option),
+                                           "submitImageUpload",
+                                           "MipGeneration::gpu_blit needs the explicit steps"});
   auto plan = planImageUploadWithDefaults(image_data, description);
   if (!plan)
     return std::unexpected(plan.error());
