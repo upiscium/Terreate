@@ -56,7 +56,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
@@ -160,6 +160,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | move the uploaded image to `eShaderReadOnlyOptimal` (opt-in `LayoutTransition::shader_read_only` and `recordImageUploadTransition`) | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
 | decode a PNG, JPEG, BMP, TGA or HDR from memory into an `ImageData` (no file or GPU involved) | [stb_image Adapter](architecture/asset_image_stb.md) | [stb_image Adapter](api/asset_image_stb.md) |
 | decode a glTF or GLB from memory into a `ModelData` (no file or GPU involved; external files through a resolver, images through your decoder) | [cgltf Adapter](architecture/asset_gltf_cgltf.md) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
+| decode a Draco-compressed mesh (or a glTF primitive with `KHR_draco_mesh_compression`) from memory into a `MeshData`, with limits checked before decoding | [Draco Adapter](architecture/asset_draco.md) | [Draco Adapter](api/asset_draco.md) |
 | open a window and poll events | [Platform runtime](architecture/platform_runtime.md) | [Platform](api/platform.md) |
 | pick a GPU and create a Device | [Physical device](architecture/physical-device.md), [Logical device](architecture/logical-device.md) | [Graphics](api/graphics.md) |
 | create buffers and images | [Allocator](architecture/allocator.md), [Buffer](architecture/buffer.md), [Image](architecture/image.md) | [Graphics](api/graphics.md) |

@@ -1,16 +1,18 @@
 # Debian 13 (trixie) build environment for Terreate WITHOUT Nix.
 #
 # Built and used by tools/verify-non-nix.sh (build context: the tools/ directory).
-# Everything comes from Debian packages except cgltf, which Debian does not
-# package: tools/fetch-deps.sh downloads the pinned archive, checks its SHA-256 and
-# unpacks it. There is no Nix in this image.
+# Everything comes from Debian packages except cgltf (which Debian does not package), the
+# Vulkan headers and Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8):
+# tools/fetch-deps.sh downloads the pinned archives, checks their SHA-256 and unpacks them
+# (Draco is built and installed from source). There is no Nix in this image.
 FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Toolchain: GCC/g++, CMake, Ninja, ccache (optional), pkg-config.
 # Libraries: GLFW (+ its X11/Wayland development packages as dependencies),
-# Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb.
+# Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb,
+# Draco is NOT installed from Debian (libdraco-dev is 1.5.6, too old) but built by fetch-deps.sh.
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
@@ -31,6 +33,7 @@ COPY fetch-deps.sh /usr/local/bin/terreate-fetch-deps
 USER builder
 WORKDIR /work
 
-# cgltf and Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321): pinned and
-# hash-verified by the helper script (explicit network use, at image build time).
+# cgltf, Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321) and Draco 1.5.9
+# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8): pinned and hash-verified by the helper
+# script (explicit network use, at image build time; Draco is built from the verified source).
 RUN terreate-fetch-deps /opt/deps

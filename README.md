@@ -170,6 +170,25 @@ input, `CGLTF_INCLUDE` in the devShell), so a consumer needs nothing but Asset. 
 search); turning it on without Asset or without the header is a configure error. Request it with
 `find_package(Terreate REQUIRED COMPONENTS AdapterAssetGltfCgltf)`, which imports Asset and Core only.
 
+The Draco Adapter (#475), `Terreate::AdapterAssetDraco`, decodes a Draco-compressed triangle mesh in memory into an
+Asset `MeshData` (`terreate::adapter::asset_draco::decodeDracoMesh`; see
+[Draco Adapter](docs/architecture/asset_draco.md)) and is what an application wraps as the Draco decoder of the glTF
+Adapter (`DracoDecoderView`), which then accepts `KHR_draco_mesh_compression`: without a bound decoder a Draco
+primitive is skipped and reported as unsupported and a file that requires the extension is refused, as before. The
+glTF Adapter does not depend on this Adapter. Draco has a history of hostile-input vulnerabilities, so the limits
+(vertices, indices, attributes, estimated bytes) are checked before decoding and before the attribute data is
+allocated, and the version of libdraco is part of your attack surface: **Draco 1.5.8 or newer is required** (1.5.7 and
+older can be made to spend seconds and 256 MiB by a 190-byte stream, which no limit of the Adapter can bound), and
+the build refuses an older one with a configure error, in the source tree and in the installed package. The devShell
+provides 1.5.9; on Debian 13 (`libdraco-dev` 1.5.6) `tools/fetch-deps.sh draco` builds it. Decode untrusted Draco in
+a process with a memory and a time limit as defense in depth. Unlike stb and cgltf, libdraco is a compiled
+library: it is found with `find_package(draco CONFIG)` (`TERREATE_DRACO_DIR`, the environment variable `DRACO_DIR`
+set by the devShell, or the standard search), the Adapter links it privately, and the installed package finds it
+again for this component only. Its option, `TERREATE_BUILD_ADAPTER_ASSET_DRACO`, is on by default only when
+`TERREATE_BUILD_ASSET` is on and a sufficient Draco is found; turning it on without Asset or without Draco is a configure error.
+Request it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)`, which imports Asset and Core and
+finds Draco.
+
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and
 resolves the present queue, format, present mode and `VK_KHR_swapchain` into a

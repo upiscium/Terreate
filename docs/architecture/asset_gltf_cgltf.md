@@ -9,7 +9,7 @@ document, as `.gltf` JSON or `.glb` binary, into an Asset `ModelData`. Its heade
 
 ## Responsibility and non-goals
 
-One function does the job: `decodeGltf(input, resolver, image_decoder, options)` returns a
+One function does the job: `decodeGltf(input, resolver, image_decoder, options, draco_decoder)` returns a
 `GltfDecodeResult`: a valid `ModelData`, the diagnostics, the provenance (the source and every external
 resource that was requested) and what the file header said.
 
@@ -24,9 +24,14 @@ Non-goals:
   (`ImageDecoderView`); the Adapter has no dependency on the stb_image Adapter or any other codec.
 - **No GPU resource.** The result is CPU data; uploading it is the job of the
   [Asset-Graphics Integration](asset_graphics.md). The Adapter is built and tested without Graphics.
-- No animation, skinning, morph targets, cameras, lights, extensions, tangent or normal generation, unit or
-  handedness conversion, texture transforms, material variants, Draco or meshopt decompression. All of
-  these are *reported*, never silently dropped (see [What is supported](#what-is-supported)).
+- **No Draco codec.** A primitive compressed with `KHR_draco_mesh_compression` is decoded by an
+  application-provided callable (`DracoDecoderView`); the Adapter depends neither on the
+  [Draco Adapter](asset_draco.md) nor on libdraco (see
+  [Composing with the Draco Adapter](#composing-with-the-draco-adapter)).
+- No animation, skinning, morph targets, cameras, lights, extensions other than Draco (with a decoder bound),
+  tangent or normal generation, unit or handedness conversion, texture transforms, material variants, or
+  meshopt decompression. All of these are *reported*, never silently dropped (see
+  [What is supported](#what-is-supported)).
 - No hidden loader, cache, thread or global state. The call decodes on the calling thread and returns.
 
 ## Public dependencies
@@ -50,6 +55,7 @@ component links the Adapter. Asset never depends on the Adapter.
 | `indices` (unsigned byte, short, int) | `uint16` (byte and short) or `uint32`; none stays non-indexed |
 | modes points, lines, line strip, line loop, triangles, triangle strip, triangle fan | `point_list`, `line_list`, `line_strip`, `line_strip` (loop, closed, see below), `triangle_list`, `triangle_strip`, `triangle_fan` |
 | sparse accessors, normalized 8/16-bit integer attributes, accessors without a buffer view | read by the Adapter (see below) |
+| `KHR_draco_mesh_compression` on a primitive in mode TRIANGLES, **only when a Draco decoder is bound** | the compressed buffer view goes to the decoder; the decoded streams of the attributes the extension lists and the decoded indices replace the accessor reading for that primitive (other attributes are read as usual); the accessor counts must equal the decoded vertex and index counts (`draco_mismatch`) |
 | materials: `pbrMetallicRoughness` factors and textures, normal, occlusion and emissive textures and factors, `alphaMode`, `alphaCutoff`, `doubleSided` | `MaterialData` with `TextureRef` (texture index and `texCoord`) |
 | textures, samplers, images | `TextureData`, `SamplerData`, `ImageData` (through the image decoder), all in file order |
 | asset header | `GltfSourceInfo` and `ModelData::custom` (`gltf.container`, `gltf.version`, `gltf.min_version`, `gltf.generator`, `gltf.copyright`) |
@@ -65,17 +71,18 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 | `primitive-mode` | a primitive whose mode is not one of the seven glTF modes (`unknown mode`) | **the primitive is skipped** |
 | `primitive` (`no-position`) | a primitive without `POSITION` | the primitive is skipped |
 | `mesh` | a mesh none of whose primitives could be kept | no `ModelMesh` is made; the nodes that placed it have no mesh |
-| `compression` | `KHR_draco_mesh_compression` (the primitive is skipped), `EXT_meshopt_compression` (the fallback data is read) | |
+| `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan), `EXT_meshopt_compression` (the fallback data is read) | |
 | `texture-transform` | each `KHR_texture_transform` | the texture reference is kept, the transform is ignored |
 | `material-extension` | each material extension that cgltf recognizes (`KHR_materials_clearcoat`, `..._pbrSpecularGlossiness`, `..._unlit`, ...) | the core fields are kept |
 | `mesh-gpu-instancing`, `material-variants` | `EXT_mesh_gpu_instancing`, `KHR_materials_variants` | the mesh is placed once, the variants are not kept |
-| `extension` | every name in `extensionsUsed` and every extension name found on an object | |
+| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound | |
 | `extras` | the objects that carry `extras`, counted per kind of object | the extras themselves are not kept |
 
 A file that lists an extension in `extensionsRequired` is **refused** with
-`GltfDecodeError::unsupported_required_extension` (the Adapter implements no extension, so decoding would
-produce something other than the author meant). A document whose `asset.version` is not 2.x, or whose
-`minVersion` is above 2.0, is `unsupported_version`.
+`GltfDecodeError::unsupported_required_extension` (decoding would produce something other than the author
+meant); the one exception is `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
+decoder is bound** (without one it is refused, naming the extension). A document whose `asset.version` is not
+2.x, or whose `minVersion` is above 2.0, is `unsupported_version`.
 
 At most 64 items of one diagnostic code and 64 unsupported entries of one kind are listed individually;
 one more item with the same code or kind (`name` `(further)`) counts the rest, so the totals are exact
@@ -162,7 +169,7 @@ The input may be hostile. The order is fixed and every step rejects before the n
    cgltf skips unknown values recursively and a text nested a million levels would overflow the stack;
 4. the parse: cgltf allocates through a budget of 16 MiB plus 64 bytes per byte of JSON, so a short text
    that describes millions of objects fails as `out_of_memory` instead of exhausting memory;
-5. the version and `extensionsRequired`;
+5. the version and `extensionsRequired` (Draco only with a decoder bound);
 6. the counts of nodes, meshes and primitives (`DecodeError::count_exceeded`) and the hierarchy (depth
    against `max_hierarchy_depth`, `DecodeError::hierarchy_too_deep`; a cycle is `malformed_gltf`),
    both iterative, so a chain of any depth is safe;
@@ -177,7 +184,13 @@ The input may be hostile. The order is fixed and every step rejects before the n
    describe far more elements than the file holds, so the file size alone does not bound the memory;
 9. the extent of every image the callable returns is checked against `max_dimension` and `max_pixels`
    again, and `asset::validate(ImageData)` runs on it; resolver limits (count, per resource, total,
-   depth) are enforced by the session.
+   depth) are enforced by the session;
+10. for a Draco primitive, the compressed buffer view is checked for fit like any buffer data, the request
+    carries `GltfDecodeOptions::compressed_mesh_limits` (with `max_decoded_bytes` capped by what is left of
+    the decoded-size budget), and the callable's result is untrusted: its topology, vertex and index counts
+    (against the same limits), the shape of every stream, every index and the equality of all accessor
+    counts with the decoded mesh are checked before anything is kept, and the decoded size is charged to the
+    budget.
 
 Known gaps: cgltf is not a hardened decoder. Its parse of a hostile JSON text allocates up to the budget
 above, which scales with the input size limit (the default 256 MiB limit allows a large budget; lower
@@ -215,6 +228,7 @@ diagnostics, the provenance and `GltfSourceInfo`:
 | `references` | no scheme allowed | how URIs are validated before the resolver sees them; adding `https` is the application's explicit act |
 | `max_decoded_bytes` | 1 GiB | decoded vertex streams, indices and images, checked before each allocation |
 | `embedded_data_uris` | `true` | `data:` URIs of buffers and images are decoded by the Adapter |
+| `compressed_mesh_limits` | `asset::CompressedMeshLimits{}` | vertices, indices, attributes and estimated bytes of one Draco primitive, handed to the Draco decoder in the request |
 
 The glTF features the Adapter implements are the ones in the table above; the rest is in `unsupported`.
 
@@ -223,7 +237,9 @@ The glTF features the Adapter implements are the ones in the table above; the re
 Failures are `terreate::Result` errors. The Adapter's category `GltfDecodeError` (name
 `terreate.adapter.asset_gltf_cgltf`) has `malformed_gltf`, `unsupported_version`,
 `unsupported_required_extension`, `missing_resolver`, `missing_image_decoder`, `image_decoder_failed`,
-`invalid_buffer`, `invalid_accessor`, `invalid_resource`, `decoded_size_exceeded` and `out_of_memory`; the
+`invalid_buffer`, `invalid_accessor`, `invalid_resource`, `decoded_size_exceeded`, `out_of_memory`,
+`draco_decoder_failed` (the callable threw; its own errors are returned unchanged) and `draco_mismatch` (see
+below); the
 error detail names the offending object (for example `accessors[3]`) and the reason. Everything that
 already has a name is returned **unchanged**: `asset::DecodeError` (limits), `asset::ResolveError` (the
 resolver: not found, rejected reference, limits, failure, and the data URI limits), the image decoder's own
@@ -323,6 +339,47 @@ auto decoded = gltf::decodeGltf(input, resolver, images);
 
 Any other codec (a KTX or a basis decoder, a GPU-format container reader) is wrapped the same way. The
 callable must honor `request.interpretation` and `request.limits`; the Adapter checks the result.
+
+## Composing with the Draco Adapter
+
+`KHR_draco_mesh_compression` works the same way. The glTF Adapter does not depend on the
+[Draco Adapter](asset_draco.md): the request and the result of the callable are Asset types
+(`asset::CompressedMeshRequest`, `asset::CompressedMeshResult`), so the Draco Adapter's function is wrapped by
+forwarding (the same wrapping is built and run by the test that links both Adapters):
+
+```cpp
+#include <terreate/adapter/asset_draco/decoder.hpp>
+
+namespace draco_adapter = terreate::adapter::asset_draco;
+
+struct DracoDecoder {
+  auto operator()(const asset::CompressedMeshRequest &request) const
+      -> terreate::Result<asset::CompressedMeshResult> {
+    return draco_adapter::decodeDracoMesh(request);        // errors are returned unchanged by decodeGltf
+  }
+};
+
+DracoDecoder draco_decoder;
+auto draco = gltf::DracoDecoderView::bind(draco_decoder);
+gltf::GltfDecodeOptions options;
+options.compressed_mesh_limits.max_vertices = 100'000;    // the smallest limits that fit your assets
+auto decoded = gltf::decodeGltf(input, resolver, images, options, draco);
+```
+
+How a Draco primitive is read: the extension's buffer view holds the compressed bytes and its `attributes`
+object maps glTF attribute names to Draco attribute ids. The decoder is asked for exactly those attributes
+that the Adapter keeps (`POSITION`, `NORMAL`, `TANGENT`, `TEXCOORD_n`, `COLOR_n`); the decoded mesh replaces
+the accessor reading for them and for the indices, and any other attribute of the primitive that the extension
+does not list is read from its accessor as usual (its count must equal the decoded vertex count). As the
+extension requires, the accessors of the primitive must match the decompressed data: a different count, a
+primitive without an `indices` accessor, a name in the extension that is not an attribute of the primitive, no
+`POSITION` in the extension, or a decoded mesh that lacks a requested stream or has an index that is not a vertex
+is `GltfDecodeError::draco_mismatch`. cgltf resolves each Draco attribute id as an accessor index, so an id
+must be below the number of accessors, which every file written by the usual encoders satisfies.
+Only mode TRIANGLES is decoded: the extension also allows TRIANGLE_STRIP but does not define how the decoded
+faces form a strip, so such a primitive is skipped and reported (nothing is guessed). With no decoder bound a
+Draco primitive is skipped and reported, the extension is listed as unsupported, and a file that *requires*
+the extension is refused.
 
 ## Composing a file-reading layer
 

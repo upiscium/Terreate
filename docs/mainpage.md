@@ -17,6 +17,7 @@ namespace each:
 | Asset-Graphics Integration | `terreate::integration::asset_graphics` | A MeshData to Graphics buffers and upload items |
 | stb_image Adapter | `terreate::adapter::asset_image_stb` | Image bytes in memory to a CPU-side `ImageData` |
 | cgltf Adapter | `terreate::adapter::asset_gltf_cgltf` | glTF and GLB bytes in memory to a CPU-side `ModelData` |
+| Draco Adapter | `terreate::adapter::asset_draco` | Draco-compressed mesh bytes in memory to a CPU-side `MeshData` (the decoder of `KHR_draco_mesh_compression`) |
 
 Use the *Namespaces* and *Files* tabs to navigate by component. Contracts and
 design notes are in the architecture documentation (see the repository's

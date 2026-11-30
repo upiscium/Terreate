@@ -12,15 +12,16 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR. They may come from CMake cache variables (a build
-# outside Nix, which has no devShell environment); the cases below and their child
-# configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE and
-# CGLTF_INCLUDE, so publish each passed value there. Under Nix they are the values
-# the devShell already set.
+# TERREATE_TEST_CGLTF_INCLUDE_DIR and TERREATE_TEST_DRACO_DIR. They may come from CMake
+# cache variables (a build outside Nix, which has no devShell environment); the cases below
+# and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
+# STB_INCLUDE, CGLTF_INCLUDE and DRACO_DIR, so publish each passed value there. Under Nix
+# they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
-    "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR")
+    "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
+    "DRACO_DIR;TERREATE_TEST_DRACO_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -46,6 +47,17 @@ function(terreate_append_generator_and_compiler command_variable)
   set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
 endfunction()
 
+# A consumer of the installed package finds Draco the way it finds GLFW: through the package
+# search. When the build under test was given a Draco directory (a private prefix outside Nix),
+# hand it to the consumers as `draco_DIR` so that they find the same one; under Nix and on
+# Debian the search finds it without a hint.
+function(terreate_append_draco_hint command_variable)
+  if(DEFINED TERREATE_TEST_DRACO_DIR AND NOT "${TERREATE_TEST_DRACO_DIR}" STREQUAL "")
+    list(APPEND ${command_variable} "-Ddraco_DIR:PATH=${TERREATE_TEST_DRACO_DIR}")
+  endif()
+  set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
+endfunction()
+
 function(terreate_assert_install_boundary prefix name)
   foreach(_public_header IN ITEMS
       "include/terreate/core/error.hpp"
@@ -67,7 +79,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|image_data|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -145,6 +157,13 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF)
   endif()
+  # The Draco Adapter (#475) too; Draco comes from the project devShell (DRACO_DIR). Unlike
+  # stb_image and cgltf it is a compiled library the installed package finds again.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -181,7 +200,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode image_data mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode compressed_mesh image_data mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -226,6 +245,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_gltf_cgltf/decoder.hpp")
       message(FATAL_ERROR "${name} install is missing the public cgltf Adapter decoder header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_draco/decoder.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Draco Adapter decoder header")
+    endif()
   elseif(EXISTS "${_prefix}/include/terreate/adapter")
     message(FATAL_ERROR "${name} install has Adapter headers without Asset")
   endif()
@@ -243,6 +265,22 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_installed_cgltf)
     message(FATAL_ERROR "${name} install contains cgltf files: ${_installed_cgltf}")
   endif()
+  # Draco (#475) is a compiled library the Adapter links: its headers and libraries are not
+  # installed by Terreate, and no public header includes them.
+  if(EXISTS "${_prefix}/include/draco")
+    message(FATAL_ERROR "${name} install contains Draco headers")
+  endif()
+  file(GLOB_RECURSE _installed_draco_files "${_prefix}/*libdraco*" "${_prefix}/*draco_types.h")
+  if(_installed_draco_files)
+    message(FATAL_ERROR "${name} install contains Draco files: ${_installed_draco_files}")
+  endif()
+  file(GLOB_RECURSE _installed_headers "${_prefix}/include/*.hpp")
+  foreach(_installed_header IN LISTS _installed_headers)
+    file(READ "${_installed_header}" _installed_header_contents)
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
+      message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
+    endif()
+  endforeach()
   file(GLOB_RECURSE _installed_cmake_files "${_prefix}/*.cmake")
   foreach(_installed_cmake_file IN LISTS _installed_cmake_files)
     file(READ "${_installed_cmake_file}" _installed_cmake_contents)
@@ -253,6 +291,11 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "cgltf\\.h|CGLTF_INCLUDE|TERREATE_CGLTF")
       message(FATAL_ERROR
         "${name} package file refers to the cgltf header: ${_installed_cmake_file}")
+    endif()
+    # The package may name the Draco target (it links it) but never the build's Draco paths.
+    if("${_installed_cmake_contents}" MATCHES "DRACO_DIR|TERREATE_DRACO|draco-config|draco-[0-9]|/draco/")
+      message(FATAL_ERROR
+        "${name} package file refers to the build's Draco: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -279,14 +322,23 @@ function(terreate_build_consumer name prefix component source)
   set(_build "${_terreate_package_root}/${name}/consumer-build")
   file(REMOVE_RECURSE "${_consumer}" "${_build}")
   file(MAKE_DIRECTORY "${_consumer}")
+  # `component` may name several components (a list): all are requested and linked.
+  set(_link_targets)
+  foreach(_component IN LISTS component)
+    list(APPEND _link_targets "Terreate::${_component}")
+  endforeach()
+  string(REPLACE ";" " " _components "${component}")
+  string(REPLACE ";" " " _link_targets_text "${_link_targets}")
+  # The consumers that decode the Draco fixtures include them.
+  file(COPY "${_terreate_source_dir}/tests/draco_fixtures.hpp" DESTINATION "${_consumer}")
   file(WRITE "${_consumer}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.28)
 project(TerreatePackageConsumer LANGUAGES CXX)
 set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)
 set(CMAKE_FIND_PACKAGE_NO_MODULE TRUE)
-find_package(Terreate REQUIRED COMPONENTS ]=] "${component}" [=[)
+find_package(Terreate REQUIRED COMPONENTS ]=] "${_components}" [=[)
 add_executable(package_consumer main.cpp)
-target_link_libraries(package_consumer PRIVATE Terreate::]=] "${component}" [=[)
+target_link_libraries(package_consumer PRIVATE ]=] "${_link_targets_text}" [=[)
 set_target_properties(package_consumer PROPERTIES
   CXX_STANDARD 23
   CXX_STANDARD_REQUIRED ON
@@ -297,6 +349,7 @@ set_target_properties(package_consumer PROPERTIES
   set(_configure_command
     "${CMAKE_COMMAND}" -S "${_consumer}" -B "${_build}"
     "-DCMAKE_PREFIX_PATH:PATH=${prefix}")
+  terreate_append_draco_hint(_configure_command)
   terreate_append_generator_and_compiler(_configure_command)
   execute_process(
     COMMAND ${_configure_command}
@@ -2049,6 +2102,116 @@ foreach(_gltf_cgltf_prefix_name IN ITEMS asset_only all_components)
     "package\\.adapter_asset_gltf_cgltf: decode=PASS")
 endforeach()
 
+# The installed Draco Adapter (#475): a consumer that links only the Adapter decodes a real
+# embedded Draco mesh and refuses hostile ones, and a second consumer wraps the Adapter's
+# function as the glTF Adapter's Draco decoder and decodes a tiny Draco GLB. Draco is a compiled
+# library: the consumer finds it again through the package (find_dependency), and it is the
+# only thing besides Asset that the Adapter's static library needs at link time. No Vulkan, no
+# GLFW.
+set(_draco_source [=[
+#include <terreate/adapter/asset_draco/decoder.hpp>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "draco_fixtures.hpp"
+
+#if defined(DRACO_CORE_DRACO_TYPES_H_)
+#error "the Adapter's header must not expose Draco"
+#endif
+
+namespace asset = terreate::asset;
+namespace dr = terreate::adapter::asset_draco;
+
+int main() {
+  std::vector<std::byte> bytes(draco_fixtures::quad_float.size());
+  std::memcpy(bytes.data(), draco_fixtures::quad_float.data(), bytes.size());
+  asset::CompressedMeshRequest request;
+  request.input = asset::DecodeInput{bytes, asset::makeSourceIdentity("quad.drc")};
+  request.attributes = {
+      {asset::AttributeKey{asset::AttributeSemantic::position, 0, {}}, 0, "POSITION"},
+      {asset::AttributeKey{asset::AttributeSemantic::texcoord, 0, {}}, 1, "TEXCOORD_0"},
+      {asset::AttributeKey{asset::AttributeSemantic::normal, 0, {}}, 2, "NORMAL"}};
+  const auto decoded = dr::decodeDracoMesh(request);
+  if (!decoded || decoded->mesh.vertexCount() != 4 || decoded->mesh.indexCount() != 6 ||
+      !asset::validate(decoded->mesh))
+    return 1;
+  // Truncated and wrong data are refused by name.
+  const std::vector<std::byte> truncated(bytes.begin(), bytes.begin() + 40);
+  request.input.bytes = truncated;
+  const auto cut = dr::decodeDracoMesh(request);
+  if (cut || cut.error().code().category() != dr::draco_decode_error_category())
+    return 2;
+  // A header that declares far more than the limits allow is refused before any decoding.
+  std::vector<std::byte> lie(bytes.begin(), bytes.begin() + 11);
+  for (const unsigned char b : {1U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x0FU})
+    lie.push_back(static_cast<std::byte>(b));
+  request.input.bytes = lie;
+  const auto huge = dr::decodeDracoMesh(request);
+  if (huge || huge.error().code() != dr::make_error_code(dr::DracoDecodeError::limit_exceeded))
+    return 3;
+  std::puts("package.adapter_asset_draco: decode=PASS");
+  return 0;
+}
+]=])
+set(_draco_gltf_source [=[
+#include <terreate/adapter/asset_draco/decoder.hpp>
+#include <terreate/adapter/asset_gltf_cgltf/decoder.hpp>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "draco_fixtures.hpp"
+
+namespace asset = terreate::asset;
+namespace gltf = terreate::adapter::asset_gltf_cgltf;
+namespace dr = terreate::adapter::asset_draco;
+
+namespace {
+// The documented wrapping: the Draco Adapter's function is the glTF Adapter's Draco decoder.
+struct DracoDecoder {
+  auto operator()(const asset::CompressedMeshRequest &request) const
+      -> terreate::Result<asset::CompressedMeshResult> {
+    return dr::decodeDracoMesh(request);
+  }
+};
+} // namespace
+
+int main() {
+  std::vector<std::byte> glb(draco_fixtures::glb_quad_float.size());
+  std::memcpy(glb.data(), draco_fixtures::glb_quad_float.data(), glb.size());
+  const asset::DecodeInput input{glb, asset::makeSourceIdentity("quad.glb")};
+  DracoDecoder wrapper;
+  const auto result = gltf::decodeGltf(input, {}, {}, {}, gltf::DracoDecoderView::bind(wrapper));
+  if (!result || !asset::validate(result->model) || result->model.meshes.size() != 1 ||
+      result->model.meshes[0].vertexCount() != 4 || result->model.meshes[0].indexCount() != 6)
+    return 1;
+  for (const auto &feature : result->model.unsupported) {
+    if (feature.name == "KHR_draco_mesh_compression")
+      return 2;
+  }
+  // Without the decoder the required extension is refused.
+  const auto refused = gltf::decodeGltf(input);
+  if (refused || refused.error().code() !=
+                     gltf::make_error_code(gltf::GltfDecodeError::unsupported_required_extension))
+    return 3;
+  std::puts("package.adapter_asset_draco_gltf: decode=PASS");
+  return 0;
+}
+]=])
+foreach(_draco_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(draco_${_draco_prefix_name}_runtime
+    "${${_draco_prefix_name}_PREFIX}" AdapterAssetDraco "${_draco_source}"
+    "package\\.adapter_asset_draco: decode=PASS")
+  terreate_build_consumer(draco_gltf_${_draco_prefix_name}_runtime
+    "${${_draco_prefix_name}_PREFIX}" "AdapterAssetGltfCgltf;AdapterAssetDraco"
+    "${_draco_gltf_source}" "package\\.adapter_asset_draco_gltf: decode=PASS")
+endforeach()
+
 terreate_package_configure_and_install(graphics_only OFF ON)
 terreate_build_consumer(graphics_only_runtime "${graphics_only_PREFIX}" Graphics
   "${_graphics_consumer_source}")
@@ -2257,6 +2420,7 @@ function(terreate_configure_consumer name prefix body result_variable output_var
     "-DCMAKE_PREFIX_PATH:PATH=${prefix}"
     "-DTERREATE_TEST_PREFIX:PATH=${prefix}"
     "-DTERREATE_TEST_SOURCE_DIR:PATH=${_terreate_source_dir}")
+  terreate_append_draco_hint(_command)
   terreate_append_generator_and_compiler(_command)
   execute_process(
     COMMAND ${_command}
@@ -2284,7 +2448,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "graphics_only;AdapterAssetImageStb;ADAPTER_ASSET_IMAGE_STB"
                                 "core_only;AdapterAssetGltfCgltf;ADAPTER_ASSET_GLTF_CGLTF"
                                 "platform_only;AdapterAssetGltfCgltf;ADAPTER_ASSET_GLTF_CGLTF"
-                                "graphics_only;AdapterAssetGltfCgltf;ADAPTER_ASSET_GLTF_CGLTF")
+                                "graphics_only;AdapterAssetGltfCgltf;ADAPTER_ASSET_GLTF_CGLTF"
+                                "core_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
+                                "platform_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
+                                "graphics_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -2340,7 +2507,8 @@ foreach(_prefix_name IN ITEMS all_components core_only asset_only platform_only 
 endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
-                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf)
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -2418,6 +2586,10 @@ set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
 find_package(Terreate REQUIRED COMPONENTS Asset)
 if(NOT TARGET Terreate::Asset OR NOT TARGET Terreate::Core)
   message(FATAL_ERROR "an Asset request did not import Asset and Core")
+endif()
+# Only the Draco Adapter request searches for Draco (#475).
+if(TARGET draco::draco OR TARGET draco::draco_static)
+  message(FATAL_ERROR "an Asset request imported Draco")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
                              Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
@@ -2669,17 +2841,164 @@ set_target_properties(gltf_cgltf_isolation PROPERTIES
       "${_gltf_isolation_build_output}\n${_gltf_isolation_build_error}")
   endif()
 endforeach()
+# 9. The Draco Adapter (#475) receives Asset (and Core through it) and Draco, which the package
+#    finds for this request only: no Vulkan, no GLFW, no Graphics, no Platform, no Integration, no
+#    other Adapter, and no Draco include directory in its usage requirements (the headers are
+#    private). Requests for any other component never search for Draco.
+foreach(_draco_isolation_prefix_name IN ITEMS asset_only all_components)
+  terreate_configure_consumer("draco-isolation-${_draco_isolation_prefix_name}"
+    "${${_draco_isolation_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetDraco)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a Draco Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+if(NOT TARGET draco::draco AND NOT TARGET draco::draco_static)
+  message(FATAL_ERROR "a Draco Adapter request did not find Draco")
+endif()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a Draco Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetDraco INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" MATCHES "^Terreate::Asset;\\$<LINK_ONLY:draco::draco(_static)?>$")
+  message(FATAL_ERROR "the Draco Adapter must link Asset and a link-only Draco: ${_links}")
+endif()
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetDraco ${_property})
+  if("${_value}" MATCHES "draco::|draco_static|libdraco|/draco/|draco_types")
+    message(FATAL_ERROR "Draco leaked into the Adapter's ${_property}: ${_value}")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_draco/decoder.hpp>\nint main() { return terreate::adapter::asset_draco::decodeDracoMesh({}) ? 1 : 0; }\n")
+add_executable(draco_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(draco_isolation PRIVATE Terreate::AdapterAssetDraco)
+set_target_properties(draco_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _draco_isolation_result _draco_isolation_output)
+  if(NOT _draco_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_draco_isolation_prefix_name} Draco Adapter consumer needed more than Asset and Draco\n"
+      "${_draco_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/draco-isolation-${_draco_isolation_prefix_name}-build"
+    RESULT_VARIABLE _draco_isolation_build_result
+    OUTPUT_VARIABLE _draco_isolation_build_output
+    ERROR_VARIABLE _draco_isolation_build_error)
+  if(NOT _draco_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_draco_isolation_prefix_name} Draco Adapter consumer failed to build\n"
+      "${_draco_isolation_build_output}\n${_draco_isolation_build_error}")
+  endif()
+endforeach()
+# A request for every component except the Draco Adapter never searches for Draco.
+terreate_configure_consumer(no-draco-without-the-adapter "${all_components_PREFIX}" [=[
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf)
+if(TARGET draco::draco OR TARGET draco::draco_static OR TARGET Terreate::AdapterAssetDraco)
+  message(FATAL_ERROR "a request without the Draco Adapter reached Draco")
+endif()
+]=] _no_draco_result _no_draco_output)
+if(NOT _no_draco_result EQUAL 0)
+  message(FATAL_ERROR "a request without the Draco Adapter reached Draco\n${_no_draco_output}")
+endif()
+# The optional request: with Draco unfindable, an optional Draco Adapter leaves Core usable.
+terreate_configure_consumer(draco-optional "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_draco TRUE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetDraco)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetDraco_FOUND OR TARGET Terreate::AdapterAssetDraco)
+  message(FATAL_ERROR "an optional Draco Adapter without Draco changed Core resolution")
+endif()
+]=] _draco_optional_result _draco_optional_output)
+if(NOT _draco_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional Draco Adapter without Draco failed configuration\n${_draco_optional_output}")
+endif()
+# The required request names Draco in the failure.
+terreate_configure_consumer(draco-required-missing "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_draco TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)
+]=] _draco_required_result _draco_required_output)
+if(_draco_required_result EQUAL 0)
+  message(FATAL_ERROR "a required Draco Adapter without Draco unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _draco_required_flat "${_draco_required_output}")
+if(NOT _draco_required_flat MATCHES "[Dd]raco")
+  message(FATAL_ERROR
+    "the failure of a required Draco Adapter does not name Draco\n${_draco_required_output}")
+endif()
+
+# The installed config also rejects a Draco that is too old (an unbounded orientation count in
+# older versions): a tiny fake Draco package with version 1.5.7 stands in for it. A required
+# request fails naming the found version and the minimum; an optional one leaves Core usable.
+set(_draco_old_dir "${_terreate_package_root}/fake-draco-1.5.7")
+file(MAKE_DIRECTORY "${_draco_old_dir}")
+file(WRITE "${_draco_old_dir}/draco-config.cmake"
+  "if(NOT TARGET draco::draco_static)\n  add_library(draco::draco_static INTERFACE IMPORTED)\nendif()\nif(NOT TARGET draco::draco)\n  add_library(draco::draco INTERFACE IMPORTED)\nendif()\n")
+file(WRITE "${_draco_old_dir}/draco-config-version.cmake"
+  "set(PACKAGE_VERSION \"1.5.7\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+terreate_configure_consumer(draco-old-required "${all_components_PREFIX}" "
+set(draco_DIR \"${_draco_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)
+" _draco_old_required_result _draco_old_required_output)
+if(_draco_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required Draco Adapter with Draco 1.5.7 unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _draco_old_required_flat "${_draco_old_required_output}")
+if(NOT _draco_old_required_flat MATCHES
+   "requires Draco >= 1\\.5\\.8 \\(found Draco 1\\.5\\.7\\).*unbounded orientation count")
+  message(FATAL_ERROR
+    "the failure with Draco 1.5.7 does not name the version and the minimum\n${_draco_old_required_output}")
+endif()
+terreate_configure_consumer(draco-old-optional "${all_components_PREFIX}" "
+set(draco_DIR \"${_draco_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetDraco)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetDraco_FOUND OR TARGET Terreate::AdapterAssetDraco)
+  message(FATAL_ERROR \"an optional Draco Adapter with Draco 1.5.7 was accepted\")
+endif()
+" _draco_old_optional_result _draco_old_optional_output)
+if(NOT _draco_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional Draco Adapter with Draco 1.5.7 failed configuration\n${_draco_old_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
-                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf)
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
-  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb")
+  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco")
     message(FATAL_ERROR "${_target} links the Adapter: ${_links}")
   endif()
 endforeach()
+# No other component, and no Adapter, links Draco; only the Draco Adapter does, and only as a
+# link-only requirement beside Asset.
+foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "[Dd]raco")
+    message(FATAL_ERROR "${_target} links Draco: ${_links}")
+  endif()
+endforeach()
+get_target_property(_draco_links Terreate::AdapterAssetDraco INTERFACE_LINK_LIBRARIES)
+if(NOT "${_draco_links}" MATCHES "^Terreate::Asset;\\$<LINK_ONLY:draco::draco(_static)?>$")
+  message(FATAL_ERROR "the Draco Adapter must link Asset and a link-only Draco: ${_draco_links}")
+endif()
 foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if(NOT "${_links}" STREQUAL "Terreate::Asset")

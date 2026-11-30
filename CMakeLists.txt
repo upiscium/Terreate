@@ -131,6 +131,91 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF
   "Build the optional Terreate cgltf Adapter (decodes glTF 2.0 and GLB to Asset ModelData)"
   ${_terreate_adapter_asset_gltf_cgltf_default})
+# The Draco Adapter (#475) decodes Draco-compressed triangle meshes into an Asset MeshData.
+# Unlike stb_image and cgltf, Draco is a compiled library: it is linked privately into the
+# Adapter's static library, and the installed package therefore needs it again when the
+# Adapter is requested (see TerreateConfig.cmake.in). Where it comes from, in order: the cache
+# variable TERREATE_DRACO_DIR, the environment variable DRACO_DIR (the project devShell sets
+# it; both name the directory that contains draco-config.cmake), then a standard
+# find_package(draco CONFIG) search (CMAKE_PREFIX_PATH, system prefixes). The first one that
+# is set decides: a set but wrong value is an error, never a fall-through to another Draco.
+set(TERREATE_DRACO_DIR "" CACHE PATH
+  "Directory that contains draco-config.cmake (AdapterAssetDraco build input)")
+set(_terreate_draco_target "")
+if(NOT "${TERREATE_DRACO_DIR}" STREQUAL "")
+  set(_terreate_draco_source "TERREATE_DRACO_DIR")
+  set(_terreate_draco_dir "${TERREATE_DRACO_DIR}")
+elseif(DEFINED ENV{DRACO_DIR} AND NOT "$ENV{DRACO_DIR}" STREQUAL "")
+  set(_terreate_draco_source "DRACO_DIR")
+  set(_terreate_draco_dir "$ENV{DRACO_DIR}")
+endif()
+if(DEFINED _terreate_draco_dir)
+  if(EXISTS "${_terreate_draco_dir}/draco-config.cmake")
+    find_package(draco CONFIG QUIET NO_DEFAULT_PATH PATHS "${_terreate_draco_dir}")
+  else()
+    set(_terreate_draco_invalid_source "${_terreate_draco_source}")
+  endif()
+else()
+  find_package(draco CONFIG QUIET)
+endif()
+# The static library is preferred: the Adapter's decode guard derives from Draco's decoder
+# classes, whose symbols a shared library need not export.
+if(TARGET draco::draco_static)
+  set(_terreate_draco_target draco::draco_static)
+elseif(TARGET draco::draco)
+  set(_terreate_draco_target draco::draco)
+endif()
+# The Adapter requires Draco >= 1.5.8: Draco 1.5.7 and older have an unbounded orientation
+# count in the texture-coordinate prediction decoder, so a few hundred hostile bytes make the
+# decoder allocate up to 256 MiB and loop for seconds, which no Adapter limit can bound. The
+# version comes from the Draco package version (draco_VERSION, set by find_package) or, when
+# the package has no version file, from the kDracoVersion/DRACO_VERSION constant of
+# draco/core/draco_version.h; a version that cannot be determined is refused too.
+set(TERREATE_MINIMUM_DRACO_VERSION "1.5.8")
+set(_terreate_draco_version "")
+set(_terreate_draco_too_old FALSE)
+if(NOT "${_terreate_draco_target}" STREQUAL "")
+  if(DEFINED draco_VERSION AND NOT "${draco_VERSION}" STREQUAL "")
+    set(_terreate_draco_version "${draco_VERSION}")
+  else()
+    get_target_property(_terreate_draco_include_dirs ${_terreate_draco_target}
+      INTERFACE_INCLUDE_DIRECTORIES)
+    if(DEFINED draco_INCLUDE_DIRS)
+      list(APPEND _terreate_draco_include_dirs ${draco_INCLUDE_DIRS})
+    endif()
+    foreach(_terreate_draco_include_dir IN LISTS _terreate_draco_include_dirs)
+      if(EXISTS "${_terreate_draco_include_dir}/draco/core/draco_version.h")
+        file(STRINGS "${_terreate_draco_include_dir}/draco/core/draco_version.h"
+          _terreate_draco_version_lines REGEX "(kDracoVersion|DRACO_VERSION)")
+        foreach(_terreate_draco_version_line IN LISTS _terreate_draco_version_lines)
+          if(_terreate_draco_version_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+            set(_terreate_draco_version "${CMAKE_MATCH_1}")
+          endif()
+        endforeach()
+        break()
+      endif()
+    endforeach()
+  endif()
+  if("${_terreate_draco_version}" STREQUAL "" OR
+     "${_terreate_draco_version}" VERSION_LESS "${TERREATE_MINIMUM_DRACO_VERSION}")
+    set(_terreate_draco_too_old TRUE)
+  endif()
+endif()
+# On by default only when Asset is on and a sufficient Draco was found. Asking for it without
+# Asset, without Draco or with a too old Draco is a configure error below, never a silent
+# correction (the default only stays OFF).
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_draco_target}" STREQUAL "" AND
+   NOT _terreate_draco_too_old)
+  set(_terreate_adapter_asset_draco_default ON)
+else()
+  set(_terreate_adapter_asset_draco_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_draco_too_old)
+    message(STATUS "AdapterAssetDraco is off by default: found Draco \"${_terreate_draco_version}\" is older than ${TERREATE_MINIMUM_DRACO_VERSION} (unbounded orientation count; see TERREATE_DRACO_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_DRACO
+  "Build the optional Terreate Draco Adapter (decodes Draco-compressed meshes to Asset MeshData)"
+  ${_terreate_adapter_asset_draco_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -597,6 +682,43 @@ if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
   message(STATUS "cgltf include directory: ${_terreate_cgltf_include_dir}")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON requires "
+      "TERREATE_BUILD_ASSET=ON; Terreate does not enable a component implicitly. "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  if(DEFINED _terreate_draco_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON needs draco-config.cmake, but "
+      "${_terreate_draco_invalid_source} does not name a directory that contains it. "
+      "Fix it, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  if("${_terreate_draco_target}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON needs Draco (find_package(draco CONFIG)), "
+      "which was not found. Set TERREATE_DRACO_DIR (or the environment variable DRACO_DIR) "
+      "to the directory that contains draco-config.cmake, add Draco's prefix to "
+      "CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  if(_terreate_draco_too_old)
+    if("${_terreate_draco_version}" STREQUAL "")
+      set(_terreate_draco_found_text "its version could not be determined")
+    else()
+      set(_terreate_draco_found_text "found Draco ${_terreate_draco_version}")
+    endif()
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_DRACO=ON requires Draco >= ${TERREATE_MINIMUM_DRACO_VERSION} "
+      "(${_terreate_draco_found_text}, ${draco_DIR}): Draco 1.5.7 and older have an unbounded "
+      "orientation count in the texture-coordinate prediction decoder, so a small hostile "
+      "input makes them allocate hundreds of MiB and loop for seconds. Point "
+      "TERREATE_DRACO_DIR (or DRACO_DIR, CMAKE_PREFIX_PATH) at Draco "
+      "${TERREATE_MINIMUM_DRACO_VERSION} or newer, or set TERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF")
+  endif()
+  message(STATUS "Draco: ${_terreate_draco_target} ${_terreate_draco_version} (${draco_DIR})")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -638,6 +760,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
   add_subdirectory(adapters/asset-gltf-cgltf)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+  add_subdirectory(adapters/asset-draco)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -1417,6 +1542,34 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     endif()
   endif()
 
+  # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
+  # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
+  # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
+  # or linker-specific mechanism.
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    add_executable(terreate_adapter_asset_draco_tests
+      tests/test_adapter_asset_draco.cpp)
+    target_link_libraries(terreate_adapter_asset_draco_tests PRIVATE
+      Terreate::AdapterAssetDraco)
+    terreate_configure_target(terreate_adapter_asset_draco_tests)
+    add_test(NAME adapter.asset_draco COMMAND terreate_adapter_asset_draco_tests)
+    set_tests_properties(adapter.asset_draco PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_draco: draco=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_draco: (assertion=FAIL|.*BLOCKED)")
+    if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
+      add_executable(terreate_adapter_asset_gltf_cgltf_draco_tests
+        tests/test_adapter_asset_gltf_cgltf_draco.cpp)
+      target_link_libraries(terreate_adapter_asset_gltf_cgltf_draco_tests PRIVATE
+        Terreate::AdapterAssetGltfCgltf Terreate::AdapterAssetDraco)
+      terreate_configure_target(terreate_adapter_asset_gltf_cgltf_draco_tests)
+      add_test(NAME adapter.asset_gltf_cgltf_draco
+        COMMAND terreate_adapter_asset_gltf_cgltf_draco_tests)
+      set_tests_properties(adapter.asset_gltf_cgltf_draco PROPERTIES
+        PASS_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_draco: gltf-draco=PASS"
+        FAIL_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_draco: (assertion=FAIL|.*BLOCKED)")
+    endif()
+  endif()
+
   # #279 part 1: a MeshData becomes Graphics buffers and upload items. `plan` is
   # CPU only; the GPU test needs the validation layer and a device, and fails
   # (never passes) without the layer. No linker or platform mechanism is used.
@@ -1591,6 +1744,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_CGLTF_INCLUDE_DIR=${_terreate_cgltf_include_dir}")
   endif()
+  if(DEFINED draco_DIR AND NOT "${draco_DIR}" STREQUAL "" AND NOT "${_terreate_draco_target}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_DRACO_DIR=${draco_DIR}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -1683,6 +1840,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetGltfCgltfTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    export(TARGETS terreate_adapter_asset_draco
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetDracoTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -1768,6 +1930,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
     install(EXPORT TerreateAdapterAssetGltfCgltfTargets
       FILE TerreateAdapterAssetGltfCgltfTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
+    install(EXPORT TerreateAdapterAssetDracoTargets
+      FILE TerreateAdapterAssetDracoTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

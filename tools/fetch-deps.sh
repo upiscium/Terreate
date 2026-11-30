@@ -4,7 +4,7 @@
 # for the pinned archives below, and an archive is used only after its SHA-256 matches.
 # CMake never downloads anything.
 #
-# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers]
+# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco]
 #
 # With no dependency name, every dependency below is fetched.
 #
@@ -13,9 +13,16 @@
 #   vulkan-headers  Vulkan-Hpp (vulkan/vulkan.hpp, vulkan_raii.hpp) and the C headers.
 #                   Terreate needs 1.4.321 or newer (vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR);
 #                   Debian 13 ships 1.4.309. Pinned to v1.4.350, the version of the Nix shell.
+#   draco           Draco 1.5.9, built and installed (static library, decoder only, Release) into
+#                   <destination-directory>/draco-1.5.9 with CMake and a C++ compiler. The
+#                   AdapterAssetDraco component requires Draco >= 1.5.8 (older versions have an
+#                   unbounded orientation count in the texture-coordinate prediction decoder:
+#                   about 190 hostile bytes make them allocate up to 256 MiB and loop for seconds)
+#                   and Debian 13 ships libdraco-dev 1.5.6. Pinned to the 1.5.9 tag.
 #
 # The script writes only below <destination-directory> and prints the lines to use
-# afterwards. It needs curl or wget, tar, and sha256sum (or shasum).
+# afterwards. It needs curl or wget, tar, and sha256sum (or shasum); draco also needs cmake and a C++
+# compiler (ninja is used when present, make otherwise).
 set -eu
 
 CGLTF_REV=85cd62382dfea638278962690cf515023f33ed00
@@ -27,8 +34,14 @@ VULKAN_HEADERS_REV=8864cdc896bbc2a9b6eb36b3218fc9ef57908d77
 VULKAN_HEADERS_URL="https://github.com/KhronosGroup/Vulkan-Headers/archive/${VULKAN_HEADERS_REV}.tar.gz"
 VULKAN_HEADERS_SHA256=35824117f649befc664a12622bc801eddbba036ac03d906db400ee1c1e7903e9
 
+# Draco 1.5.9 is this commit (tag 1.5.9). The archive is the GitHub source archive of that commit.
+DRACO_VERSION=1.5.9
+DRACO_REV=554628821c3448319d7d4ae48db170b8c63e1aaf
+DRACO_URL="https://github.com/google/draco/archive/${DRACO_REV}.tar.gz"
+DRACO_SHA256=a0805527f2c2f983e409a2b353d115606d30084177252f61241d4d5239213900
+
 usage() {
-  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers]" >&2
+  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco]" >&2
   echo "  downloads the pinned archives, verifies their SHA-256 and unpacks them below" >&2
   echo "  <destination-directory>; with no name, fetches all of them" >&2
 }
@@ -49,11 +62,11 @@ esac
 dest=$1
 shift
 if [ "$#" -eq 0 ]; then
-  set -- cgltf vulkan-headers
+  set -- cgltf vulkan-headers draco
 fi
 for name in "$@"; do
   case "$name" in
-    cgltf|vulkan-headers) ;;
+    cgltf|vulkan-headers|draco) ;;
     *) usage; die "unknown dependency: $name" ;;
   esac
 done
@@ -123,6 +136,43 @@ export CGLTF_INCLUDE=\"$dest/$top\"
 # Vulkan-Hpp / Vulkan headers
 export VULKAN_HEADERS_INCLUDE=\"$dest/$top/include\"
 #   or: cmake ... -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=\"$dest/$top/include\"
+"
+      ;;
+    draco)
+      top=draco-${DRACO_REV}
+      prefix=$dest/draco-${DRACO_VERSION}
+      draco_config=$(find "$prefix" -name draco-config.cmake 2>/dev/null | head -n 1)
+      if [ -z "$draco_config" ]; then
+        fetch_archive draco "$DRACO_URL" "$DRACO_SHA256" "$top" CMakeLists.txt
+        command -v cmake >/dev/null 2>&1 || die "draco is built from source: need cmake"
+        # The decoder library only: no transcoder, tests, JS glue or command line tools. The
+        # static library is position independent so that position independent executables
+        # (the default of Debian's GCC) can link it.
+        draco_generator=
+        if command -v ninja >/dev/null 2>&1; then draco_generator="-G Ninja"; fi
+        echo "fetch-deps: building Draco ${DRACO_VERSION} into $prefix" >&2
+        # shellcheck disable=SC2086
+        cmake -S "$dest/$top" -B "$work/draco-build" $draco_generator \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$prefix" \
+          -DBUILD_SHARED_LIBS=OFF \
+          -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+          -DDRACO_TESTS=OFF -DDRACO_JS_GLUE=OFF -DDRACO_TRANSCODER_SUPPORTED=OFF \
+          -DDRACO_BUILD_EXECUTABLES=OFF >&2 || die "configuring Draco failed"
+        cmake --build "$work/draco-build" >&2 || die "building Draco failed"
+        cmake --install "$work/draco-build" >&2 || die "installing Draco failed"
+        draco_config=$(find "$prefix" -name draco-config.cmake | head -n 1)
+        [ -n "$draco_config" ] || die "the Draco install has no draco-config.cmake"
+        echo "fetch-deps: Draco ${DRACO_VERSION} installed in $prefix" >&2
+      else
+        echo "fetch-deps: Draco ${DRACO_VERSION} already present at $prefix (not built again)" >&2
+      fi
+      draco_dir=$(dirname "$draco_config")
+      use_lines="${use_lines}
+# Draco ${DRACO_VERSION} (the Draco Adapter needs >= 1.5.8; Debian 13's libdraco-dev is older)
+export DRACO_DIR=\"$draco_dir\"
+#   or: cmake ... -DTERREATE_DRACO_DIR=\"$draco_dir\"
+#   or: cmake ... -DCMAKE_PREFIX_PATH=\"$prefix\"
 "
       ;;
   esac

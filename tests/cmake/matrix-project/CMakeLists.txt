@@ -139,11 +139,63 @@ elseif(TARGET Terreate::AdapterAssetGltfCgltf)
   message(FATAL_ERROR
     "disabled component unexpectedly created Terreate::AdapterAssetGltfCgltf")
 endif()
+
+# The Draco Adapter (#475): present exactly when expected. Its only public dependency is Asset
+# (Core comes through it), not the glTF or the stb_image Adapter. Draco is a compiled library
+# that the Adapter links privately, so it appears only as a link-only requirement of the
+# Adapter (a static library needs it at consumer link time) and never in a public include
+# directory, definition or option; no other component, module, Integration or Adapter links it.
+if(TERREATE_EXPECT_ADAPTER_ASSET_DRACO)
+  if(NOT TARGET Terreate::AdapterAssetDraco)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetDraco")
+  endif()
+  get_target_property(_draco_links terreate_adapter_asset_draco LINK_LIBRARIES)
+  if(NOT "${_draco_links}" MATCHES "^Terreate::Asset;draco::draco(_static)?$")
+    message(FATAL_ERROR
+      "the Draco Adapter must link exactly Asset publicly and Draco privately in "
+      "LINK_LIBRARIES: ${_draco_links}")
+  endif()
+  get_target_property(_draco_interface_links terreate_adapter_asset_draco INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_draco_interface_links}" MATCHES
+     "^Terreate::Asset;\\$<LINK_ONLY:draco::draco(_static)?>$")
+    message(FATAL_ERROR
+      "the Draco Adapter must expose exactly Asset and a link-only Draco in "
+      "INTERFACE_LINK_LIBRARIES: ${_draco_interface_links}")
+  endif()
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_draco_interface terreate_adapter_asset_draco ${_interface_property})
+    if("${_draco_interface}" MATCHES "draco::|draco_static|libdraco|/draco/|draco_types")
+      message(FATAL_ERROR
+        "Draco leaked into the public ${_interface_property} of the Adapter: "
+        "${_draco_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetDraco)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::AdapterAssetDraco")
+endif()
+# Nothing else receives Draco, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Dd]raco")
+        message(FATAL_ERROR
+          "${_other_target} must not link Draco or the Draco Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 foreach(_module IN ITEMS core asset platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_target_property(_module_links terreate_${_module} ${_link_property})
-      if("${_module_links}" MATCHES "[Ii]ntegration|[Aa]dapter|[Ss]tb")
+      if("${_module_links}" MATCHES "[Ii]ntegration|[Aa]dapter|[Ss]tb|[Dd]raco")
         message(FATAL_ERROR
           "module ${_module} depends upward on an Integration or Adapter in ${_link_property}: "
           "${_module_links}")
@@ -235,7 +287,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -341,6 +393,30 @@ static_assert(std::is_same_v<
 int main() {
   // The header needs no cgltf: an empty input is refused by name.
   const auto result = terreate::adapter::asset_gltf_cgltf::decodeGltf({});
+  return result.has_value() ? 1 : 0;
+}
+]=])
+elseif(_component STREQUAL "AdapterAssetDraco")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, and that
+  # the consumer sees neither Draco, cgltf, stb_image, Vulkan nor GLFW through them.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_draco/decoder.hpp>
+
+#include <type_traits>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR) || \
+    defined(CGLTF_H_INCLUDED__) || defined(STBI_INCLUDE_STB_IMAGE_H) || defined(DRACO_CORE_DRACO_TYPES_H_)
+#error "the Draco Adapter must not expose Draco, cgltf, stb_image, Vulkan or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_draco::decodeDracoMesh(
+        std::declval<const terreate::asset::CompressedMeshRequest &>())),
+    terreate::Result<terreate::asset::CompressedMeshResult>>);
+
+int main() {
+  // An empty input is refused by name (this links Draco, which the target brings).
+  const auto result = terreate::adapter::asset_draco::decodeDracoMesh({});
   return result.has_value() ? 1 : 0;
 }
 ]=])
