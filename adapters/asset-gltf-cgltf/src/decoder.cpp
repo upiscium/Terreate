@@ -50,9 +50,14 @@ constexpr std::string_view draco_extension_name = "KHR_draco_mesh_compression";
 constexpr std::string_view texture_transform_extension_name = "KHR_texture_transform";
 constexpr std::string_view emissive_strength_extension_name = "KHR_materials_emissive_strength";
 constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
-constexpr bool appliedMaterialExtension(std::string_view name) noexcept {
+// KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
+// normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
+// for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
+// file expects (usually a node transform) is not applied by the Adapter.
+constexpr std::string_view mesh_quantization_extension_name = "KHR_mesh_quantization";
+constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
-         name == unlit_extension_name;
+         name == unlit_extension_name || name == mesh_quantization_extension_name;
 }
 
 constexpr std::uint32_t glb_magic = 0x46546C67U;      // "glTF"
@@ -806,6 +811,9 @@ private:
   std::vector<ImageUse> image_use_;
   std::uint64_t decoded_bytes_ = 0;
   std::uint64_t embedded_bytes_ = 0;
+  // Whether the file lists KHR_mesh_quantization in extensionsUsed: only then are integer
+  // POSITION and TEXCOORD accessors that are not normalized accepted.
+  bool quantization_declared_ = false;
   std::map<std::string, std::string> extension_names_;
   std::size_t extension_overflow_ = 0;
 };
@@ -872,6 +880,9 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
   native_.copyright = text(header.copyright);
   for (std::size_t i = 0; i < gltf_->extensions_used_count; ++i)
     native_.extensions_used.push_back(text(gltf_->extensions_used[i]));
+  quantization_declared_ =
+      std::ranges::find(native_.extensions_used, std::string{mesh_quantization_extension_name}) !=
+      native_.extensions_used.end();
 
   // A required extension that the Adapter implements is accepted: only Draco, and only while a
   // Draco decoder is bound.
@@ -879,7 +890,7 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
   std::size_t refused = 0;
   for (std::size_t i = 0; i < gltf_->extensions_required_count; ++i) {
     const std::string name = text(gltf_->extensions_required[i]);
-    if ((name == draco_extension_name && draco_decoder_) || appliedMaterialExtension(name))
+    if ((name == draco_extension_name && draco_decoder_) || appliedExtension(name))
       continue;
     if (++refused <= 8) {
       if (!names.empty())
@@ -1055,7 +1066,7 @@ void Decoder::reportExtensions() {
   for (const std::string &name : native_.extensions_used)
     extension_names_.try_emplace(name, "extensionsUsed");
   for (const auto &[name, where] : extension_names_) {
-    if ((name == draco_extension_name && draco_decoder_) || appliedMaterialExtension(name))
+    if ((name == draco_extension_name && draco_decoder_) || appliedExtension(name))
       continue; // implemented (Draco while a decoder is bound, the material extensions always)
     reporter_.unsupported(
         Finding{"extension", name, "the extension is not implemented (" + where + ")", where});
@@ -1310,13 +1321,20 @@ auto Decoder::readStream(const AttributePlan &plan, std::size_t vertex_count,
   const std::size_t components = componentsOf(accessor.type);
   const std::size_t component_size = componentByteSize(accessor.component_type);
   const bool is_float = accessor.component_type == cgltf_component_type_r_32f;
-  const bool normalized_integer =
-      accessor.normalized != 0 && component_size != 0 && component_size < 4 && !is_float;
-  if (components == 0 || component_size == 0 || (!is_float && !normalized_integer))
+  const bool small_integer = component_size != 0 && component_size < 4 && !is_float;
+  const bool normalized_integer = accessor.normalized != 0 && small_integer;
+  // KHR_mesh_quantization: a raw 8/16-bit integer (not normalized) is allowed for POSITION and
+  // TEXCOORD, and only when the file declares the extension.
+  const bool raw_integer = quantization_declared_ && accessor.normalized == 0 && small_integer &&
+                           (plan.key.semantic == asset::AttributeSemantic::position ||
+                            plan.key.semantic == asset::AttributeSemantic::texcoord);
+  if (components == 0 || component_size == 0 || (!is_float && !normalized_integer && !raw_integer))
     return fail(GltfDecodeError::invalid_accessor,
                 path + ": " + plan.name +
                     " must be float or a normalized 8/16-bit integer (accessor " +
-                    std::to_string(plan.accessor_index) + ")");
+                    std::to_string(plan.accessor_index) + "); a POSITION or TEXCOORD that is " +
+                    "an 8/16-bit integer without normalization needs KHR_mesh_quantization in " +
+                    "extensionsUsed");
   if (accessor.count != vertex_count)
     return fail(GltfDecodeError::invalid_accessor,
                 path + ": " + plan.name + " has " + std::to_string(accessor.count) +
@@ -1370,6 +1388,13 @@ auto Decoder::readStream(const AttributePlan &plan, std::size_t vertex_count,
   if (normalized_integer)
     reporter_.note(Note{asset::DecodeSeverity::info, "gltf.attribute.normalized_converted",
                         plan.name + " is a normalized integer accessor, converted to float32",
+                        path});
+  if (raw_integer)
+    reporter_.note(Note{asset::DecodeSeverity::info, "gltf.attribute.quantized_converted",
+                        plan.name +
+                            " is a quantized (not normalized) integer accessor, converted to "
+                            "float32 as it is; the dequantization the file expects (usually a node "
+                            "transform) is not applied",
                         path});
   return stream;
 }

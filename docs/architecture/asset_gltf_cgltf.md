@@ -28,7 +28,7 @@ Non-goals:
   application-provided callable (`DracoDecoderView`); the Adapter depends neither on the
   [Draco Adapter](asset_draco.md) nor on libdraco (see
   [Composing with the Draco Adapter](#composing-with-the-draco-adapter)).
-- No animation, skinning, morph targets, cameras, lights, extensions other than Draco (with a decoder bound) and the three applied material extensions,
+- No animation, skinning, morph targets, cameras, lights, extensions other than Draco (with a decoder bound) and the four applied ones,
   tangent or normal generation, unit or handedness conversion, material variants, or
   meshopt decompression. All of these are *reported*, never silently dropped (see
   [What is supported](#what-is-supported)).
@@ -75,13 +75,13 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 | `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan), `EXT_meshopt_compression` (the fallback data is read) | |
 | `material-extension` | each material extension that cgltf recognizes and the Adapter does not apply (`KHR_materials_clearcoat`, `..._pbrSpecularGlossiness`, `..._sheen`, ...); a `KHR_texture_transform` inside one of them is not applied either | the core fields are kept |
 | `mesh-gpu-instancing`, `material-variants` | `EXT_mesh_gpu_instancing`, `KHR_materials_variants` | the mesh is placed once, the variants are not kept |
-| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound and the three applied material extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`) | |
+| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`) | |
 | `extras` | the objects that carry `extras`, counted per kind of object | the extras themselves are not kept |
 
 A file that lists an extension in `extensionsRequired` is **refused** with
 `GltfDecodeError::unsupported_required_extension` (decoding would produce something other than the author
 meant); the one exception is `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
-decoder is bound** (without one it is refused, naming the extension), and the three applied material extensions, which may be required without a decoder. A document whose `asset.version` is not
+decoder is bound** (without one it is refused, naming the extension), and the four applied extensions (the three material extensions and `KHR_mesh_quantization`), which may be required without a decoder. A document whose `asset.version` is not
 2.x, or whose `minVersion` is above 2.0, is `unsupported_version`.
 
 At most 64 items of one diagnostic code and 64 unsupported entries of one kind are listed individually;
@@ -102,8 +102,12 @@ and a hostile file cannot make the report unbounded.
 3. **Attributes.** `POSITION` and `NORMAL` are `VEC3`, `TANGENT` is `VEC4`, `TEXCOORD_n` is `VEC2`,
    `COLOR_n` is `VEC3` or `VEC4`. Components are `FLOAT`, or a *normalized* 8 or 16-bit integer (signed:
    `max(v / max, -1)`, unsigned: `v / max`), which is converted to float32 with the info diagnostic
-   `gltf.attribute.normalized_converted`. A non-normalized integer attribute (the
-   `KHR_mesh_quantization` layout) is refused as `invalid_accessor`. Missing normals and tangents are
+   `gltf.attribute.normalized_converted`. A non-normalized integer attribute is refused as `invalid_accessor`, except
+   `POSITION` and `TEXCOORD_n` as 8 or 16-bit integers **when the file lists `KHR_mesh_quantization` in
+   `extensionsUsed`** (#476): they are converted to float32 as the raw integer values (info diagnostic
+   `gltf.attribute.quantized_converted`). The Adapter does **not** dequantize: the scale and offset the file
+   expects usually come from a node transform, which `ModelData` keeps as it is. `NORMAL` and `TANGENT` stay
+   normalized 8/16-bit integers, as the extension itself requires. Missing normals and tangents are
    **not** generated. The texture coordinate space is not converted: v grows downward in glTF and in
    `MeshData`.
 4. **Indices.** Unsigned byte indices are widened to `uint16` (info `gltf.index.widened`); every index must
@@ -169,7 +173,7 @@ The input may be hostile. The order is fixed and every step rejects before the n
    cgltf skips unknown values recursively and a text nested a million levels would overflow the stack;
 4. the parse: cgltf allocates through a budget of 16 MiB plus 64 bytes per byte of JSON, so a short text
    that describes millions of objects fails as `out_of_memory` instead of exhausting memory;
-5. the version and `extensionsRequired` (Draco only with a decoder bound; the three applied material extensions always);
+5. the version and `extensionsRequired` (Draco only with a decoder bound; the four applied extensions always);
 6. the counts of nodes, meshes and primitives (`DecodeError::count_exceeded`) and the hierarchy (depth
    against `max_hierarchy_depth`, `DecodeError::hierarchy_too_deep`; a cycle is `malformed_gltf`),
    both iterative, so a chain of any depth is safe;
