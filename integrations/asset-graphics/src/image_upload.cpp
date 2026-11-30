@@ -3,8 +3,11 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
+
+#include <terreate/graphics/transfer_commands.hpp>
 
 namespace terreate::integration::asset_graphics {
 namespace {
@@ -32,6 +35,10 @@ public:
       return "the plan states no layout transition";
     case ImageUploadError::wait_timeout:
       return "the fence did not signal within the timeout";
+    case ImageUploadError::no_mip_blit:
+      return "the plan was not made with MipGeneration::gpu_blit";
+    case ImageUploadError::blit_unsupported:
+      return "the device does not support a linear blit of the format";
     }
     return "unknown image upload error";
   }
@@ -79,13 +86,14 @@ constexpr std::uint64_t max31 = std::numeric_limits<std::int32_t>::max();
 
 // The barrier `shader_read_only` implies for an image with these mips and layers.
 graphics::ImageBarrierDescription shaderReadBarrier(const graphics::ImageDescription &image,
-                                                    vk::PipelineStageFlags2 consumer_stages) {
+                                                    vk::PipelineStageFlags2 consumer_stages,
+                                                    vk::ImageLayout old_layout) {
   graphics::ImageBarrierDescription barrier;
   barrier.src_stage = vk::PipelineStageFlagBits2::eTransfer;
   barrier.src_access = vk::AccessFlagBits2::eTransferWrite;
   barrier.dst_stage = consumer_stages;
   barrier.dst_access = vk::AccessFlagBits2::eShaderSampledRead;
-  barrier.old_layout = vk::ImageLayout::eTransferDstOptimal;
+  barrier.old_layout = old_layout;
   barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
   barrier.subresource_range = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0,
                                                         image.mip_levels, 0, image.array_layers};
@@ -110,6 +118,84 @@ bool hasUsage(vk::ImageUsageFlags usage, vk::ImageUsageFlags needed) noexcept {
   return (usage & needed) == needed;
 }
 
+// The extent of a mip level: half the size per level, rounded down, at least 1.
+std::uint32_t levelSize(std::uint32_t base, std::uint32_t level) noexcept {
+  const std::uint32_t size = level < 32 ? base >> level : 0U;
+  return size ? size : 1U;
+}
+
+// Moves one level (all layers) from the layout it was written in to the layout it is read in.
+graphics::ImageBarrierDescription levelBarrier(std::uint32_t mip, std::uint32_t array_layers) {
+  graphics::ImageBarrierDescription barrier;
+  barrier.src_stage = vk::PipelineStageFlagBits2::eTransfer;
+  barrier.src_access = vk::AccessFlagBits2::eTransferWrite;
+  barrier.dst_stage = vk::PipelineStageFlagBits2::eTransfer;
+  barrier.dst_access = vk::AccessFlagBits2::eTransferRead;
+  barrier.old_layout = vk::ImageLayout::eTransferDstOptimal;
+  barrier.new_layout = vk::ImageLayout::eTransferSrcOptimal;
+  barrier.subresource_range =
+      vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, mip, 1, 0, array_layers};
+  barrier.src_queue_family = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dst_queue_family = VK_QUEUE_FAMILY_IGNORED;
+  return barrier;
+}
+
+// The steps and the settle barrier the GPU mip chain of `image` implies (mip_levels >= 2).
+std::vector<ImageBlitStep> expectedBlitSteps(const graphics::ImageDescription &image,
+                                             graphics::ImageBarrierDescription &settle) {
+  std::vector<ImageBlitStep> steps;
+  steps.reserve(image.mip_levels > 0 ? image.mip_levels - 1 : 0);
+  for (std::uint32_t mip = 1; mip < image.mip_levels; ++mip) {
+    ImageBlitStep step;
+    step.source_mip = mip - 1;
+    step.destination_mip = mip;
+    step.barrier = levelBarrier(mip - 1, image.array_layers);
+    step.region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, 0, image.array_layers};
+    step.region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, image.array_layers};
+    step.region.srcOffsets[1] = {static_cast<std::int32_t>(levelSize(image.extent.width, mip - 1)),
+                                 static_cast<std::int32_t>(levelSize(image.extent.height, mip - 1)),
+                                 1};
+    step.region.dstOffsets[1] = {static_cast<std::int32_t>(levelSize(image.extent.width, mip)),
+                                 static_cast<std::int32_t>(levelSize(image.extent.height, mip)), 1};
+    steps.push_back(step);
+  }
+  settle = levelBarrier(image.mip_levels > 0 ? image.mip_levels - 1 : 0, image.array_layers);
+  return steps;
+}
+
+bool sameRegion(const VkImageBlit2 &a, const VkImageBlit2 &b) noexcept {
+  const auto same_layers = [](const VkImageSubresourceLayers &x,
+                              const VkImageSubresourceLayers &y) {
+    return x.aspectMask == y.aspectMask && x.mipLevel == y.mipLevel &&
+           x.baseArrayLayer == y.baseArrayLayer && x.layerCount == y.layerCount;
+  };
+  const auto same_offsets = [](const VkOffset3D(&x)[2], const VkOffset3D(&y)[2]) {
+    return x[0].x == y[0].x && x[0].y == y[0].y && x[0].z == y[0].z && x[1].x == y[1].x &&
+           x[1].y == y[1].y && x[1].z == y[1].z;
+  };
+  return a.sType == b.sType && a.pNext == nullptr && b.pNext == nullptr &&
+         same_layers(a.srcSubresource, b.srcSubresource) &&
+         same_layers(a.dstSubresource, b.dstSubresource) &&
+         same_offsets(a.srcOffsets, b.srcOffsets) && same_offsets(a.dstOffsets, b.dstOffsets);
+}
+
+bool blitPlanConsistent(const ImageUploadPlan &plan) {
+  graphics::ImageBarrierDescription settle;
+  const auto expected = expectedBlitSteps(plan.image, settle);
+  if (plan.blit_steps.size() != expected.size() || plan.blit_filter != vk::Filter::eLinear ||
+      !sameBarrier(plan.blit_settle, settle))
+    return false;
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    const auto &have = plan.blit_steps[i];
+    if (have.source_mip != expected[i].source_mip ||
+        have.destination_mip != expected[i].destination_mip ||
+        !sameBarrier(have.barrier, expected[i].barrier) ||
+        !sameRegion(have.region, expected[i].region))
+      return false;
+  }
+  return true;
+}
+
 // A description of what is wrong with `plan`, or an empty string when it is
 // consistent on its own: the image description, the required usage, the copy
 // layout and one entry per (mip, layer) in layer-major order.
@@ -129,6 +215,9 @@ std::string planProblem(const ImageUploadPlan &plan) {
     return "image.usage lacks eTransferDst or eSampled";
   if (plan.copy_layout != vk::ImageLayout::eTransferDstOptimal)
     return "copy_layout is not eTransferDstOptimal";
+  const bool gpu_blit = plan.mip_generation == MipGeneration::gpu_blit;
+  if (!gpu_blit && (!plan.blit_steps.empty() || plan.blit_filter != vk::Filter::eLinear))
+    return "a plan without gpu_blit has blit steps";
   switch (plan.mip_generation) {
   case MipGeneration::none:
     if (plan.generated)
@@ -143,30 +232,45 @@ std::string planProblem(const ImageUploadPlan &plan) {
         plan.generated->extent.height != image.extent.height || plan.generated->extent.depth != 1)
       return "the generated image differs from the image the plan describes";
     break;
+  case MipGeneration::gpu_blit:
+    if (plan.generated)
+      return "a gpu_blit plan owns a generated image";
+    if (image.mip_levels < 2)
+      return "a gpu_blit plan has fewer than two levels";
+    if (!hasUsage(image.usage, vk::ImageUsageFlagBits::eTransferSrc))
+      return "a gpu_blit image lacks eTransferSrc usage";
+    if (!blitPlanConsistent(plan))
+      return "the blit steps are not the ones the image implies";
+    break;
   default:
     return "mip_generation holds an undefined value";
   }
   switch (plan.layout_transition) {
   case LayoutTransition::none:
-    if (plan.final_layout != plan.copy_layout || !plan.transition_barriers.empty())
+    if (plan.final_layout != (gpu_blit ? vk::ImageLayout::eTransferSrcOptimal : plan.copy_layout) ||
+        !plan.transition_barriers.empty())
       return "a plan without a transition has a final layout or barriers of a transition";
     break;
   case LayoutTransition::shader_read_only:
     if (plan.final_layout != vk::ImageLayout::eShaderReadOnlyOptimal ||
         plan.transition_barriers.size() != 1 || !plan.transition_barriers.front().dst_stage ||
         !sameBarrier(plan.transition_barriers.front(),
-                     shaderReadBarrier(image, plan.transition_barriers.front().dst_stage)))
+                     shaderReadBarrier(image, plan.transition_barriers.front().dst_stage,
+                                       gpu_blit ? vk::ImageLayout::eTransferSrcOptimal
+                                                : vk::ImageLayout::eTransferDstOptimal)))
       return "the transition barrier is not the one shader_read_only implies";
     break;
   default:
     return "layout_transition holds an undefined value";
   }
-  const std::uint64_t expected = static_cast<std::uint64_t>(image.mip_levels) * image.array_layers;
+  // gpu_blit uploads the base level only: one entry per layer, mip 0.
+  const std::uint32_t uploaded_levels = gpu_blit ? 1U : image.mip_levels;
+  const std::uint64_t expected = static_cast<std::uint64_t>(uploaded_levels) * image.array_layers;
   if (plan.subresources.size() != expected)
-    return "the plan does not have one subresource per mip and layer";
+    return "the plan does not have one subresource per uploaded mip and layer";
   for (std::size_t i = 0; i < plan.subresources.size(); ++i) {
     const auto &entry = plan.subresources[i];
-    if (entry.layer != i / image.mip_levels || entry.mip != i % image.mip_levels)
+    if (entry.layer != i / uploaded_levels || entry.mip != i % uploaded_levels)
       return "the subresources are not in layer-major order";
   }
   return {};
@@ -181,7 +285,9 @@ bool configurationMatches(const graphics::Image &destination, const ImageUploadP
          configuration->mip_levels == plan.image.mip_levels &&
          configuration->array_layers == plan.image.array_layers &&
          configuration->samples == vk::SampleCountFlagBits::e1 &&
-         hasUsage(configuration->usage, vk::ImageUsageFlagBits::eTransferDst);
+         hasUsage(configuration->usage, vk::ImageUsageFlagBits::eTransferDst) &&
+         (plan.mip_generation != MipGeneration::gpu_blit ||
+          hasUsage(configuration->usage, vk::ImageUsageFlagBits::eTransferSrc));
 }
 
 } // namespace
@@ -200,9 +306,10 @@ auto planImageUpload(const asset::ImageData &image, const ImageUploadDescription
   if (const auto valid = asset::validate(image); !valid)
     return std::unexpected(valid.error());
   if (description.mip_generation != MipGeneration::none &&
-      description.mip_generation != MipGeneration::cpu_box)
+      description.mip_generation != MipGeneration::cpu_box &&
+      description.mip_generation != MipGeneration::gpu_blit)
     return std::unexpected(fail(ImageUploadError::unsupported_option, operation,
-                                "only MipGeneration::none and cpu_box are defined"));
+                                "only MipGeneration::none, cpu_box and gpu_blit are defined"));
   if (description.layout_transition != LayoutTransition::none &&
       description.layout_transition != LayoutTransition::shader_read_only)
     return std::unexpected(fail(ImageUploadError::unsupported_option, operation,
@@ -228,6 +335,25 @@ auto planImageUpload(const asset::ImageData &image, const ImageUploadDescription
       return std::unexpected(std::move(chain.error()));
     generated = std::move(*chain);
   }
+  const bool gpu_blit = description.mip_generation == MipGeneration::gpu_blit;
+  std::uint32_t blit_levels = 0;
+  if (gpu_blit) {
+    // The base level only; the GPU writes the others. The level count follows the options of
+    // generateMipChain (0 is the full chain), and a chain needs at least one generated level.
+    if (image.mip_levels != 1)
+      return std::unexpected(
+          terreate::Error{make_error_code(asset::MipChainError::already_has_mips), operation,
+                          "gpu_blit needs an image with the base level only"});
+    const auto maximum = asset::maxMipLevels(image.extent);
+    blit_levels = description.mip_options.levels == 0 ? maximum : description.mip_options.levels;
+    if (blit_levels > maximum)
+      return std::unexpected(
+          terreate::Error{make_error_code(asset::MipChainError::invalid_level_count), operation,
+                          "mip_options.levels is above the number of levels of the image"});
+    if (blit_levels < 2)
+      return std::unexpected(fail(ImageUploadError::unsupported_option, operation,
+                                  "gpu_blit needs at least two levels"));
+  }
   const asset::ImageData &source = generated ? *generated : image;
 
   const std::size_t texel = asset::byteSize(image.format);
@@ -236,12 +362,14 @@ auto planImageUpload(const asset::ImageData &image, const ImageUploadDescription
   plan.image.format = *format;
   plan.image.extent = vk::Extent3D{image.extent.width, image.extent.height, 1};
   plan.image.dimensions = vk::ImageType::e2D;
-  plan.image.mip_levels = source.mip_levels;
+  plan.image.mip_levels = gpu_blit ? blit_levels : source.mip_levels;
   plan.image.array_layers = image.array_layers;
   plan.image.samples = vk::SampleCountFlagBits::e1;
   plan.image.tiling = vk::ImageTiling::eOptimal;
   plan.image.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled |
                      description.extra_usage;
+  if (gpu_blit)
+    plan.image.usage |= vk::ImageUsageFlagBits::eTransferSrc;
   plan.image.initial_layout = vk::ImageLayout::eUndefined;
   plan.image.allocation = description.allocation;
 
@@ -249,13 +377,19 @@ auto planImageUpload(const asset::ImageData &image, const ImageUploadDescription
   plan.final_layout = plan.copy_layout;
   if (description.layout_transition == LayoutTransition::shader_read_only) {
     plan.final_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    plan.transition_barriers.push_back(shaderReadBarrier(plan.image, description.consumer_stages));
+    plan.transition_barriers.push_back(shaderReadBarrier(
+        plan.image, description.consumer_stages,
+        gpu_blit ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eTransferDstOptimal));
+  } else if (gpu_blit) {
+    plan.final_layout = vk::ImageLayout::eTransferSrcOptimal;
   }
+  if (gpu_blit)
+    plan.blit_steps = expectedBlitSteps(plan.image, plan.blit_settle);
 
   plan.mip_generation = description.mip_generation;
   plan.subresources.reserve(static_cast<std::size_t>(source.mip_levels) * source.array_layers);
   for (std::uint32_t layer = 0; layer < image.array_layers; ++layer) {
-    for (std::uint32_t mip = 0; mip < source.mip_levels; ++mip) {
+    for (std::uint32_t mip = 0; mip < (gpu_blit ? 1U : source.mip_levels); ++mip) {
       const auto *entry = source.find(mip, layer);
       auto bytes = source.bytes(mip, layer);
       if (!bytes)
@@ -310,11 +444,12 @@ auto imageUploadItems(const ImageUploadPlan &plan, const asset::ImageData &image
   // With cpu_box `image` is the source the plan was made from (one level); the bytes come from
   // the plan's generated image, whose levels the plan describes.
   const bool generating = plan.generated.has_value();
+  const bool blitting = plan.mip_generation == MipGeneration::gpu_blit;
   const auto format = toVulkan(image.format, image.interpretation);
   if (!format || *format != plan.format || image.extent.depth != 1 ||
       image.extent.width != plan.image.extent.width ||
       image.extent.height != plan.image.extent.height ||
-      image.mip_levels != (generating ? 1U : plan.image.mip_levels) ||
+      image.mip_levels != (generating || blitting ? 1U : plan.image.mip_levels) ||
       image.array_layers != plan.image.array_layers)
     return std::unexpected(fail(ImageUploadError::plan_mismatch, operation,
                                 "the image data differs from the one the plan was made from"));
@@ -365,6 +500,45 @@ auto recordImageUploadTransition(const graphics::Device &device,
   for (const auto &description : plan.transition_barriers)
     barriers.push_back(graphics::imageBarrier(image, description));
   return graphics::recordBarriers(device, command, {.images = barriers});
+}
+
+auto recordImageMipBlit(const graphics::Device &device, const graphics::CommandBuffer &command,
+                        const ImageUploadPlan &plan, const graphics::Image &image)
+    -> terreate::Result<void> {
+  constexpr const char *operation = "recordImageMipBlit";
+  if (plan.mip_generation != MipGeneration::gpu_blit)
+    return std::unexpected(fail(ImageUploadError::no_mip_blit, operation,
+                                "the plan was not made with MipGeneration::gpu_blit"));
+  if (const auto problem = planProblem(plan); !problem.empty())
+    return std::unexpected(fail(ImageUploadError::plan_mismatch, operation, problem));
+  if (!configurationMatches(image, plan))
+    return std::unexpected(fail(ImageUploadError::plan_mismatch, operation,
+                                "the image is invalid or differs from the plan's image"));
+  for (const auto &step : plan.blit_steps) {
+    if (auto barrier = graphics::recordImageBarrier(device, command, image, step.barrier); !barrier)
+      return barrier;
+    if (auto blit = graphics::recordBlitImage(
+            device, command, image, vk::ImageLayout::eTransferSrcOptimal, image,
+            vk::ImageLayout::eTransferDstOptimal, std::span{&step.region, 1}, plan.blit_filter);
+        !blit)
+      return blit;
+  }
+  return graphics::recordImageBarrier(device, command, image, plan.blit_settle);
+}
+
+auto checkMipBlitSupport(const ImageUploadPlan &plan, const graphics::FormatProperties &properties)
+    -> terreate::Result<void> {
+  constexpr const char *operation = "checkMipBlitSupport";
+  if (plan.mip_generation != MipGeneration::gpu_blit)
+    return std::unexpected(fail(ImageUploadError::no_mip_blit, operation,
+                                "the plan was not made with MipGeneration::gpu_blit"));
+  if (properties.format != plan.format ||
+      !properties.supports(vk::ImageTiling::eOptimal, vk::FormatFeatureFlagBits2::eSampledImage) ||
+      !properties.supportsBlit(vk::ImageTiling::eOptimal, plan.blit_filter))
+    return std::unexpected(fail(ImageUploadError::blit_unsupported, operation,
+                                "the format does not support a linear blit with optimal tiling, "
+                                "or the properties are those of another format"));
+  return {};
 }
 
 } // namespace terreate::integration::asset_graphics

@@ -212,7 +212,7 @@ void errorsPassThrough() {
   // An undefined choice is refused, not treated as a request.
   ag::ImageUploadDescription forged;
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  forged.mip_generation = static_cast<ag::MipGeneration>(2);
+  forged.mip_generation = static_cast<ag::MipGeneration>(3);
   check(hasError(ag::planImageUpload(base, forged), ag::ImageUploadError::unsupported_option),
         "an undefined mip_generation is unsupported_option");
 }

@@ -14,6 +14,7 @@
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
 #include <terreate/graphics/device.hpp>
+#include <terreate/graphics/format_properties.hpp>
 #include <terreate/graphics/image.hpp>
 #include <terreate/graphics/upload_batch.hpp>
 
@@ -61,8 +62,19 @@ enum class MipGeneration : std::uint8_t {
   /// `ImageData` (`ImageUploadPlan::generated`) and describes its levels. Works for
   /// the formats the upload supports (every format except `rgb8`; the image must
   /// be 2D). The filter and its rounding are defined at `asset::generateMipChain`.
-  /// A GPU blit value may be added later.
   cpu_box,
+  /// Generate the mip chain on the GPU with a chain of linear blits (#481), recorded by
+  /// `recordImageMipBlit` after the upload batch. The `ImageData` must have the base level only
+  /// (otherwise `asset::MipChainError::already_has_mips`); only that level is uploaded, and the
+  /// plan
+  /// lists the blit steps. `mip_options.levels` is the number of levels as for `cpu_box`, but at
+  /// least two. The image gets `eTransferSrc` usage (a blit source), and the device must support a
+  /// linear blit of the format (`checkMipBlitSupport`). The result is **not** the CPU box filter:
+  /// a 2x:1 linear blit equals the 2x2 average only where a level halves exactly; with an odd size
+  /// the filter weights differ, and an sRGB format is filtered in linear space by the hardware.
+  /// Needs a queue family with graphics capability. Explicit steps only: the convenience layer
+  /// refuses it, because it cannot query the format.
+  gpu_blit,
 };
 
 /// Whether the plan states a layout transition after the upload, and to which
@@ -91,9 +103,9 @@ struct ImageUploadDescription {
   /// `ImageData` as they are; `cpu_box` generates the chain on the CPU in
   /// `planImageUpload` and uploads that.
   MipGeneration mip_generation = MipGeneration::none;
-  /// Only with `MipGeneration::cpu_box`: the options handed to
-  /// `asset::generateMipChain` (level count, normal renormalization). Ignored with
-  /// `none`.
+  /// Only with `MipGeneration::cpu_box` or `gpu_blit`: the options handed to
+  /// `asset::generateMipChain` (level count, normal renormalization; with `gpu_blit` only the level
+  /// count is used). Ignored with `none`.
   asset::MipChainOptions mip_options{};
   /// The layout transition the plan states after the upload (#468). `none` (the
   /// default) states no transition; `shader_read_only` states a barrier to
@@ -130,6 +142,21 @@ struct ImageUploadSubresource {
   /// because `prepareUploadBatch` chooses its own staging offset (see
   /// `graphics::PreparedUploadBatch::images()` for the effective one).
   VkBufferImageCopy2 region{VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2};
+};
+
+/// One step of the GPU mip chain (`MipGeneration::gpu_blit`, #481): the barrier that makes the
+/// previous level readable by the blit, and the blit itself, for every layer at once.
+struct ImageBlitStep {
+  /// The level the step reads (`destination_mip - 1`).
+  std::uint32_t source_mip = 0;
+  /// The level the step writes.
+  std::uint32_t destination_mip = 0;
+  /// Recorded before the blit: the source level (all layers) from `eTransferDstOptimal` to
+  /// `eTransferSrcOptimal`, transfer write to transfer read, no queue ownership change.
+  graphics::ImageBarrierDescription barrier;
+  /// The blit: colour aspect, `source_mip` to `destination_mip`, all layers, the whole level to
+  /// the whole level; each level is half the size (rounded down, at least 1) of the one before.
+  VkImageBlit2 region{VK_STRUCTURE_TYPE_IMAGE_BLIT_2};
 };
 
 /// The result of `planImageUpload`: everything that will be created and
@@ -191,6 +218,18 @@ struct ImageUploadPlan {
   /// `recordImageUploadTransition`; any other edit makes the plan inconsistent
   /// (`plan_mismatch`).
   std::vector<graphics::ImageBarrierDescription> transition_barriers;
+  /// Only with `MipGeneration::gpu_blit` (#481); empty otherwise. One step per generated level
+  /// (`image.mip_levels - 1`), in recording order. `subresources` then lists the base level only
+  /// (one entry per layer): the other levels are written by these steps, not uploaded. All levels
+  /// are moved to `copy_layout` before the upload, as for every plan.
+  std::vector<ImageBlitStep> blit_steps;
+  /// Only with `gpu_blit`: the filter of every blit (`eLinear`).
+  vk::Filter blit_filter = vk::Filter::eLinear;
+  /// Only with `gpu_blit`: recorded after the last step, it moves the last level from
+  /// `eTransferDstOptimal` to `eTransferSrcOptimal`, so that every level is in the same layout:
+  /// `final_layout` is `eTransferSrcOptimal` with `LayoutTransition::none`. With `shader_read_only`
+  /// the one transition barrier then starts from `eTransferSrcOptimal`.
+  graphics::ImageBarrierDescription blit_settle;
 };
 
 /// The failures of this part of the Integration. An image that fails
@@ -224,6 +263,11 @@ enum class ImageUploadError : std::uint8_t {
   /// within the timeout. The GPU may still use the resources, so they were
   /// deliberately not destroyed.
   wait_timeout,
+  /// `recordImageMipBlit` was given a plan that was not made with `MipGeneration::gpu_blit`.
+  no_mip_blit,
+  /// `checkMipBlitSupport`: the device does not support a linear blit of the plan's format
+  /// (blit source and destination and linear filtering, optimal tiling).
+  blit_unsupported,
 };
 
 /// The category of ImageUploadError codes (name
@@ -326,6 +370,36 @@ enum class ImageUploadError : std::uint8_t {
 [[nodiscard]] auto
 recordImageUploadTransition(const graphics::Device &device, const graphics::CommandBuffer &command,
                             const ImageUploadPlan &plan, const graphics::Image &image)
+    -> terreate::Result<void>;
+
+/// Records the GPU mip chain of a plan made with `MipGeneration::gpu_blit` (#481): for each of
+/// `plan.blit_steps` the step's barrier and one `graphics::recordBlitImage`, then
+/// `plan.blit_settle`. Record it after `graphics::recordUploadBatch` (every level is in
+/// `copy_layout` and level 0 holds the upload) and before `recordImageUploadTransition`, in the
+/// same command buffer. It needs a queue family with graphics capability (a blit is not a
+/// transfer-queue command), and a device that supports the blit (`checkMipBlitSupport`); neither is
+/// checked here. It does not submit, wait, retire or remember anything.
+///
+/// The equivalent lower-level code is, per step, `graphics::recordImageBarrier(device, command,
+/// image, step.barrier)` and `graphics::recordBlitImage(device, command, image,
+/// eTransferSrcOptimal, image, eTransferDstOptimal, {&step.region, 1}, plan.blit_filter)`, and at
+/// the end `graphics::recordImageBarrier(device, command, image, plan.blit_settle)`.
+///
+/// Errors: `ImageUploadError::no_mip_blit` for a plan without `gpu_blit`; `plan_mismatch` for a
+/// plan that is not self-consistent (its steps are not the ones its extent and levels imply) or an
+/// `image` that is not the one created from the plan; the errors of `graphics::recordBarriers` and
+/// `graphics::recordBlitImage` otherwise (for example a command buffer that is not recording).
+[[nodiscard]] auto recordImageMipBlit(const graphics::Device &device,
+                                      const graphics::CommandBuffer &command,
+                                      const ImageUploadPlan &plan, const graphics::Image &image)
+    -> terreate::Result<void>;
+
+/// Whether the device can run the plan's blit chain: `properties` (from
+/// `graphics::queryFormatProperties` for `plan.format`) must support a linear blit with optimal
+/// tiling. `ImageUploadError::blit_unsupported` otherwise; `no_mip_blit` for a plan without
+/// `gpu_blit`. CPU only. It cannot tell whether the queue has graphics capability.
+[[nodiscard]] auto checkMipBlitSupport(const ImageUploadPlan &plan,
+                                       const graphics::FormatProperties &properties)
     -> terreate::Result<void>;
 
 } // namespace terreate::integration::asset_graphics

@@ -49,6 +49,9 @@ struct ImageUploadConvenienceDescription {
   /// uploads the chain `asset::generateMipChain` makes on the CPU (the plan owns it
   /// until the submission is destroyed).
   MipGeneration mip_generation = MipGeneration::none;
+  /// `gpu_blit` is refused by `submitImageUpload` and `uploadImageBlocking` with
+  /// `ImageUploadError::unsupported_option`: the convenience has no physical device to ask whether
+  /// the format supports a linear blit; use the explicit steps (`recordImageMipBlit`).
   /// Only with `cpu_box`: the options of `asset::generateMipChain`.
   asset::MipChainOptions mip_options{};
   /// The layout the image is left in. Default `shader_read_only`: after the

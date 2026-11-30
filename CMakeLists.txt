@@ -1735,6 +1735,20 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.mip: mip=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    add_executable(terreate_integration_asset_graphics_mip_blit_tests
+      tests/test_integration_asset_graphics_mip_blit.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_mip_blit_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_mip_blit_tests)
+    add_test(NAME integration.asset_graphics.mip_blit
+      COMMAND terreate_integration_asset_graphics_mip_blit_tests)
+    set_tests_properties(integration.asset_graphics.mip_blit PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.mip_blit: mip_blit=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.mip_blit: mip_blit=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
   endif()
 
   # Both CMake-driven tests start child configures; hand them the Vulkan-Hpp, stb and cgltf

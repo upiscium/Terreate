@@ -359,8 +359,7 @@ on the CPU, where you can see it.
   so the chain stays in memory until the submission is destroyed.
 - **Errors.** `MipChainError` and `ImageDataError` are returned unchanged. A plan whose `generated` is missing, or
   present with `none`, or does not match `image.mip_levels`, is `plan_mismatch`.
-- **GPU generation.** There is no GPU blit path yet; a `gpu_blit` value may be added later. Nothing changes for
-  `cpu_box` users when it is.
+- **GPU generation.** `MipGeneration::gpu_blit` (#481, below) is the GPU alternative.
 
 The lower-level equivalent, which is what `cpu_box` does:
 
@@ -377,6 +376,60 @@ and `integration.asset_graphics.mip` uploads a generated 5x3 rgba8 sRGB chain (t
 padded rows) with the explicit steps, `submitImageUpload` and `uploadImageBlocking`, reads every level back and
 compares it byte for byte with `generateMipChain` and the hand-made plan, with the validation layer required and
 silent.
+
+### GPU mip generation (opt-in, #481)
+
+`MipGeneration::gpu_blit` makes the GPU produce the chain: the plan uploads **only the base level** and lists
+the blits that write the others; `recordImageMipBlit` records them after the upload batch. It is never the
+default and nothing is generated unless it is named.
+
+- **Which images work.** The `ImageData` must have the base level only (`asset::MipChainError::already_has_mips`
+  otherwise), be 2D, and have a size that allows at least two levels (a 1x1 image is `unsupported_option`).
+  `mip_options.levels` is the number of levels as for `cpu_box` (0 is the full chain; more than the image has is
+  `asset::MipChainError::invalid_level_count`); `renormalize_normals` is not used.
+- **The plan shows the chain.** `plan.image.mip_levels` is the full count and the image gets `eTransferSrc`
+  usage (a blit source); `plan.subresources` lists the base level only (one entry per layer);
+  `plan.blit_steps` has one `ImageBlitStep` per generated level: the barrier that moves the previous level
+  (all layers) from `eTransferDstOptimal` to `eTransferSrcOptimal`, and the `VkImageBlit2` from that level to
+  the next, whole level to whole level. `plan.blit_settle` moves the last level to `eTransferSrcOptimal`, so
+  every level ends in one layout: `plan.final_layout` is `eTransferSrcOptimal` with `LayoutTransition::none`,
+  and with `shader_read_only` the one transition barrier starts from `eTransferSrcOptimal`. Editing any of this
+  so that it disagrees with the extent and levels is `plan_mismatch`.
+- **Recording.** After the application moves every level to `copy_layout` and records the upload batch,
+  `recordImageMipBlit(device, command, plan, image)` records, per step, its barrier and one
+  `graphics::recordBlitImage`, then the settle barrier; `recordImageUploadTransition` follows if requested. It
+  submits and waits for nothing. `ImageUploadError::no_mip_blit` for a plan without `gpu_blit`.
+- **Device support is checked by the application.** `checkMipBlitSupport(plan, properties)` (CPU only; the
+  properties come from `graphics::queryFormatProperties` for `plan.format`) gives
+  `ImageUploadError::blit_unsupported` when the format lacks blit source and destination or linear filtering with
+  optimal tiling. The queue that records the chain needs graphics capability; that is not checked.
+- **The filter is a linear blit, not the CPU box filter.** A level that halves exactly is the 2x2 average (up
+  to rounding). With an odd size the blit samples at positions between texels and the weights differ from the
+  box filter; an sRGB format is decoded, filtered and encoded in linear space by the hardware, which is not a
+  filter on the stored values. `cpu_box` stays the choice when the exact filter, the alpha handling or the
+  normal renormalization matter.
+- **The convenience layer refuses it** (`unsupported_option` from `submitImageUpload` and
+  `uploadImageBlocking`): it has no physical device to ask about format support and records no chain. Use
+  the explicit steps.
+
+The lower-level equivalent, which is what `recordImageMipBlit` does:
+
+```cpp
+// every level is in eTransferDstOptimal and level 0 holds the upload (recorded before).
+for (const auto &step : plan.blit_steps) {
+  graphics::recordImageBarrier(device, cmd, image, step.barrier);
+  graphics::recordBlitImage(device, cmd, image, vk::ImageLayout::eTransferSrcOptimal, image,
+                            vk::ImageLayout::eTransferDstOptimal, std::span{&step.region, 1},
+                            vk::Filter::eLinear);
+}
+graphics::recordImageBarrier(device, cmd, image, plan.blit_settle);
+```
+
+`integration.asset_graphics.mip_blit` uploads an 8x8 rgba8 image with two layers through the explicit steps (full
+chain with and without the shader-read transition, and two levels), reads every level and layer back and compares:
+the base level must be bit-exact, the generated levels must equal the rounded 2x2 average of the level before
+with a tolerance of 3 per channel (the rounding of up to three chained levels adds up), with the validation layer
+required and silent. It reports SKIP when the device cannot blit the format linearly.
 
 ### The layout transition (opt-in, #468)
 
@@ -461,9 +514,11 @@ are returned unchanged.
 | `unsupported_image` | a 3D image |
 | `unaligned_row_pitch` | a row pitch is not a multiple of the texel size |
 | `size_overflow` | a row exceeds 2^31 - 1 bytes |
-| `unsupported_option` | an undefined `mip_generation` or `layout_transition`, or empty `consumer_stages` with a transition |
+| `unsupported_option` | an undefined `mip_generation` or `layout_transition`, or empty `consumer_stages` with a transition, or `gpu_blit` with fewer than two levels or through the convenience layer |
 | `plan_mismatch` | the plan is not self-consistent, or the `ImageData` or `Image` is not the plan's |
 | `no_transition` | `recordImageUploadTransition` was given a plan made with `LayoutTransition::none` |
+| `no_mip_blit` | `recordImageMipBlit` or `checkMipBlitSupport` was given a plan made without `MipGeneration::gpu_blit` |
+| `blit_unsupported` | `checkMipBlitSupport`: the device cannot blit the plan's format linearly with optimal tiling |
 
 `planImageUpload` checks in this order: `asset::validate`, the choices, the format, the
 dimensionality, with `cpu_box` the generation (`asset::MipChainError`, `asset::ImageDataError`), then each
