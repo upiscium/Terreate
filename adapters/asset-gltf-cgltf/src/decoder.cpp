@@ -55,9 +55,12 @@ constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
 // file expects (usually a node transform) is not applied by the Adapter.
 constexpr std::string_view mesh_quantization_extension_name = "KHR_mesh_quantization";
+// KHR_lights_punctual (#476): the lights and the nodes that carry them are read into `ModelData`.
+constexpr std::string_view lights_punctual_extension_name = "KHR_lights_punctual";
 constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
-         name == unlit_extension_name || name == mesh_quantization_extension_name;
+         name == unlit_extension_name || name == mesh_quantization_extension_name ||
+         name == lights_punctual_extension_name;
 }
 
 constexpr std::uint32_t glb_magic = 0x46546C67U;      // "glTF"
@@ -754,6 +757,7 @@ private:
   auto buildMaterials() -> terreate::Result<void>;
   auto buildMeshes() -> terreate::Result<void>;
   auto buildNodes() -> terreate::Result<void>;
+  auto buildLights() -> terreate::Result<void>;
   auto buildTextures() -> terreate::Result<void>;
   auto buildImages() -> terreate::Result<void>;
   void buildSource();
@@ -1095,10 +1099,6 @@ void Decoder::reportUnsupportedFeatures() {
     reporter_.unsupported(Finding{"camera", text(d.cameras[i].name),
                                   indexPath("cameras", i) + " is not kept",
                                   indexPath("cameras", i)});
-  for (std::size_t i = 0; i < d.lights_count; ++i)
-    reporter_.unsupported(Finding{"light", text(d.lights[i].name),
-                                  "KHR_lights_punctual light " + std::to_string(i) + " is not kept",
-                                  "/extensions/KHR_lights_punctual/lights/" + std::to_string(i)});
   for (std::size_t i = 0; i < d.nodes_count; ++i) {
     const cgltf_node &node = d.nodes[i];
     if (node.weights_count > 0)
@@ -2035,6 +2035,41 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
   return {};
 }
 
+// KHR_lights_punctual (#476). cgltf stores an absent `range` as 0, so a range of 0 is read as no
+// limit (the extension requires a range above 0, so a file that says 0 is read leniently).
+auto Decoder::buildLights() -> terreate::Result<void> {
+  model_.lights.reserve(gltf_->lights_count);
+  for (std::size_t i = 0; i < gltf_->lights_count; ++i) {
+    const cgltf_light &light = gltf_->lights[i];
+    asset::LightData out;
+    out.name = text(light.name);
+    switch (light.type) {
+    case cgltf_light_type_directional:
+      out.type = asset::LightType::directional;
+      break;
+    case cgltf_light_type_point:
+      out.type = asset::LightType::point;
+      break;
+    case cgltf_light_type_spot:
+      out.type = asset::LightType::spot;
+      break;
+    default:
+      return fail(GltfDecodeError::malformed_gltf, "/extensions/KHR_lights_punctual/lights/" +
+                                                       std::to_string(i) + " has an unknown type");
+    }
+    std::copy(std::begin(light.color), std::end(light.color), out.color.begin());
+    out.intensity = light.intensity;
+    if (light.range > 0.0F && out.type != asset::LightType::directional)
+      out.range = light.range;
+    if (out.type == asset::LightType::spot) {
+      out.inner_cone_angle = light.spot_inner_cone_angle;
+      out.outer_cone_angle = light.spot_outer_cone_angle;
+    }
+    model_.lights.push_back(std::move(out));
+  }
+  return {};
+}
+
 auto Decoder::buildTextures() -> terreate::Result<void> {
   model_.textures.reserve(gltf_->textures_count);
   for (std::size_t i = 0; i < gltf_->textures_count; ++i) {
@@ -2181,6 +2216,8 @@ auto Decoder::buildNodes() -> terreate::Result<void> {
         std::copy(std::begin(node.scale), std::end(node.scale), transform.scale.begin());
       out.transform = transform;
     }
+    if (node.light != nullptr)
+      out.light = static_cast<std::size_t>(node.light - gltf_->lights);
     if (node.mesh != nullptr) {
       const auto mesh = static_cast<std::size_t>(node.mesh - gltf_->meshes);
       out.mesh = model_mesh_of_[mesh];
@@ -2267,6 +2304,8 @@ auto Decoder::run() -> terreate::Result<GltfDecodeResult> {
   if (auto step = buildMaterials(); !step)
     return std::unexpected(std::move(step.error()));
   if (auto step = buildMeshes(); !step)
+    return std::unexpected(std::move(step.error()));
+  if (auto step = buildLights(); !step)
     return std::unexpected(std::move(step.error()));
   if (auto step = buildNodes(); !step)
     return std::unexpected(std::move(step.error()));

@@ -8,6 +8,10 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **`KHR_lights_punctual` in the glTF adapter** (#476): `asset::ModelData` gets `lights` (`asset::LightData`: `LightType`
+  directional/point/spot, linear color, intensity, optional range, spot cone angles) and `asset::ModelNode::light`;
+  `asset::validate` checks them (`ModelDataError::invalid_light_value`, and an out-of-range light index). The adapter reads the
+  lights and their nodes instead of reporting `light` findings, and the extension may be listed in `extensionsRequired`.
 - **`KHR_mesh_quantization` in the glTF adapter** (#476): when the file lists the extension in `extensionsUsed`, `POSITION`
   and `TEXCOORD_n` accessors that are 8 or 16-bit integers without normalization are read as their raw values
   (info `gltf.attribute.quantized_converted`; the dequantization stays in the file's node transform). Without the

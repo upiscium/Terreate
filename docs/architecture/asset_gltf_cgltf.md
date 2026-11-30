@@ -28,7 +28,7 @@ Non-goals:
   application-provided callable (`DracoDecoderView`); the Adapter depends neither on the
   [Draco Adapter](asset_draco.md) nor on libdraco (see
   [Composing with the Draco Adapter](#composing-with-the-draco-adapter)).
-- No animation, skinning, morph targets, cameras, lights, extensions other than Draco (with a decoder bound) and the four applied ones,
+- No animation, skinning, morph targets, cameras, extensions other than Draco (with a decoder bound) and the five applied ones,
   tangent or normal generation, unit or handedness conversion, material variants, or
   meshopt decompression. All of these are *reported*, never silently dropped (see
   [What is supported](#what-is-supported)).
@@ -57,6 +57,7 @@ component links the Adapter. Asset never depends on the Adapter.
 | sparse accessors, normalized 8/16-bit integer attributes, accessors without a buffer view | read by the Adapter (see below) |
 | `KHR_draco_mesh_compression` on a primitive in mode TRIANGLES, **only when a Draco decoder is bound** | the compressed buffer view goes to the decoder; the decoded streams of the attributes the extension lists and the decoded indices replace the accessor reading for that primitive (other attributes are read as usual); the accessor counts must equal the decoded vertex and index counts (`draco_mismatch`) |
 | materials: `pbrMetallicRoughness` factors and textures, normal, occlusion and emissive textures and factors, `alphaMode`, `alphaCutoff`, `doubleSided` | `MaterialData` with `TextureRef` (texture index, `texCoord` and an optional `TextureTransform`) |
+| `KHR_lights_punctual` (#476) | `ModelData::lights` (`LightData`: type, color, intensity, optional range, spot cone angles) and `ModelNode::light`; see [Asset](asset.md#lights). Applied: the light is not reported, and the extension may be required. A negative intensity, a color component above 1, a range that is not above 0 or spot cone angles outside 0 <= inner < outer <= pi/2 are errors (`ModelDataError::invalid_light_value`), never clamped. cgltf stores an absent `range` as 0, so a `range` of 0 in the file is read as no limit |
 | `KHR_texture_transform` on a texture view the Adapter reads (base color, metallic-roughness, normal, occlusion, emissive), `KHR_materials_emissive_strength`, `KHR_materials_unlit` (#476) | `TextureRef::transform` (an own `texCoord` of the extension replaces `TextureRef::texcoord`), `MaterialData::emissive_strength`, `MaterialData::unlit`; see [Asset](asset.md#materials). They are applied: not reported as unsupported, and accepted when listed in `extensionsRequired`. A negative emissive strength, a non-finite transform value or a negative transform `texCoord` is an error, never clamped |
 | textures, samplers, images | `TextureData`, `SamplerData`, `ImageData` (through the image decoder), all in file order |
 | asset header | `GltfSourceInfo` and `ModelData::custom` (`gltf.container`, `gltf.version`, `gltf.min_version`, `gltf.generator`, `gltf.copyright`) |
@@ -66,7 +67,7 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 
 | Kind | What it names | What happens to the rest |
 | --- | --- | --- |
-| `animation`, `skin`, `camera`, `light` | each animation, skin, camera and `KHR_lights_punctual` light (name, or the index in the detail) | the nodes and meshes are kept |
+| `animation`, `skin`, `camera` | each animation, skin and camera (name, or the index in the detail) | the nodes and meshes are kept |
 | `morph-target` | each primitive with targets, each mesh or node with morph weights | the primitive's base geometry is kept |
 | `attribute` | `JOINTS_n`, `WEIGHTS_n` and custom (`_NAME`) attributes of a primitive | the other streams are kept. (`MeshData` could hold them as `custom` float streams, but integer joints would be converted without a defined rule, so they are reported instead.) |
 | `primitive-mode` | a primitive whose mode is not one of the seven glTF modes (`unknown mode`) | **the primitive is skipped** |
@@ -75,13 +76,13 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 | `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan), `EXT_meshopt_compression` (the fallback data is read) | |
 | `material-extension` | each material extension that cgltf recognizes and the Adapter does not apply (`KHR_materials_clearcoat`, `..._pbrSpecularGlossiness`, `..._sheen`, ...); a `KHR_texture_transform` inside one of them is not applied either | the core fields are kept |
 | `mesh-gpu-instancing`, `material-variants` | `EXT_mesh_gpu_instancing`, `KHR_materials_variants` | the mesh is placed once, the variants are not kept |
-| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`) | |
+| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_lights_punctual`) | |
 | `extras` | the objects that carry `extras`, counted per kind of object | the extras themselves are not kept |
 
 A file that lists an extension in `extensionsRequired` is **refused** with
 `GltfDecodeError::unsupported_required_extension` (decoding would produce something other than the author
 meant); the one exception is `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
-decoder is bound** (without one it is refused, naming the extension), and the four applied extensions (the three material extensions and `KHR_mesh_quantization`), which may be required without a decoder. A document whose `asset.version` is not
+decoder is bound** (without one it is refused, naming the extension), and the five applied extensions (the three material extensions, `KHR_mesh_quantization` and `KHR_lights_punctual`), which may be required without a decoder. A document whose `asset.version` is not
 2.x, or whose `minVersion` is above 2.0, is `unsupported_version`.
 
 At most 64 items of one diagnostic code and 64 unsupported entries of one kind are listed individually;
@@ -173,7 +174,7 @@ The input may be hostile. The order is fixed and every step rejects before the n
    cgltf skips unknown values recursively and a text nested a million levels would overflow the stack;
 4. the parse: cgltf allocates through a budget of 16 MiB plus 64 bytes per byte of JSON, so a short text
    that describes millions of objects fails as `out_of_memory` instead of exhausting memory;
-5. the version and `extensionsRequired` (Draco only with a decoder bound; the four applied extensions always);
+5. the version and `extensionsRequired` (Draco only with a decoder bound; the five applied extensions always);
 6. the counts of nodes, meshes and primitives (`DecodeError::count_exceeded`) and the hierarchy (depth
    against `max_hierarchy_depth`, `DecodeError::hierarchy_too_deep`; a cycle is `malformed_gltf`),
    both iterative, so a chain of any depth is safe;

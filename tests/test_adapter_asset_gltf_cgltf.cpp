@@ -1089,20 +1089,18 @@ void unsupportedFeatures() {
   if (!decodesValid(result, "a file with unsupported features still decodes"))
     return;
   const auto &model = result->model;
-  for (const char *kind :
-       {"animation", "skin", "morph-target", "camera", "light", "extras", "extension",
-        "material-extension", "attribute", "primitive-mode", "mesh"}) {
+  for (const char *kind : {"animation", "skin", "morph-target", "camera", "extras", "extension",
+                           "material-extension", "attribute", "primitive-mode", "mesh"}) {
     check(hasUnsupported(model, kind), (std::string{"unsupported kind reported: "} + kind).c_str());
     check(hasDiagnostic(*result, std::string{"gltf.unsupported."} + kind,
                         asset::DecodeSeverity::warning),
           (std::string{"warning diagnostic: "} + kind).c_str());
   }
   check(hasUnsupported(model, "animation", "Walk") && hasUnsupported(model, "skin", "rig") &&
-            hasUnsupported(model, "camera", "main") && hasUnsupported(model, "light", "sun") &&
+            hasUnsupported(model, "camera", "main") &&
             hasUnsupported(model, "attribute", "JOINTS_0") &&
             hasUnsupported(model, "attribute", "WEIGHTS_0") &&
             hasUnsupported(model, "attribute", "_CUSTOM") &&
-            hasUnsupported(model, "extension", "KHR_lights_punctual") &&
             hasUnsupported(model, "extension", "EXT_unknown_thing") &&
             hasUnsupported(model, "material-extension", "KHR_materials_clearcoat") &&
             hasUnsupported(model, "primitive-mode", "unknown mode"),
@@ -1117,6 +1115,13 @@ void unsupportedFeatures() {
   check(near(positionsOf(model.meshes[0]), {0, 0, 0, 1, 0, 0, 0, 1, 0}),
         "the base geometry of a morphed, skinned primitive is kept");
   check(model.meshes[0].attributes.size() == 2, "only the position and texcoord streams are kept");
+  // KHR_lights_punctual is applied (#476): the light is kept on its node, not reported.
+  check(!hasUnsupported(model, "light") &&
+            !hasUnsupported(model, "extension", "KHR_lights_punctual") &&
+            model.lights.size() == 1 && model.lights[0].name == "sun" &&
+            model.lights[0].type == asset::LightType::directional && model.nodes.size() == 4 &&
+            model.nodes[2].light == 0 && !model.nodes[0].light,
+        "the punctual light is kept and placed by its node");
   // KHR_texture_transform is applied (#476), so it is neither a texture-transform finding nor an
   // unsupported extension; the clearcoat extension next to it still is.
   check(!hasUnsupported(model, "texture-transform") &&
@@ -2159,7 +2164,72 @@ void meshQuantization() {
       GltfDecodeError::invalid_accessor, "an unnormalized integer normal");
 }
 
+// #476: KHR_lights_punctual. Lights are read into ModelData::lights and placed by ModelNode::light;
+// the extension may be required; bad values are refused.
+void lightsPunctual() {
+  const auto lightDoc = [](const std::string &lights, const std::string &node_light) {
+    Doc doc = triangleDoc(dataUri(triangleBin()));
+    doc.set("extensionsUsed", R"(["KHR_lights_punctual"])");
+    doc.set("extensionsRequired", R"(["KHR_lights_punctual"])");
+    doc.set("extensions", R"({"KHR_lights_punctual":{"lights":)" + lights + "}}");
+    doc.set("nodes",
+            R"([{"mesh":0,"extensions":{"KHR_lights_punctual":{"light":)" + node_light + "}}}]");
+    return doc;
+  };
+  const auto result = decodeText(
+      lightDoc(R"([{"type":"directional"},)"
+               R"({"name":"bulb","type":"point","color":[1,0.5,0.25],"intensity":40,"range":12.5},)"
+               R"({"name":"spot","type":"spot","intensity":3,)"
+               R"("spot":{"innerConeAngle":0.2,"outerConeAngle":0.6}}])",
+               "1")
+          .str());
+  if (!decodesValid(result, "punctual lights decode and the extension may be required"))
+    return;
+  const auto &model = result->model;
+  check(model.lights.size() == 3, "all lights are kept");
+  const auto &sun = model.lights[0];
+  check(sun.type == asset::LightType::directional && sun.name.empty() && sun.intensity == 1.0F &&
+            sun.color == std::array<float, 3>{1.0F, 1.0F, 1.0F} && !sun.range,
+        "the directional light has the glTF defaults");
+  const auto &bulb = model.lights[1];
+  check(bulb.type == asset::LightType::point && bulb.name == "bulb" && bulb.intensity == 40.0F &&
+            bulb.color == std::array<float, 3>{1.0F, 0.5F, 0.25F} &&
+            bulb.range.value_or(0.0F) == 12.5F,
+        "the point light keeps color, intensity and range");
+  const auto &spot = model.lights[2];
+  check(spot.type == asset::LightType::spot && spot.intensity == 3.0F && !spot.range &&
+            spot.inner_cone_angle == 0.2F && spot.outer_cone_angle == 0.6F,
+        "the spot light keeps its cone angles");
+  check(model.nodes.size() == 1 && model.nodes[0].light == 1,
+        "the node names the light it carries");
+  check(!hasUnsupported(model, "light") && !hasUnsupported(model, "extension"),
+        "an applied extension is not reported as unsupported");
+  check(asset::validate(model).has_value(), "the decoded model validates");
+  // Defaults of a spot light: inner 0, outer pi/4.
+  const auto defaults = decodeText(lightDoc(R"([{"type":"spot"}])", "0").str());
+  if (decodesValid(defaults, "a spot light without cone angles decodes"))
+    check(defaults->model.lights[0].inner_cone_angle == 0.0F &&
+              std::fabs(defaults->model.lights[0].outer_cone_angle - 0.78539816F) < 1e-6F,
+          "the spot defaults are the glTF defaults");
+
+  // Bad values are refused, never clamped.
+  failedWith(decodeText(lightDoc(R"([{"type":"point","intensity":-1}])", "0").str()),
+             asset::ModelDataError::invalid_light_value, "a negative intensity");
+  failedWith(decodeText(lightDoc(R"([{"type":"spot","spot":{"outerConeAngle":2}}])", "0").str()),
+             asset::ModelDataError::invalid_light_value, "an outer cone angle above pi/2");
+  failedWith(decodeText(lightDoc(R"([{"type":"spot","spot":{"innerConeAngle":0.5,)"
+                                 R"("outerConeAngle":0.4}}])",
+                                 "0")
+                            .str()),
+             asset::ModelDataError::invalid_light_value, "an inner cone angle above the outer one");
+  failedWith(decodeText(lightDoc(R"([{"type":"point","color":[2,0,0]}])", "0").str()),
+             asset::ModelDataError::invalid_light_value, "a color component above 1");
+  check(!decodeText(lightDoc(R"([{"type":"point"}])", "3").str()).has_value(),
+        "a node that names a light that does not exist is refused");
+}
+
 void runAll() {
+  lightsPunctual();
   meshQuantization();
   appliedMaterialExtensions();
   materialDefaults();
