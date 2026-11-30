@@ -169,3 +169,29 @@ uniform.allocation = graphics::bufferAllocationFor(graphics::BufferMemoryIntent:
 
 Not covered: memory pools, host-visible device-local memory (resizable BAR) as an intent, image
 allocations, and any change to what `map()` accepts.
+
+## What `graphics.buffer` tests, and what it cannot (#379)
+
+`graphics.buffer` links with GNU ld `-Wl,--wrap` for `vmaCreateBuffer`, `vmaDestroyBuffer`, `vmaMapMemory`,
+`vmaFlushAllocation` and `vmaInvalidateAllocation`. The wrappers count the calls, record the arguments of the cache
+maintenance calls and, only where a test asks, return an explicit native error instead of calling VMA (never
+success); everything else reaches the real VMA. A toolchain without GNU-compatible `--wrap` cannot build this test
+(the project refuses non-GNU compilers; see [non-Nix build](../development/non-nix-build.md)); no other test
+depends on it silently.
+
+- **Failure paths.** An injected native result from `vmaMapMemory`, `vmaFlushAllocation` or
+  `vmaInvalidateAllocation` comes back from `map`, `flush` or `invalidate` as the structured `VkResult` code,
+  with the range unchanged; a failed `map` leaves the Buffer unmapped, a failed flush or invalidate leaves the mapping
+  and its address as they were, and the next call works.
+- **Ranges.** Empty, out-of-bounds and overflowing ranges are rejected before VMA is called (the call counters do not
+  move). Accepted ranges reach VMA exactly as given, relative to the allocation (`VK_WHOLE_SIZE` becomes the rest
+  of the logical Buffer): the Buffer neither aligns nor widens them; VMA rounds them to `nonCoherentAtomSize` and
+  clamps them to the allocation itself.
+- **Non-coherent memory.** The test selects a host-visible memory type without `HOST_COHERENT` explicitly
+  (`memory_type_bits`) and exercises the ranges above on it, logging the type index and properties. A device with no
+  such type that can hold a Buffer (many desktop GPUs expose only coherent host-visible types) logs
+  `non-coherent=UNAVAILABLE` and claims nothing: that line, not a PASS, is the evidence that the topology was not
+  tested. The log also names the device, the number of memory types, how many are host-visible and non-coherent,
+  and `nonCoherentAtomSize`.
+- **Not covered.** GPU-visible round trips are in `graphics.buffer_roundtrip`; this test submits no commands and
+  makes no claim about GPU synchronization.

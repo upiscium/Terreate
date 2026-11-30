@@ -900,7 +900,9 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     add_executable(terreate_graphics_buffer_tests tests/test_graphics_buffer.cpp)
     target_link_libraries(terreate_graphics_buffer_tests PRIVATE Terreate::Graphics)
     target_link_options(terreate_graphics_buffer_tests PRIVATE
-      "-Wl,--wrap=vmaCreateBuffer" "-Wl,--wrap=vmaDestroyBuffer")
+      "-Wl,--wrap=vmaCreateBuffer" "-Wl,--wrap=vmaDestroyBuffer"
+      "-Wl,--wrap=vmaMapMemory" "-Wl,--wrap=vmaFlushAllocation"
+      "-Wl,--wrap=vmaInvalidateAllocation")
     terreate_configure_target(terreate_graphics_buffer_tests)
     add_test(NAME graphics.buffer COMMAND terreate_graphics_buffer_tests)
     set_tests_properties(graphics.buffer PROPERTIES

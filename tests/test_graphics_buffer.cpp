@@ -26,6 +26,18 @@ bool ownership_violation = false;
 bool prerequisite_blocked = false;
 bool assertion_failed = false;
 std::optional<VkResult> injected_failure;
+// Host access calls: counted, their arguments recorded, and an explicit native error result may be
+// injected (never success). Everything else reaches VMA unchanged.
+unsigned map_calls = 0;
+unsigned flush_calls = 0;
+unsigned invalidate_calls = 0;
+std::optional<VkResult> injected_map_failure;
+std::optional<VkResult> injected_flush_failure;
+std::optional<VkResult> injected_invalidate_failure;
+VkDeviceSize last_flush_offset = 0;
+VkDeviceSize last_flush_size = 0;
+VkDeviceSize last_invalidate_offset = 0;
+VkDeviceSize last_invalidate_size = 0;
 VkBufferCreateInfo observed_buffer_info{};
 VmaAllocationCreateInfo observed_allocation_info{};
 } // namespace
@@ -36,6 +48,49 @@ extern "C" VkResult __real_vmaCreateBuffer(VmaAllocator, const VkBufferCreateInf
                                            const VmaAllocationCreateInfo *, VkBuffer *,
                                            VmaAllocation *, VmaAllocationInfo *);
 extern "C" void __real_vmaDestroyBuffer(VmaAllocator, VkBuffer, VmaAllocation);
+extern "C" VkResult __real_vmaMapMemory(VmaAllocator, VmaAllocation, void **);
+extern "C" VkResult __real_vmaFlushAllocation(VmaAllocator, VmaAllocation, VkDeviceSize,
+                                              VkDeviceSize);
+extern "C" VkResult __real_vmaInvalidateAllocation(VmaAllocator, VmaAllocation, VkDeviceSize,
+                                                   VkDeviceSize);
+
+extern "C" VkResult __wrap_vmaMapMemory(VmaAllocator allocator, VmaAllocation allocation,
+                                        void **data) {
+  ++map_calls;
+  if (injected_map_failure) {
+    const auto result = *injected_map_failure;
+    injected_map_failure.reset();
+    *data = nullptr;
+    return result;
+  }
+  return __real_vmaMapMemory(allocator, allocation, data);
+}
+
+extern "C" VkResult __wrap_vmaFlushAllocation(VmaAllocator allocator, VmaAllocation allocation,
+                                              VkDeviceSize offset, VkDeviceSize size) {
+  ++flush_calls;
+  last_flush_offset = offset;
+  last_flush_size = size;
+  if (injected_flush_failure) {
+    const auto result = *injected_flush_failure;
+    injected_flush_failure.reset();
+    return result;
+  }
+  return __real_vmaFlushAllocation(allocator, allocation, offset, size);
+}
+
+extern "C" VkResult __wrap_vmaInvalidateAllocation(VmaAllocator allocator, VmaAllocation allocation,
+                                                   VkDeviceSize offset, VkDeviceSize size) {
+  ++invalidate_calls;
+  last_invalidate_offset = offset;
+  last_invalidate_size = size;
+  if (injected_invalidate_failure) {
+    const auto result = *injected_invalidate_failure;
+    injected_invalidate_failure.reset();
+    return result;
+  }
+  return __real_vmaInvalidateAllocation(allocator, allocation, offset, size);
+}
 
 extern "C" VkResult __wrap_vmaCreateBuffer(VmaAllocator allocator,
                                            const VkBufferCreateInfo *buffer_info,
@@ -398,6 +453,182 @@ enum class TestOutcome : std::uint8_t { pass, fail, blocked };
   return passed;
 }
 
+// Error propagation and unchanged wrapper state for the native host access calls (#379). The
+// error is injected at the VMA boundary; the Buffer must return the native VkResult as a
+// structured code and keep its map state exactly as it was.
+[[nodiscard]] bool sameNativeError(const terreate::Error &error, VkResult result) {
+  const auto code = vk::make_error_code(static_cast<vk::Result>(result));
+  return error.code() == code && error.code().value() == static_cast<int>(result) &&
+         error.code().category() == code.category();
+}
+
+[[nodiscard]] bool test_native_failure_paths(Allocator &allocator) {
+  bool passed = true;
+  BufferDescription request;
+  request.size = 256;
+  request.usage = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst;
+  request.allocation.usage = VMA_MEMORY_USAGE_AUTO;
+  request.allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+  request.allocation.required_flags = vk::MemoryPropertyFlagBits::eHostVisible;
+  auto buffer = createBuffer(allocator, request);
+  if (!check(buffer.has_value(), "failure-path Buffer creation failed"))
+    return false;
+
+  // vmaMapMemory: the VkResult is preserved and the Buffer stays unmapped and usable.
+  for (const auto result : {VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_HOST_MEMORY}) {
+    const auto before = map_calls;
+    injected_map_failure = result;
+    const auto failed = buffer->map();
+    passed &= check(!failed && sameNativeError(failed.error(), result) && map_calls == before + 1,
+                    "map lost the native VkResult");
+    passed &= check(!buffer->mapped() && buffer->mappedData() == nullptr,
+                    "a failed map changed the mapped state");
+    passed &= check(!buffer->unmap() && !buffer->flush() && !buffer->invalidate(),
+                    "a failed map left the Buffer in a mapped-like state");
+  }
+  auto mapping = buffer->map();
+  if (!check(mapping.has_value() && buffer->mapped(), "map after injected failures failed"))
+    return false;
+  void *const view = buffer->mappedData();
+
+  // vmaFlushAllocation / vmaInvalidateAllocation: the VkResult is preserved, the mapping and its
+  // address are untouched, and the next call works.
+  for (const auto result : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY}) {
+    auto before = flush_calls;
+    injected_flush_failure = result;
+    const auto flush_failed = buffer->flush(8, 16);
+    passed &=
+        check(!flush_failed && sameNativeError(flush_failed.error(), result) &&
+                  flush_calls == before + 1 && last_flush_offset == 8 && last_flush_size == 16,
+              "flush lost the native VkResult or changed the range");
+    passed &= check(buffer->mapped() && buffer->mappedData() == view,
+                    "a failed flush changed the mapped state");
+    before = invalidate_calls;
+    injected_invalidate_failure = result;
+    const auto invalidate_failed = buffer->invalidate(8, 16);
+    passed &= check(!invalidate_failed && sameNativeError(invalidate_failed.error(), result) &&
+                        invalidate_calls == before + 1 && last_invalidate_offset == 8 &&
+                        last_invalidate_size == 16,
+                    "invalidate lost the native VkResult or changed the range");
+    passed &= check(buffer->mapped() && buffer->mappedData() == view,
+                    "a failed invalidate changed the mapped state");
+  }
+  passed &= check(buffer->flush(8, 16).has_value() && buffer->invalidate(8, 16).has_value(),
+                  "cache maintenance did not work after injected failures");
+
+  // Rejected ranges never reach VMA, and accepted ranges reach it exactly as given
+  // (allocation-relative; VMA aligns them to nonCoherentAtomSize itself).
+  const auto flushes = flush_calls;
+  const auto invalidates = invalidate_calls;
+  passed &= check(!buffer->flush(0, 0) && !buffer->invalidate(0, 0) && !buffer->flush(256, 1) &&
+                      !buffer->invalidate(256, 1) && !buffer->flush(1, 256) &&
+                      !buffer->invalidate(1, 256) &&
+                      !buffer->flush(0, std::numeric_limits<vk::DeviceSize>::max() - 1) &&
+                      !buffer->invalidate(0, std::numeric_limits<vk::DeviceSize>::max() - 1) &&
+                      !buffer->flush(std::numeric_limits<vk::DeviceSize>::max(), 1) &&
+                      !buffer->invalidate(std::numeric_limits<vk::DeviceSize>::max(), 1),
+                  "an empty, out-of-bounds or overflowing range was accepted");
+  passed &= check(flush_calls == flushes && invalidate_calls == invalidates,
+                  "a rejected range reached native cache maintenance");
+  struct Range {
+    vk::DeviceSize offset;
+    vk::DeviceSize size;
+    vk::DeviceSize expected_size;
+  };
+  for (const auto &range : {Range{0, 1, 1}, Range{3, 17, 17}, Range{255, 1, 1}, Range{0, 256, 256},
+                            Range{0, VK_WHOLE_SIZE, 256}, Range{10, VK_WHOLE_SIZE, 246}}) {
+    passed &= check(buffer->flush(range.offset, range.size).has_value() &&
+                        last_flush_offset == range.offset && last_flush_size == range.expected_size,
+                    "flush range was not forwarded as given");
+    passed &= check(buffer->invalidate(range.offset, range.size).has_value() &&
+                        last_invalidate_offset == range.offset &&
+                        last_invalidate_size == range.expected_size,
+                    "invalidate range was not forwarded as given");
+  }
+  passed &= check(buffer->unmap().has_value() && !buffer->mapped(), "unmap after failure paths");
+  return passed;
+}
+
+// The first host-visible, NON-coherent memory type that can hold a Buffer is selected explicitly
+// and exercised; its index and properties are logged. A device without such a type is reported as
+// UNAVAILABLE and nothing is claimed (#379).
+[[nodiscard]] bool test_non_coherent(const PhysicalDeviceCandidate &candidate,
+                                     Allocator &allocator) {
+  bool passed = true;
+  const auto types = allocator.memoryTypes();
+  std::size_t host_visible = 0;
+  std::size_t non_coherent = 0;
+  for (const auto &type : types) {
+    const bool visible =
+        static_cast<bool>(type.propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible);
+    host_visible += visible ? 1U : 0U;
+    non_coherent +=
+        (visible && !(type.propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent)) ? 1U : 0U;
+  }
+  const auto &capabilities = candidate.capabilities();
+  std::printf("graphics.buffer: environment device=\"%s\" memory-types=%zu host-visible=%zu "
+              "non-coherent-host-visible=%zu nonCoherentAtomSize=%llu\n",
+              capabilities.properties.deviceName.data(), types.size(), host_visible, non_coherent,
+              static_cast<unsigned long long>(capabilities.properties.limits.nonCoherentAtomSize));
+
+  for (std::size_t index = 0; index < types.size(); ++index) {
+    const auto properties = types[index].propertyFlags;
+    if (!(properties & vk::MemoryPropertyFlagBits::eHostVisible) ||
+        (properties & vk::MemoryPropertyFlagBits::eHostCoherent))
+      continue;
+    BufferDescription request;
+    request.size = 256;
+    request.usage = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst;
+    request.allocation.usage = VMA_MEMORY_USAGE_AUTO;
+    request.allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+    request.allocation.required_flags = vk::MemoryPropertyFlagBits::eHostVisible;
+    request.allocation.memory_type_bits = std::uint32_t{1} << index;
+    auto buffer = createBuffer(allocator, request);
+    if (!buffer)
+      continue; // A physical type need not be compatible with this buffer.
+    const auto observed = buffer->allocationInfo();
+    if (!check(observed.has_value() &&
+                   (observed->memory_properties & vk::MemoryPropertyFlagBits::eHostVisible) &&
+                   !(observed->memory_properties & vk::MemoryPropertyFlagBits::eHostCoherent),
+               "the selected memory type is not host-visible and non-coherent"))
+      return false;
+    std::printf("graphics.buffer: non-coherent=EXERCISED memory-type=%zu properties=\"%s\"\n",
+                index, vk::to_string(observed->memory_properties).c_str());
+    auto mapping = buffer->map();
+    if (!check(mapping.has_value(), "mapping the non-coherent allocation failed"))
+      return false;
+    auto *bytes = static_cast<unsigned char *>(*mapping);
+    for (std::size_t i = 0; i < 256; ++i)
+      bytes[i] = static_cast<unsigned char>(i ^ 0x5AU);
+    // Unaligned and boundary ranges: forwarded as given; VMA rounds them to nonCoherentAtomSize.
+    passed &=
+        check(buffer->flush(3, 17).has_value() && last_flush_offset == 3 && last_flush_size == 17 &&
+                  buffer->flush(255, 1).has_value() && last_flush_offset == 255 &&
+                  last_flush_size == 1 && buffer->flush().has_value() && last_flush_size == 256,
+              "non-coherent flush ranges failed or were changed");
+    passed &= check(buffer->invalidate(3, 17).has_value() && last_invalidate_offset == 3 &&
+                        last_invalidate_size == 17 && buffer->invalidate(255, 1).has_value() &&
+                        last_invalidate_offset == 255 && last_invalidate_size == 1 &&
+                        buffer->invalidate().has_value() && last_invalidate_size == 256,
+                    "non-coherent invalidate ranges failed or were changed");
+    const auto flushes = flush_calls;
+    const auto invalidates = invalidate_calls;
+    passed &= check(!buffer->flush(256, 1) && !buffer->invalidate(256, 1) && !buffer->flush(0, 0) &&
+                        !buffer->invalidate(0, 0) && flush_calls == flushes &&
+                        invalidate_calls == invalidates,
+                    "non-coherent boundary violations reached native cache maintenance");
+    // The CPU view survives the maintenance calls (this is not a GPU synchronization claim).
+    for (std::size_t i = 0; i < 256; ++i)
+      passed &= check(bytes[i] == static_cast<unsigned char>(i ^ 0x5AU),
+                      "non-coherent mapped data changed");
+    passed &= check(buffer->unmap().has_value(), "unmap of the non-coherent allocation failed");
+    return passed;
+  }
+  std::printf("graphics.buffer: non-coherent=UNAVAILABLE (no host-visible, non-coherent memory "
+              "type could hold a Buffer on this device; nothing is claimed)\n");
+  return passed;
+}
+
 [[nodiscard]] bool test_headless() {
   const auto capabilities = queryInstanceCapabilities();
   if (!capabilities) {
@@ -463,7 +694,10 @@ enum class TestOutcome : std::uint8_t { pass, fail, blocked };
     // the callee before Allocator, Device, inventory and Instance die here.
     // A CPU move/destructor cannot establish completion of application GPU use;
     // callers must establish that separately. No waitIdle/retirement is needed.
-    return test_buffers(*instance, candidate, *device, *device_plan, *allocator);
+    const bool buffers = test_buffers(*instance, candidate, *device, *device_plan, *allocator);
+    const bool failures = test_native_failure_paths(*allocator);
+    const bool coherency = test_non_coherent(candidate, *allocator);
+    return buffers && failures && coherency;
   }
   return blocked("no usable device with essential host-visible memory");
 }
