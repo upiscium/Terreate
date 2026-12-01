@@ -8,6 +8,11 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **KTX2 container parser** (#325, step 1; `asset::parseKtx2`, `asset::CompressedImageSource`, header
+  `<terreate/asset/ktx2.hpp>`): reads a KTX2 file's header, level index and data format descriptor into a CPU-side
+  description (vkFormat, extent, layers, faces, levels, supercompression, color model, transfer function, block size,
+  ranges) without decoding any level, with hostile-input checks (limits, overflow-safe ranges, level count against the
+  extent) and no dependency. Decompression and Basis Universal transcoding are separate, later steps.
 - **`KHR_lights_punctual` in the glTF adapter** (#476): `asset::ModelData` gets `lights` (`asset::LightData`: `LightType`
   directional/point/spot, linear color, intensity, optional range, spot cone angles) and `asset::ModelNode::light`;
   `asset::validate` checks them (`ModelDataError::invalid_light_value`, and an out-of-range light index). The adapter reads the
