@@ -314,6 +314,50 @@ bool test_resources(Instance &instance, Device &device, Allocator &allocator) {
                        },
                        ImageError::unsupported_configuration},
       InvalidImageCase{
+          "creation flag outside the allow-list (mutable format)",
+          [](ImageDescription &d) { d.flags = vk::ImageCreateFlagBits::eMutableFormat; },
+          ImageError::unsupported_configuration},
+      InvalidImageCase{"creation flag outside the allow-list (cube plus 2D array compatible)",
+                       [](ImageDescription &d) {
+                         d.array_layers = 6;
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible |
+                                   vk::ImageCreateFlagBits::e2DArrayCompatible;
+                       },
+                       ImageError::unsupported_configuration},
+      InvalidImageCase{"cube compatible with fewer than six layers",
+                       [](ImageDescription &d) {
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+                         d.array_layers = 1;
+                       },
+                       ImageError::invalid_description},
+      InvalidImageCase{"cube compatible with layers not a multiple of six",
+                       [](ImageDescription &d) {
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+                         d.array_layers = 7;
+                       },
+                       ImageError::invalid_description},
+      InvalidImageCase{"cube compatible with a non-square extent",
+                       [](ImageDescription &d) {
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+                         d.array_layers = 6;
+                         d.extent.width = 8;
+                       },
+                       ImageError::invalid_description},
+      InvalidImageCase{"cube compatible 3D image",
+                       [](ImageDescription &d) {
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+                         d.dimensions = vk::ImageType::e3D;
+                         d.extent = vk::Extent3D{4, 4, 4};
+                       },
+                       ImageError::invalid_description},
+      InvalidImageCase{"cube compatible multisample image",
+                       [](ImageDescription &d) {
+                         d.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+                         d.array_layers = 6;
+                         d.samples = vk::SampleCountFlagBits::e2;
+                       },
+                       ImageError::invalid_description},
+      InvalidImageCase{
           "unsupported mapped allocation flag",
           [](ImageDescription &d) { d.allocation.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT; },
           ImageError::unsupported_configuration},
@@ -741,6 +785,117 @@ bool test_resources(Instance &instance, Device &device, Allocator &allocator) {
   return passed;
 }
 
+// Cube-compatible images and cube views, with real native creation (no submissions).
+bool test_cube(Device &device, Allocator &allocator) {
+  bool passed = true;
+  ImageDescription cube_desc;
+  cube_desc.format = vk::Format::eR8G8B8A8Unorm;
+  cube_desc.extent = vk::Extent3D{4, 4, 1};
+  cube_desc.array_layers = 12;
+  cube_desc.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+  cube_desc.flags = vk::ImageCreateFlagBits::eCubeCompatible;
+  auto cube = createImage(allocator, cube_desc);
+  if (!cube)
+    return blocked("cube-compatible image unavailable");
+  const auto *config = cube->configuration();
+  passed &= check(config && config->requested.flags == cube_desc.flags &&
+                      config->flags == vk::ImageCreateFlagBits::eCubeCompatible &&
+                      observed_image.flags == VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+                  "cube-compatible flag not reflected in the configuration and native creation");
+
+  ImageViewDescription view;
+  view.view_type = vk::ImageViewType::eCube;
+  view.format = cube_desc.format;
+  view.subresource_range = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 6};
+
+  struct InvalidCubeViewCase {
+    const char *name;
+    void (*mutate)(ImageViewDescription &);
+    ImageViewError expected;
+  };
+  const std::array cases{
+      InvalidCubeViewCase{"cube view of five layers",
+                          [](ImageViewDescription &d) { d.subresource_range.layerCount = 5; },
+                          ImageViewError::invalid_description},
+      InvalidCubeViewCase{"cube view of twelve layers",
+                          [](ImageViewDescription &d) { d.subresource_range.layerCount = 12; },
+                          ImageViewError::invalid_description},
+      InvalidCubeViewCase{"cube array view of seven layers",
+                          [](ImageViewDescription &d) {
+                            d.view_type = vk::ImageViewType::eCubeArray;
+                            d.subresource_range.layerCount = 7;
+                          },
+                          ImageViewError::invalid_description},
+  };
+  for (const auto &item : cases) {
+    auto invalid = view;
+    item.mutate(invalid);
+    const auto before = view_creates;
+    const auto result = createImageView(device, *cube, invalid);
+    passed &= check(!result && result.error().code() == make_error_code(item.expected), item.name);
+    passed &= check(view_creates == before, "invalid cube ImageView reached vkCreateImageView");
+  }
+
+  {
+    auto good = createImageView(device, *cube, view);
+    if (!good)
+      return blocked("cube ImageView unavailable");
+    passed &= check(observed_view.viewType == VK_IMAGE_VIEW_TYPE_CUBE &&
+                        observed_view.subresourceRange.layerCount == 6 && good->configuration() &&
+                        good->configuration()->effective.view_type == vk::ImageViewType::eCube,
+                    "cube ImageView native creation differs");
+    // The second cube of a two-cube image.
+    auto second_cube = view;
+    second_cube.subresource_range.baseArrayLayer = 6;
+    passed &= check(createImageView(device, *cube, second_cube).has_value(),
+                    "second cube of the image is refused");
+    // A 2D-array view of the same image stays valid.
+    auto array_view = view;
+    array_view.view_type = vk::ImageViewType::e2DArray;
+    array_view.subresource_range.layerCount = 12;
+    passed &= check(createImageView(device, *cube, array_view).has_value(),
+                    "2D array view of a cube-compatible image is refused");
+    // A single-layer 2D view stays valid.
+    auto single = view;
+    single.view_type = vk::ImageViewType::e2D;
+    single.subresource_range.layerCount = 1;
+    passed &= check(createImageView(device, *cube, single).has_value(),
+                    "2D view of a cube-compatible image is refused");
+  }
+
+  auto cube_array = view;
+  cube_array.view_type = vk::ImageViewType::eCubeArray;
+  cube_array.subresource_range.layerCount = 12;
+  const auto before = view_creates;
+  const auto array_result = createImageView(device, *cube, cube_array);
+  if (device.plan()->enabledFeatures10().imageCubeArray) {
+    passed &=
+        check(array_result.has_value() && observed_view.viewType == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
+              "cube array view refused although imageCubeArray is enabled");
+  } else {
+    passed &= check(!array_result &&
+                        array_result.error().code() ==
+                            make_error_code(ImageViewError::unsupported_configuration) &&
+                        view_creates == before,
+                    "cube array view without imageCubeArray did not fail before the native call");
+  }
+
+  // A cube view of an image that is not cube-compatible stays an error before the native call.
+  auto plain_desc = cube_desc;
+  plain_desc.flags = {};
+  auto plain = createImage(allocator, plain_desc);
+  if (!plain)
+    return blocked("plain array image unavailable");
+  const auto plain_before = view_creates;
+  const auto plain_result = createImageView(device, *plain, view);
+  passed &= check(!plain_result &&
+                      plain_result.error().code() ==
+                          make_error_code(ImageViewError::unsupported_configuration) &&
+                      view_creates == plain_before,
+                  "cube view of an image without eCubeCompatible was not refused");
+  return passed;
+}
+
 bool test_headless() {
   const auto capabilities = queryInstanceCapabilities();
   if (!capabilities)
@@ -786,7 +941,8 @@ bool test_headless() {
       continue;
     // No GPU submissions: view and sampler die before Image, then Allocator,
     // Device, PhysicalDevice inventory, and Instance in the caller.
-    return test_resources(*instance, *device, *allocator);
+    const bool resources = test_resources(*instance, *device, *allocator);
+    return test_cube(*device, *allocator) && resources;
   }
   return blocked("no usable native Image test Device/Allocator");
 }

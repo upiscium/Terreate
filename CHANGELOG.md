@@ -8,6 +8,39 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **More Basis Universal fixtures and checks** (follow-up of #325; tests only): three new real `basisu` files in
+  `tests/basisu_fixtures.hpp`, made by `tests/tools/make_basisu_fixtures.sh` with the `basisu` tool built from the pinned Basis
+  Universal 2.50 source (the script reproduces the existing fixtures byte for byte): an ETC1S cube map, a UASTC cube map
+  **array** (two cubes, layers and faces together; twelve pairwise distinct pictures, a source-variant formula extended by a
+  channel-rotation bit) and a UASTC file without Zstandard with four levels (10x6). `adapter.asset_basisu` now runs them through
+  every target, the validate/level/layer/face/size checks, the rgba8 comparison with the source within the stated tolerance (a
+  separate, documented bound for the ETC1S cube map), a check that each (layer, face) is closest to its own picture, and a check
+  that the file with and without Zstandard transcodes to identical blocks. `adapter.asset_gltf_cgltf` also refuses a required
+  `MSFT_texture_dds` and a texture whose only source it is. BC7/ETC2/ASTC output is still not compared at pixel level (no decoder
+  in the tests).
+- **Compressed image upload convenience** (follow-up of #325; `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>`):
+  `submitCompressedImageUpload` (non-blocking: plan, support check, `createImage`, staging, the Undefined-to-copy barrier, the
+  upload batch, the optional transition, end, `submitFenced`; returns plan, image, staging owner and receipt) and
+  `uploadCompressedImageBlocking` (own pool and fence, waits; the timeout and leak rule of `uploadImageBlocking`, the error is
+  the appended `CompressedImageUploadError::wait_timeout`), plus `planCompressedImageUploadWithDefaults` and
+  `toCompressedImageUploadDescription`. `layout_transition` defaults to `shader_read_only` here (the explicit steps keep `none`).
+  The format choice stays the application's: the data is already in its chosen format, and because the convenience has no
+  physical device the **required** parameter `graphics::FormatProperties` (from `queryFormatProperties` for the plan's format)
+  carries the support decision; unsupported properties are `format_unsupported` before anything is created. No `ImageView` or
+  `Sampler` is created. Tests: CPU plan checks in `integration.asset_graphics.compressed_plan`; both entry points on a real
+  device with byte-exact readback in `integration.asset_graphics.compressed` (ETC2/ASTC SKIP with a reason where unsupported);
+  the installed-package smoke consumer links and plans through them.
+- **Cube-compatible images** (follow-up of #325; `graphics::ImageDescription::flags`, `ImageConfiguration::flags`): an
+  explicit, backward-compatible `vk::ImageCreateFlags flags{}` (last member, default empty). The allow-list has one entry,
+  `eCubeCompatible`; any other bit is `ImageError::unsupported_configuration`. With the flag, 2D, a nonzero multiple of six
+  array layers, a square extent and one sample are checked before the native call (`ImageError::invalid_description`), and
+  the flags reach the format capability query and `VkImageCreateInfo`. `createImageView` now accepts `eCube` (exactly six
+  layers) and `eCubeArray` (a multiple of six layers, the `imageCubeArray` feature enabled) for such images; a cube view of
+  an image without the flag, a wrong layer count or a missing feature is a named `ImageViewError` before
+  `vkCreateImageView`. `planCompressedImageUpload` sets `eCubeCompatible` automatically when the data has six faces (stated
+  in `CompressedImageUploadPlan::image.flags`; a plan edited away from this is `plan_mismatch`). Tests: CPU validation cases and
+  real cube images and views in `graphics.image`; the compressed GPU test creates `eCube` (and `eCubeArray` where the feature
+  exists) views of uploaded cube data with the validation layer silent.
 - **glTF `KHR_texture_basisu`** (#325 step 4, part of #476; `ModelData::compressed_images`, `TextureData::compressed_image`): the cgltf
   Adapter reads a texture whose source is a KTX2 file. It only **parses** the container (`asset::parseKtx2`) and keeps the result;
   it never transcodes, depends neither on the Basis Universal Adapter nor on Basis Universal, and so accepts the extension in
@@ -34,7 +67,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `size_overflow`, `unsupported_option`, `plan_mismatch`, `no_transition`, `format_unsupported`); an invalid image is the
   `asset::CompressedImageError` unchanged. No mip generation (every level in the data is uploaded as it is) and no option for
   it. Faces are plain array layers: array layer `layer * faces + face`; `graphics::ImageDescription` has no creation flags, so
-  the image is not cube-compatible (a view of type `e2DArray` works, `eCube` needs the creation flag, not added here). The
+  the image of six-face data is cube-compatible (see the entry above). The
   convenience layer (`submitImageUpload`, `uploadImageBlocking`) is not extended. Tests `integration.asset_graphics.compressed_plan`
   (CPU) and `integration.asset_graphics.compressed` (GPU, byte-for-byte readback, hand-made blocks and, where the Basis
   Universal Adapter is built, transcoded fixtures; a format the device cannot use is SKIP with the reason).

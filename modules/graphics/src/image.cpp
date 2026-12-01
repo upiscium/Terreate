@@ -118,6 +118,24 @@ auto createImage(const Allocator &allocator, const ImageDescription &d) -> terre
   if (!std::has_single_bit(samples) || samples > VK_SAMPLE_COUNT_64_BIT ||
       d.mip_levels > std::bit_width(std::max({d.extent.width, d.extent.height, d.extent.depth})))
     return failure(ImageError::invalid_description, "invalid sample count or mip count");
+  // Explicit allow-list of creation flags: only cube compatibility, checked against its Vulkan
+  // requirements here so that the native call never sees an invalid combination.
+  const auto flags = static_cast<VkImageCreateFlags>(d.flags);
+  if (flags & ~static_cast<VkImageCreateFlags>(VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT))
+    return failure(ImageError::unsupported_configuration,
+                   "only the eCubeCompatible image creation flag is supported");
+  if (d.flags & vk::ImageCreateFlagBits::eCubeCompatible) {
+    if (d.dimensions != vk::ImageType::e2D)
+      return failure(ImageError::invalid_description, "cube compatibility requires a 2D image");
+    if (d.array_layers % 6 != 0)
+      return failure(ImageError::invalid_description,
+                     "cube compatibility requires array layers to be a multiple of six");
+    if (d.extent.width != d.extent.height)
+      return failure(ImageError::invalid_description, "cube compatibility requires a square image");
+    if (d.samples != vk::SampleCountFlagBits::e1)
+      return failure(ImageError::invalid_description,
+                     "cube compatibility requires one sample per texel");
+  }
   if (d.tiling != vk::ImageTiling::eOptimal && d.tiling != vk::ImageTiling::eLinear)
     return failure(ImageError::unsupported_configuration,
                    "only optimal and linear tiling supported");
@@ -193,7 +211,7 @@ auto createImage(const Allocator &allocator, const ImageDescription &d) -> terre
     VkImageFormatProperties limits{};
     const auto result = query(parent.physicalDevice, static_cast<VkFormat>(d.format),
                               static_cast<VkImageType>(d.dimensions),
-                              static_cast<VkImageTiling>(d.tiling), usage, 0, &limits);
+                              static_cast<VkImageTiling>(d.tiling), usage, flags, &limits);
     if (result == VK_ERROR_FORMAT_NOT_SUPPORTED)
       return failure(ImageError::unsupported_configuration, "format/type/tiling/usage unsupported");
     if (result != VK_SUCCESS)
@@ -219,9 +237,11 @@ auto createImage(const Allocator &allocator, const ImageDescription &d) -> terre
                          d.tiling,
                          d.usage,
                          d.initial_layout,
-                         a};
+                         a,
+                         d.flags};
   VkImageCreateInfo image_info{};
   image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  image_info.flags = flags;
   image_info.imageType = static_cast<VkImageType>(d.dimensions);
   image_info.format = static_cast<VkFormat>(d.format);
   image_info.extent = static_cast<VkExtent3D>(d.extent);

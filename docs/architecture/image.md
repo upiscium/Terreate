@@ -27,8 +27,9 @@ memory can be suballocated with other resources. Preferred flags are preferences
 
 The initial API supports core Vulkan 1.0 formats, 1D/2D/3D, optimal/linear tiling,
 exclusive sharing, and core transfer, sampled, storage, color/depth-stencil and
-input-attachment usage. It has no image creation flags, pNext, sparse/disjoint,
-cube compatibility, transient/lazy/protected memory or extension format support.
+input-attachment usage. It has no pNext, sparse/disjoint, transient/lazy/protected
+memory or extension format support. Creation flags are an explicit allow-list
+(below).
 Multisampling requires optimal 2D with one mip; multisample storage is rejected
 because this allocator-only interface cannot evidence the enabled feature.
 Format/type/tiling/usage support, extent/mip/layer limits and sample counts are
@@ -42,6 +43,26 @@ Unknown/conflicting flags, dedicated plus never-allocate, unsupported usage and
 memory properties outside device-local/host-visible/coherent/cached are rejected.
 There are no custom pools, user data, persistent mapping, aliasing/unbound memory,
 or wrapper image mapping operations.
+
+## Creation flags: cube compatibility only
+
+`ImageDescription::flags` (`vk::ImageCreateFlags`, last member, default empty so existing
+initializers keep their meaning) is copied into `ImageConfiguration::requested.flags`
+and the effective `flags`, and into `VkImageCreateInfo::flags`. The allow-list has one
+entry, `eCubeCompatible`; any other bit (mutable format, 2D-array compatible, sparse,
+protected, ...) is `ImageError::unsupported_configuration`, never ignored. With
+`eCubeCompatible` the Vulkan requirements are checked before the native call and break as
+`ImageError::invalid_description`: 2D, `array_layers` a nonzero multiple of six, square
+extent and one sample. The capability query receives the flags too, so a device that
+cannot create the combination is `unsupported_configuration`.
+
+`createImageView` accepts `eCube` and `eCubeArray` only for such images. A cube view of an
+image without the flag (or with a non-2D type), or an `eCubeArray` view without the enabled
+`imageCubeArray` feature, is `ImageViewError::unsupported_configuration`; an `eCube` view
+whose `layerCount` is not six, or an `eCubeArray` view whose `layerCount` is not a multiple
+of six, is `ImageViewError::invalid_description`. All are returned before
+`vkCreateImageView`. `e2D`, `e2DArray` views of a cube-compatible image keep working, and
+the view format is still the image format (no mutable format).
 
 ## Initial layout is not layout tracking
 

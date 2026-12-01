@@ -90,7 +90,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -262,6 +262,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/compressed_image_upload.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics compressed_image_upload header")
+    endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Asset-Graphics compressed_image_upload_convenience header")
     endif()
   elseif(EXISTS "${_prefix}/include/terreate/integration/asset_graphics")
     message(FATAL_ERROR "${name} install has Asset-Graphics headers without both dependencies")
@@ -1958,6 +1961,7 @@ terreate_build_consumer(integration_runtime "${all_components_PREFIX}"
 # description and sees the named errors. No device is needed.
 set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
+#include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/image_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
@@ -2040,6 +2044,20 @@ int main() {
       ag::checkCompressedFormatSupport(*compressed_plan, no_features).error().code() !=
           ag::make_error_code(ag::CompressedImageUploadError::format_unsupported))
     return 12;
+  // Follow-up of #325: the compressed convenience plans with the sampled layout by default and
+  // refuses, before it creates anything, properties that do not support the format (the same
+  // check, through the one required parameter of the convenience).
+  const auto compressed_defaulted = ag::planCompressedImageUploadWithDefaults(compressed, {});
+  if (!compressed_defaulted ||
+      compressed_defaulted->layout_transition != ag::LayoutTransition::shader_read_only ||
+      compressed_defaulted->final_layout != vk::ImageLayout::eShaderReadOnlyOptimal ||
+      ag::checkCompressedFormatSupport(*compressed_defaulted, no_features))
+    return 13;
+  // The two entry points link (they need a device, which a consumer without one cannot make).
+  auto *const submit_compressed = &ag::submitCompressedImageUpload;
+  auto *const upload_compressed_blocking = &ag::uploadCompressedImageBlocking;
+  if (submit_compressed == nullptr || upload_compressed_blocking == nullptr)
+    return 14;
   std::puts("package.asset_graphics: plan=PASS");
   return 0;
 }

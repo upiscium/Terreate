@@ -6,7 +6,9 @@
 namespace terreate::graphics {
 
 /// Explicit interpretation; undefined format and empty aspect are invalid.
-/// Remaining mip/layer counts are resolved in the effective configuration.
+/// Remaining mip/layer counts are resolved in the effective configuration. `eCube` / `eCubeArray`
+/// need an Image created with `ImageCreateFlagBits::eCubeCompatible`; `eCube` covers exactly six
+/// layers, `eCubeArray` a nonzero multiple of six and the enabled `imageCubeArray` feature.
 struct ImageViewDescription {
   vk::ImageViewType view_type = vk::ImageViewType::e2D;
   vk::Format format = vk::Format::eUndefined;

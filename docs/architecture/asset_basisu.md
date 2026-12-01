@@ -197,4 +197,4 @@ auto top = image->imageBytes(0, 0, 0);   // level 0, layer 0, face 0: blocks, re
   color half with the BC1 and ETC2 RGB results, but is not decoded to pixels in the tests: the quality of those formats is
   upstream's.
 - The backend's symbols (`basist::`, and the Zstandard decoder's `ZSTD_*`) have external linkage in the Adapter's archive: an application that also links libzstd or another Basis Universal copy can see duplicate symbols.
-- Fixtures: no cube map *array* (layers and faces together), no ETC1S cube map, UASTC without Zstandard only with one level.
+- Fixtures (twelve, see the header of `tests/basisu_fixtures.hpp`): ETC1S and UASTC, 2D, array, cube map and cube map array (layers and faces together; twelve pairwise distinct pictures so any swap of faces or layers is detected), UASTC with and without Zstandard at several levels. Not covered: an ETC1S cube map array, 3D textures, HDR and XUASTC files (refused by name). BC7, ETC2 and ASTC output is **not** compared at pixel level (no decoder in the tests); the GPU test reads it back byte for byte only to prove the upload, not the decoding quality.

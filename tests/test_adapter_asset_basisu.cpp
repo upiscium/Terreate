@@ -3,6 +3,8 @@
 // no file system and no OS-, compiler- or linker-specific mechanism. The fixtures are tiny real
 // files made once with the upstream `basisu` tool (tests/basisu_fixtures.hpp says how); the test
 // computes the source pixels they were made from and compares transcoded output against them.
+// The fixtures cover ETC1S and UASTC (with and without Zstandard), arrays, cube maps and a cube map
+// array (layers and faces together), with several levels.
 //
 // The tolerance of the lossy comparisons. ETC1S and UASTC are lossy, and a transcode to rgba8
 // decodes the supercompressed blocks, so the rgba8 result is compared with the source pixels per
@@ -63,6 +65,12 @@ using Result = terreate::Result<asset::CompressedImageData>;
 // The tolerances of the lossy comparisons (see the top of the file), per channel, 0..255.
 constexpr int uastc_bound = 32;
 constexpr int etc1s_bound = 64;
+// ETC1S cube map: six faces share the codebooks of one file and each face inverts or keeps a whole
+// channel ramp, which one base color and a luma-only modifier per 4x4 block cannot follow (measured
+// maximum 95, mean 20.1; the mean bound is a quarter of this one as for the others). The order of
+// the faces does not rest on this bound: see layersAndFaces (each face is closest to its own
+// source).
+constexpr int etc1s_cube_bound = 112;
 
 bool failedWith(const Result &result, bu::BasisuTranscodeError error, const std::string &what) {
   if (!check(!result.has_value(), what + ": must fail"))
@@ -90,7 +98,7 @@ struct Fixture {
   bool zstd;
 };
 
-const std::array<Fixture, 9> fixtures = {{
+const std::array<Fixture, 12> fixtures = {{
     {"etc1s_rgb_16x16", fx::etc1s_rgb_16x16, 16, 16, 1, 1, 5, false, true, false, false},
     {"etc1s_rgba_16x16", fx::etc1s_rgba_16x16, 16, 16, 1, 1, 5, true, true, false, false},
     {"etc1s_array2_16x16", fx::etc1s_array2_16x16, 16, 16, 2, 1, 1, true, true, false, false},
@@ -100,6 +108,9 @@ const std::array<Fixture, 9> fixtures = {{
     {"uastc_rgba_8x8_raw", fx::uastc_rgba_8x8_raw, 8, 8, 1, 1, 1, true, true, true, false},
     {"uastc_array2_8x8", fx::uastc_array2_8x8, 8, 8, 2, 1, 1, true, true, true, true},
     {"uastc_cube_8x8", fx::uastc_cube_8x8, 8, 8, 1, 6, 4, false, false, true, true},
+    {"etc1s_cube_8x8", fx::etc1s_cube_8x8, 8, 8, 1, 6, 4, false, true, false, false},
+    {"uastc_cubearray2_8x8", fx::uastc_cubearray2_8x8, 8, 8, 2, 6, 4, false, false, true, true},
+    {"uastc_rgb_10x6_raw", fx::uastc_rgb_10x6_raw, 10, 6, 1, 1, 4, false, false, true, false},
 }};
 
 struct Rgba {
@@ -135,13 +146,31 @@ Rgba sourcePixel(Size size, unsigned variant, Texel texel) {
     p.g = 255 - p.g;
   if ((variant & 4U) != 0)
     p.b = 255 - p.b;
+  if ((variant & 8U) != 0) { // the channels rotate: (r, g, b) -> (g, b, r)
+    const int t = p.r;
+    p.r = p.g;
+    p.g = p.b;
+    p.b = t;
+  }
   return p;
 }
 
 // The variant of an image of a fixture: layer l of an array is variant l; face f of a cube is
-// variant f; a plain image is variant 0.
+// variant f; a plain image is variant 0. A cube map array has the images 0..11 in the order
+// layer * 6 + face, made from the variants 0..5 and 8..13 (twelve pairwise distinct pictures).
 unsigned variantOf(const Fixture &fixture, std::uint32_t layer, std::uint32_t face) {
+  if (fixture.faces == 6 && fixture.layers > 1) {
+    const unsigned index = layer * 6U + face;
+    return index < 6U ? index : index + 2U;
+  }
   return fixture.faces == 6 ? face : layer;
+}
+
+// The bound on the maximum error of a fixture's rgba8 level 0 (the mean must stay below a quarter).
+int boundOf(const Fixture &fixture) {
+  if (fixture.uastc)
+    return uastc_bound;
+  return fixture.faces == 6 ? etc1s_cube_bound : etc1s_bound;
 }
 
 asset::ByteView view(std::span<const std::uint8_t> bytes) { return std::as_bytes(bytes); }
@@ -291,7 +320,7 @@ void rgba8PixelsMatchTheSource() {
     if (verbose)
       std::printf("%s: %s max error %d mean %.2f\n", test_name, fixture.name, error.max,
                   error.mean);
-    const int bound = fixture.uastc ? uastc_bound : etc1s_bound;
+    const int bound = boundOf(fixture);
     check(error.max <= bound, std::string(fixture.name) + ": max error " +
                                   std::to_string(error.max) + " is above " + std::to_string(bound));
     check(error.mean <= bound / 4.0, std::string(fixture.name) + ": mean error is small");
@@ -331,6 +360,22 @@ void rgba8LowerLevels() {
   }
 }
 
+// The mean per-channel error of one decoded rgba8 image (level 0) against the source of `variant`.
+double meanErrorToVariant(const Fixture &fixture, std::span<const std::byte> bytes,
+                          unsigned variant) {
+  double sum = 0;
+  for (std::uint32_t y = 0; y < fixture.height; ++y) {
+    for (std::uint32_t x = 0; x < fixture.width; ++x) {
+      const Rgba want = sourcePixel({fixture.width, fixture.height}, variant, {x, y});
+      const std::size_t at = (static_cast<std::size_t>(y) * fixture.width + x) * 4;
+      sum += std::abs(std::to_integer<int>(bytes[at]) - want.r) +
+             std::abs(std::to_integer<int>(bytes[at + 1]) - want.g) +
+             std::abs(std::to_integer<int>(bytes[at + 2]) - want.b);
+    }
+  }
+  return sum / (3.0 * fixture.width * fixture.height);
+}
+
 // Layers and faces: each image of the array and of the cube map holds its own pixels.
 void layersAndFaces() {
   for (const Fixture &fixture : fixtures) {
@@ -341,15 +386,79 @@ void layersAndFaces() {
     if (!check(result.has_value(), std::string(fixture.name) + ": rgba8 of layers/faces"))
       continue;
     const Error error = compareLevel0(fixture, *result, fixture.alpha);
-    check(error.max <= (fixture.uastc ? uastc_bound : etc1s_bound),
+    check(error.max <= boundOf(fixture),
           std::string(fixture.name) + ": every layer/face matches its own source");
-    // Distinct images: the first pixel's red differs between variant 0 and variant 1.
-    const auto first = result->imageBytes(0, 0, 0);
-    const auto second =
-        fixture.faces == 6 ? result->imageBytes(0, 0, 1) : result->imageBytes(0, 1, 0);
-    if (check(first && second, "two images of the fixture"))
-      check(std::to_integer<int>((*first)[0]) != std::to_integer<int>((*second)[0]),
-            std::string(fixture.name) + ": the second image differs from the first");
+    // The order: every image (layer, face) is closer to the source of its own variant than to the
+    // source of any other variant of the fixture (a swapped pair of faces is off by a mean of
+    // 20 to 100, so the comparison is made on the decoded pixels, not on a tolerance).
+    for (std::uint32_t layer = 0; layer < fixture.layers; ++layer) {
+      for (std::uint32_t face = 0; face < fixture.faces; ++face) {
+        const auto bytes = result->imageBytes(0, layer, face);
+        if (!check(bytes.has_value(), "an image of the fixture"))
+          return;
+        const unsigned own = variantOf(fixture, layer, face);
+        const double own_error = meanErrorToVariant(fixture, *bytes, own);
+        for (std::uint32_t other_layer = 0; other_layer < fixture.layers; ++other_layer) {
+          for (std::uint32_t other_face = 0; other_face < fixture.faces; ++other_face) {
+            const unsigned other = variantOf(fixture, other_layer, other_face);
+            if (other == own)
+              continue;
+            check(meanErrorToVariant(fixture, *bytes, other) > own_error,
+                  std::string(fixture.name) + ": layer " + std::to_string(layer) + " face " +
+                      std::to_string(face) + " is closest to its own picture, not to layer " +
+                      std::to_string(other_layer) + " face " + std::to_string(other_face));
+          }
+        }
+      }
+    }
+    // Distinct images: the first pixel (red, green, blue) of every pair of images differs by at
+    // least 40 in some channel, so a swap of any two faces or layers is not hidden (the pictures
+    // differ by whole channel inversions or rotations, 191 or more apart where they differ).
+    std::vector<std::array<int, 3>> firsts;
+    for (std::uint32_t layer = 0; layer < fixture.layers; ++layer) {
+      for (std::uint32_t face = 0; face < fixture.faces; ++face) {
+        const auto bytes = result->imageBytes(0, layer, face);
+        if (!check(bytes.has_value(), "an image of the fixture"))
+          return;
+        firsts.push_back({std::to_integer<int>((*bytes)[0]), std::to_integer<int>((*bytes)[1]),
+                          std::to_integer<int>((*bytes)[2])});
+      }
+    }
+    for (std::size_t i = 0; i < firsts.size(); ++i) {
+      for (std::size_t j = i + 1; j < firsts.size(); ++j) {
+        int far = 0;
+        for (std::size_t c = 0; c < 3; ++c)
+          far = std::max(far, std::abs(firsts[i][c] - firsts[j][c]));
+        check(far >= 40, std::string(fixture.name) + ": images " + std::to_string(i) + " and " +
+                             std::to_string(j) + " must differ");
+      }
+    }
+  }
+}
+
+// The same UASTC picture with and without Zstandard (uastc_rgb_10x6 and uastc_rgb_10x6_raw, four
+// levels each) transcodes to identical output for every target: supercompression changes the
+// file, not the texels.
+void zstdOnlyChangesTheContainer() {
+  if (!check(std::string(fixtures[4].name) == "uastc_rgb_10x6" &&
+                 std::string(fixtures[11].name) == "uastc_rgb_10x6_raw",
+             "the fixture indexes of the zstd comparison"))
+    return;
+  const asset::CompressedImageSource compressed = parsed(fixtures[4]); // uastc_rgb_10x6
+  const asset::CompressedImageSource raw = parsed(fixtures[11]);       // uastc_rgb_10x6_raw
+  check(compressed.levels.size() == 4 && raw.levels.size() == 4,
+        "both 10x6 files have four levels");
+  for (const asset::CompressedFormat target : all_targets) {
+    if (!targetFits(fixtures[4], target))
+      continue;
+    const std::string what =
+        "zstd or not -> format " + std::to_string(static_cast<unsigned>(target));
+    const Result a = bu::transcodeKtx2(compressed, workingRequest(fixtures[4], target));
+    const Result b = bu::transcodeKtx2(raw, workingRequest(fixtures[11], target));
+    if (!check(a && b, what + ": both transcode"))
+      continue;
+    check(a->data == b->data && a->levels.size() == b->levels.size(),
+          what + ": identical blocks with and without Zstandard");
   }
 }
 
@@ -947,6 +1056,7 @@ int main() noexcept {
     rgba8PixelsMatchTheSource();
     rgba8LowerLevels();
     layersAndFaces();
+    zstdOnlyChangesTheContainer();
     partialBlocks();
     blockFormats();
     refusals();
