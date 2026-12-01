@@ -189,6 +189,24 @@ again for this component only. Its option, `TERREATE_BUILD_ADAPTER_ASSET_DRACO`,
 Request it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetDraco)`, which imports Asset and Core and
 finds Draco.
 
+The meshoptimizer Adapter (#476), `Terreate::AdapterAssetMeshopt`, decodes one meshopt-compressed buffer in memory
+(`terreate::adapter::asset_meshopt::decodeMeshoptBuffer`; see
+[meshoptimizer Adapter](docs/architecture/asset_meshopt.md)) and is what an application wraps as the meshopt decoder of
+the glTF Adapter (`MeshoptDecoderView`, the last argument of `decodeGltf`), which then accepts
+`EXT_meshopt_compression` (and `KHR_meshopt_compression`): every compressed buffer view is decoded once, the
+accessors read the decoded bytes, and the decoded size counts against `max_decoded_bytes`. Without a bound decoder
+the fallback data is read and reported as unsupported and a file that requires the extension is refused, as before.
+The glTF Adapter does not depend on this Adapter. The input is treated as hostile: the mode, filter, stride and count
+combination and `count * stride` (overflow-safe) are checked against the output limit before anything is allocated.
+Like Draco, meshoptimizer is a compiled library: it is found with `find_package(meshoptimizer CONFIG)`
+(`TERREATE_MESHOPT_DIR`, the environment variable `MESHOPT_DIR` set by the devShell, or the standard search), the
+Adapter links it privately, and the installed package finds it again for this component only. **meshoptimizer 1.2 or newer is required** (the version tested and
+pinned; older ones are not supported) and the build refuses an older one with a configure error, in the source tree and
+in the installed package. Debian 13's 0.22 is below it, so `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2.
+Its option, `TERREATE_BUILD_ADAPTER_ASSET_MESHOPT`, is on by default only when `TERREATE_BUILD_ASSET` is on and a
+sufficient meshoptimizer is found; turning it on without Asset or without meshoptimizer is a configure error. Request it with
+`find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)`, which imports Asset and Core and finds meshoptimizer.
+
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and
 resolves the present queue, format, present mode and `VK_KHR_swapchain` into a

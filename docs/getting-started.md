@@ -1,3 +1,4 @@
+| decode a meshopt-compressed buffer (the data of a glTF buffer view with `EXT_meshopt_compression`) from memory, with the output size checked before anything is allocated | [meshoptimizer Adapter](architecture/asset_meshopt.md) | [meshoptimizer Adapter](api/asset_meshopt.md) |
 # Getting started
 
 This page tells you what to read and do first. It takes you from an empty directory to a program that
@@ -56,7 +57,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```

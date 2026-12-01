@@ -9,7 +9,7 @@ document, as `.gltf` JSON or `.glb` binary, into an Asset `ModelData`. Its heade
 
 ## Responsibility and non-goals
 
-One function does the job: `decodeGltf(input, resolver, image_decoder, options, draco_decoder)` returns a
+One function does the job: `decodeGltf(input, resolver, image_decoder, options, draco_decoder, meshopt_decoder)` returns a
 `GltfDecodeResult`: a valid `ModelData`, the diagnostics, the provenance (the source and every external
 resource that was requested) and what the file header said.
 
@@ -28,9 +28,12 @@ Non-goals:
   application-provided callable (`DracoDecoderView`); the Adapter depends neither on the
   [Draco Adapter](asset_draco.md) nor on libdraco (see
   [Composing with the Draco Adapter](#composing-with-the-draco-adapter)).
-- No animation, skinning, morph targets, cameras, extensions other than Draco (with a decoder bound) and the five applied ones,
-  tangent or normal generation, unit or handedness conversion, material variants, or
-  meshopt decompression. All of these are *reported*, never silently dropped (see
+- **No meshopt codec.** A buffer view compressed with `EXT_meshopt_compression` is decoded by an
+  application-provided callable (`MeshoptDecoderView`); the Adapter depends neither on the
+  [meshoptimizer Adapter](asset_meshopt.md) nor on meshoptimizer (see
+  [Composing with the meshoptimizer Adapter](#composing-with-the-meshoptimizer-adapter)).
+- No animation, skinning, morph targets, cameras, extensions other than Draco and meshopt (each only with a decoder bound) and the five applied ones,
+  tangent or normal generation, unit or handedness conversion, or material variants. All of these are *reported*, never silently dropped (see
   [What is supported](#what-is-supported)).
 - No hidden loader, cache, thread or global state. The call decodes on the calling thread and returns.
 
@@ -56,6 +59,7 @@ component links the Adapter. Asset never depends on the Adapter.
 | modes points, lines, line strip, line loop, triangles, triangle strip, triangle fan | `point_list`, `line_list`, `line_strip`, `line_strip` (loop, closed, see below), `triangle_list`, `triangle_strip`, `triangle_fan` |
 | sparse accessors, normalized 8/16-bit integer attributes, accessors without a buffer view | read by the Adapter (see below) |
 | `KHR_draco_mesh_compression` on a primitive in mode TRIANGLES, **only when a Draco decoder is bound** | the compressed buffer view goes to the decoder; the decoded streams of the attributes the extension lists and the decoded indices replace the accessor reading for that primitive (other attributes are read as usual); the accessor counts must equal the decoded vertex and index counts (`draco_mismatch`) |
+| `EXT_meshopt_compression` / `KHR_meshopt_compression` on a buffer view, **only when a meshopt decoder is bound** (#476) | the extension's compressed range goes to the decoder (modes ATTRIBUTES, TRIANGLES, INDICES; filters NONE, OCTAHEDRAL, QUATERNION, EXPONENTIAL, COLOR); every accessor, sparse accessor and image that reads the view reads the decoded bytes instead of the view's fallback data; see [Composing with the meshoptimizer Adapter](#composing-with-the-meshoptimizer-adapter) |
 | materials: `pbrMetallicRoughness` factors and textures, normal, occlusion and emissive textures and factors, `alphaMode`, `alphaCutoff`, `doubleSided` | `MaterialData` with `TextureRef` (texture index, `texCoord` and an optional `TextureTransform`) |
 | `KHR_lights_punctual` (#476) | `ModelData::lights` (`LightData`: type, color, intensity, optional range, spot cone angles) and `ModelNode::light`; see [Asset](asset.md#lights). Applied: the light is not reported, and the extension may be required. A negative intensity, a color component above 1, a range that is not above 0 or spot cone angles outside 0 <= inner < outer <= pi/2 are errors (`ModelDataError::invalid_light_value`), never clamped. cgltf stores an absent `range` as 0, so a `range` of 0 in the file is read as no limit |
 | `KHR_texture_transform` on a texture view the Adapter reads (base color, metallic-roughness, normal, occlusion, emissive), `KHR_materials_emissive_strength`, `KHR_materials_unlit` (#476) | `TextureRef::transform` (an own `texCoord` of the extension replaces `TextureRef::texcoord`), `MaterialData::emissive_strength`, `MaterialData::unlit`; see [Asset](asset.md#materials). They are applied: not reported as unsupported, and accepted when listed in `extensionsRequired`. A negative emissive strength, a non-finite transform value or a negative transform `texCoord` is an error, never clamped |
@@ -73,16 +77,16 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 | `primitive-mode` | a primitive whose mode is not one of the seven glTF modes (`unknown mode`) | **the primitive is skipped** |
 | `primitive` (`no-position`) | a primitive without `POSITION` | the primitive is skipped |
 | `mesh` | a mesh none of whose primitives could be kept | no `ModelMesh` is made; the nodes that placed it have no mesh |
-| `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan), `EXT_meshopt_compression` (the fallback data is read) | |
+| `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan); `EXT_meshopt_compression` on a buffer view **without a bound meshopt decoder** (the view's fallback data is read) | |
 | `material-extension` | each material extension that cgltf recognizes and the Adapter does not apply (`KHR_materials_clearcoat`, `..._pbrSpecularGlossiness`, `..._sheen`, ...); a `KHR_texture_transform` inside one of them is not applied either | the core fields are kept |
 | `mesh-gpu-instancing`, `material-variants` | `EXT_mesh_gpu_instancing`, `KHR_materials_variants` | the mesh is placed once, the variants are not kept |
-| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_lights_punctual`) | |
+| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound, `EXT_meshopt_compression` and `KHR_meshopt_compression` while a meshopt decoder is bound, and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_lights_punctual`) | |
 | `extras` | the objects that carry `extras`, counted per kind of object | the extras themselves are not kept |
 
 A file that lists an extension in `extensionsRequired` is **refused** with
 `GltfDecodeError::unsupported_required_extension` (decoding would produce something other than the author
-meant); the one exception is `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
-decoder is bound** (without one it is refused, naming the extension), and the five applied extensions (the three material extensions, `KHR_mesh_quantization` and `KHR_lights_punctual`), which may be required without a decoder. A document whose `asset.version` is not
+meant); the exceptions are `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
+decoder is bound** (without one it is refused, naming the extension), `EXT_meshopt_compression` and `KHR_meshopt_compression`, accepted as required **only while a meshopt decoder is bound** (the same rule), and the five applied extensions (the three material extensions, `KHR_mesh_quantization` and `KHR_lights_punctual`), which may be required without a decoder. A document whose `asset.version` is not
 2.x, or whose `minVersion` is above 2.0, is `unsupported_version`.
 
 At most 64 items of one diagnostic code and 64 unsupported entries of one kind are listed individually;
@@ -174,7 +178,7 @@ The input may be hostile. The order is fixed and every step rejects before the n
    cgltf skips unknown values recursively and a text nested a million levels would overflow the stack;
 4. the parse: cgltf allocates through a budget of 16 MiB plus 64 bytes per byte of JSON, so a short text
    that describes millions of objects fails as `out_of_memory` instead of exhausting memory;
-5. the version and `extensionsRequired` (Draco only with a decoder bound; the five applied extensions always);
+5. the version and `extensionsRequired` (Draco and meshopt only with the decoder bound; the five applied extensions always);
 6. the counts of nodes, meshes and primitives (`DecodeError::count_exceeded`) and the hierarchy (depth
    against `max_hierarchy_depth`, `DecodeError::hierarchy_too_deep`; a cycle is `malformed_gltf`),
    both iterative, so a chain of any depth is safe;
@@ -196,6 +200,9 @@ The input may be hostile. The order is fixed and every step rejects before the n
     (against the same limits), the shape of every stream, every index and the equality of all accessor
     counts with the decoded mesh are checked before anything is kept, and the decoded size is charged to the
     budget.
+    For a meshopt buffer view, the extension data is checked like a buffer view (the compressed range fits
+    its buffer, `count * byteStride` is the `byteLength`, the strides agree), the decoded size is charged to the
+    decoded-size budget *before* the callable is called, and the callable must return exactly that many bytes.
 
 Known gaps: cgltf is not a hardened decoder. Its parse of a hostile JSON text allocates up to the budget
 above, which scales with the input size limit (the default 256 MiB limit allows a large budget; lower
@@ -243,8 +250,9 @@ Failures are `terreate::Result` errors. The Adapter's category `GltfDecodeError`
 `terreate.adapter.asset_gltf_cgltf`) has `malformed_gltf`, `unsupported_version`,
 `unsupported_required_extension`, `missing_resolver`, `missing_image_decoder`, `image_decoder_failed`,
 `invalid_buffer`, `invalid_accessor`, `invalid_resource`, `decoded_size_exceeded`, `out_of_memory`,
-`draco_decoder_failed` (the callable threw; its own errors are returned unchanged) and `draco_mismatch` (see
-below); the
+`draco_decoder_failed` (the callable threw; its own errors are returned unchanged), `draco_mismatch` (see
+below), `meshopt_decoder_failed` and `meshopt_mismatch` (a meshopt buffer view that does not agree with its
+decoded bytes, see [Composing with the meshoptimizer Adapter](#composing-with-the-meshoptimizer-adapter)); the
 error detail names the offending object (for example `accessors[3]`) and the reason. Everything that
 already has a name is returned **unchanged**: `asset::DecodeError` (limits), `asset::ResolveError` (the
 resolver: not found, rejected reference, limits, failure, and the data URI limits), the image decoder's own
@@ -385,6 +393,47 @@ Only mode TRIANGLES is decoded: the extension also allows TRIANGLE_STRIP but doe
 faces form a strip, so such a primitive is skipped and reported (nothing is guessed). With no decoder bound a
 Draco primitive is skipped and reported, the extension is listed as unsupported, and a file that *requires*
 the extension is refused.
+
+## Composing with the meshoptimizer Adapter
+
+`EXT_meshopt_compression` (and its `KHR_meshopt_compression` spelling) works the same way. The glTF Adapter does
+not depend on the [meshoptimizer Adapter](asset_meshopt.md): the request and the result of the callable are Asset
+types (`asset::MeshoptBufferRequest`, `asset::MeshoptBufferResult`), so the meshoptimizer Adapter's function is
+wrapped by forwarding (the same wrapping is built and run by the test that links both Adapters):
+
+```cpp
+#include <terreate/adapter/asset_meshopt/decoder.hpp>
+
+namespace meshopt_adapter = terreate::adapter::asset_meshopt;
+
+struct MeshoptDecoder {
+  auto operator()(const asset::MeshoptBufferRequest &request) const
+      -> terreate::Result<asset::MeshoptBufferResult> {
+    return meshopt_adapter::decodeMeshoptBuffer(request);   // errors are returned unchanged by decodeGltf
+  }
+};
+
+MeshoptDecoder meshopt_decoder;
+auto meshopt = gltf::MeshoptDecoderView::bind(meshopt_decoder);
+auto decoded = gltf::decodeGltf(input, resolver, images, options, {}, meshopt);   // {} = no Draco decoder
+```
+
+How a meshopt buffer view is read: a buffer view whose extension object is present stands for the
+`count * byteStride` bytes that its compressed range decodes to; its own `buffer`, `byteOffset` and `byteLength`
+describe only the fallback copy, which is **not read** while a decoder is bound (so a fallback buffer that has no
+data is fine). The Adapter checks, before the decoder is called, that the extension's `byteStride` is the view's
+`byteStride` when it has one, that `count * byteStride` is the view's `byteLength` (overflow-safe), that the
+compressed range fits its buffer, and that the decoded size fits what is left of `max_decoded_bytes`
+(`meshopt_mismatch` or `decoded_size_exceeded`; the decoder is not called when the budget cannot hold the
+output). The request carries the mode, the filter, the count, the stride, `GltfDecodeOptions::limits`, and a
+`max_output_bytes` of what is left of the decoded-size budget. A view is decoded the first time an accessor, a
+sparse accessor or an image reads it, **once**, and cached for the rest of the call. The decoder's result is
+untrusted: it must hold exactly `count * byteStride` bytes (`meshopt_mismatch` otherwise); every index is checked
+against the vertex range by the accessor reading, as for any index buffer. A decoder that throws is
+`meshopt_decoder_failed`; its own errors are returned unchanged. With no decoder bound, a file that *requires*
+either spelling is refused (the detail names the extension), a file that merely *uses* it is read from the fallback
+data as before, the compressed views are listed as `compression` and the extension as `extension` in
+`unsupported`; a fallback buffer without data is then an `invalid_buffer`.
 
 ## Composing a file-reading layer
 

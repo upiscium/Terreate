@@ -1,3 +1,4 @@
+| meshoptimizer Adapter | `terreate::adapter::asset_meshopt` | meshopt-compressed buffer bytes in memory to the decoded bytes (the decoder of `EXT_meshopt_compression`) |
 # Terreate API reference {#mainpage}
 
 Terreate is a C++23/Vulkan library. The application owns its loop, frame

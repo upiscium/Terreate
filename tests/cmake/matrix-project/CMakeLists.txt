@@ -191,6 +191,59 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
+
+# The meshoptimizer Adapter (#476): present exactly when expected. Like the Draco Adapter its only
+# public dependency is Asset (Core comes through it), and meshoptimizer is a compiled library that
+# the Adapter links privately, so it appears only as a link-only requirement and never in a public
+# include directory, definition or option; no other component links it.
+if(TERREATE_EXPECT_ADAPTER_ASSET_MESHOPT)
+  if(NOT TARGET Terreate::AdapterAssetMeshopt)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetMeshopt")
+  endif()
+  get_target_property(_meshopt_links terreate_adapter_asset_meshopt LINK_LIBRARIES)
+  if(NOT "${_meshopt_links}" MATCHES "^Terreate::Asset;meshoptimizer::meshoptimizer$")
+    message(FATAL_ERROR
+      "the meshoptimizer Adapter must link exactly Asset publicly and meshoptimizer privately "
+      "in LINK_LIBRARIES: ${_meshopt_links}")
+  endif()
+  get_target_property(_meshopt_interface_links terreate_adapter_asset_meshopt
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_meshopt_interface_links}" MATCHES
+     "^Terreate::Asset;\\$<LINK_ONLY:meshoptimizer::meshoptimizer>$")
+    message(FATAL_ERROR
+      "the meshoptimizer Adapter must expose exactly Asset and a link-only meshoptimizer in "
+      "INTERFACE_LINK_LIBRARIES: ${_meshopt_interface_links}")
+  endif()
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_meshopt_interface terreate_adapter_asset_meshopt ${_interface_property})
+    if("${_meshopt_interface}" MATCHES "meshoptimizer|MESHOPTIMIZER")
+      message(FATAL_ERROR
+        "meshoptimizer leaked into the public ${_interface_property} of the Adapter: "
+        "${_meshopt_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetMeshopt)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::AdapterAssetMeshopt")
+endif()
+# Nothing else receives meshoptimizer, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Mm]eshopt")
+        message(FATAL_ERROR
+          "${_other_target} must not link meshoptimizer or its Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 foreach(_module IN ITEMS core asset platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
@@ -287,7 +340,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -417,6 +470,31 @@ static_assert(std::is_same_v<
 int main() {
   // An empty input is refused by name (this links Draco, which the target brings).
   const auto result = terreate::adapter::asset_draco::decodeDracoMesh({});
+  return result.has_value() ? 1 : 0;
+}
+]=])
+elseif(_component STREQUAL "AdapterAssetMeshopt")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, and that
+  # the consumer sees neither meshoptimizer, Draco, cgltf, stb_image, Vulkan nor GLFW through them.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_meshopt/decoder.hpp>
+
+#include <type_traits>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR) || \
+    defined(CGLTF_H_INCLUDED__) || defined(STBI_INCLUDE_STB_IMAGE_H) || \
+    defined(MESHOPTIMIZER_VERSION) || defined(DRACO_CORE_DRACO_TYPES_H_)
+#error "the meshoptimizer Adapter must not expose meshoptimizer, Draco, cgltf, stb_image, Vulkan or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_meshopt::decodeMeshoptBuffer(
+        std::declval<const terreate::asset::MeshoptBufferRequest &>())),
+    terreate::Result<terreate::asset::MeshoptBufferResult>>);
+
+int main() {
+  // An empty input is refused by name (this links meshoptimizer, which the target brings).
+  const auto result = terreate::adapter::asset_meshopt::decodeMeshoptBuffer({});
   return result.has_value() ? 1 : 0;
 }
 ]=])

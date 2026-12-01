@@ -31,18 +31,22 @@
 /// callable), no GPU resource is created, no thread is started and no global state is kept. A
 /// primitive compressed with `KHR_draco_mesh_compression` is decoded by an application-provided
 /// callable too (`DracoDecoderView`; the Draco Adapter's `decodeDracoMesh` can be wrapped as it):
-/// this Adapter depends neither on the Draco Adapter nor on Draco.
+/// this Adapter depends neither on the Draco Adapter nor on Draco. A buffer view compressed with
+/// `EXT_meshopt_compression` (or `KHR_meshopt_compression`) is decoded by one more such callable
+/// (`MeshoptDecoderView`; the meshoptimizer Adapter's `decodeMeshoptBuffer` can be wrapped as it).
 ///
 /// Supported: scenes, nodes (TRS or matrix) and the hierarchy, meshes and primitives
 /// (POSITION, NORMAL, TANGENT, TEXCOORD_n, COLOR_n, indices, every glTF mode: points, lines,
 /// line strip, line loop (closed into a line strip), triangles, triangle strip and triangle fan),
 /// `KHR_draco_mesh_compression` (only when a Draco decoder is bound; mode triangles), materials
 /// (core metallic-roughness, alpha mode and cutoff, double sided, normal, occlusion and emissive
-/// textures with texcoord sets), textures, samplers and images. Everything else the file
+/// textures with texcoord sets), textures, samplers and images, and `EXT_meshopt_compression`
+/// (only when a meshopt decoder is bound). Everything else the file
 /// contains (animations, skins, morph targets, cameras, lights, extensions, extras, other
 /// attributes, a primitive with an unknown mode) is listed in `asset::ModelData::unsupported` and
 /// in the diagnostics, never dropped silently, and a file that *requires* an extension is refused
-/// (`KHR_draco_mesh_compression` counts as implemented only while a Draco decoder is bound).
+/// (`KHR_draco_mesh_compression` counts as implemented only while a Draco decoder is bound, and
+/// `EXT_meshopt_compression` only while a meshopt decoder is bound).
 namespace terreate::adapter::asset_gltf_cgltf {
 
 /// The container the input was in.
@@ -173,6 +177,56 @@ public:
   }
 };
 
+/// A small, non-owning, synchronous view of an application-provided meshopt decoder, for
+/// `EXT_meshopt_compression` (and its `KHR_meshopt_compression` spelling).
+///
+/// Like ImageDecoderView: the bound target (an object with `operator()` or any callable object)
+/// is borrowed, must outlive this view and every call, and binding allocates nothing. The target
+/// is called as `Result<asset::MeshoptBufferResult>(const asset::MeshoptBufferRequest &)`; its
+/// errors are returned by the glTF decoder unchanged and an exception is reported as
+/// GltfDecodeError::meshopt_decoder_failed. The meshoptimizer Adapter's `decodeMeshoptBuffer` has
+/// exactly that signature, so the wrapping is a one-line callable (see the architecture page).
+class MeshoptDecoderView {
+private:
+  using Callback =
+      terreate::Result<asset::MeshoptBufferResult> (*)(const asset::MeshoptBufferRequest &, void *);
+
+  constexpr MeshoptDecoderView(Callback callback, void *state) noexcept
+      : callback_(callback), state_(state) {}
+
+  template <typename Target>
+  static auto invoke(const asset::MeshoptBufferRequest &request, void *state)
+      -> terreate::Result<asset::MeshoptBufferResult> {
+    return std::invoke(*static_cast<Target *>(state), request);
+  }
+
+  Callback callback_ = nullptr;
+  void *state_ = nullptr;
+
+public:
+  /// An unbound view: meshopt-compressed buffer views are reported as unsupported and their
+  /// fallback data is read, and a file that requires `EXT_meshopt_compression` is refused.
+  constexpr MeshoptDecoderView() noexcept = default;
+
+  /// Binds a borrowed callable object without allocating or taking ownership.
+  template <typename Target>
+    requires std::is_object_v<Target> && std::is_same_v<Target, std::remove_cv_t<Target>> &&
+             std::is_invocable_r_v<terreate::Result<asset::MeshoptBufferResult>, Target &,
+                                   const asset::MeshoptBufferRequest &>
+  [[nodiscard]] static constexpr MeshoptDecoderView bind(Target &target) noexcept {
+    return MeshoptDecoderView{&invoke<Target>, static_cast<void *>(std::addressof(target))};
+  }
+
+  /// Whether a decoder is bound.
+  [[nodiscard]] constexpr explicit operator bool() const noexcept { return callback_ != nullptr; }
+
+  /// Calls the bound decoder. Must only be called when bound (check `operator bool`).
+  [[nodiscard]] auto decode(const asset::MeshoptBufferRequest &request) const
+      -> terreate::Result<asset::MeshoptBufferResult> {
+    return callback_(request, state_);
+  }
+};
+
 /// The options of one decode. Plain data with documented defaults.
 struct GltfDecodeOptions {
   /// The resource limits: input size, node, mesh and primitive counts, hierarchy depth, the
@@ -220,7 +274,8 @@ struct GltfSourceInfo {
   /// `asset.copyright`, when present.
   std::string copyright{};
   /// The names listed in `extensionsUsed`, in file order. All of them are reported as
-  /// unsupported, except `KHR_draco_mesh_compression` while a Draco decoder is bound.
+  /// unsupported, except `KHR_draco_mesh_compression` while a Draco decoder is bound and
+  /// `EXT_meshopt_compression` / `KHR_meshopt_compression` while a meshopt decoder is bound.
   std::vector<std::string> extensions_used{};
 };
 
@@ -262,8 +317,9 @@ enum class GltfDecodeError : std::uint8_t {
   /// container version is not 2.
   unsupported_version,
   /// The file lists an extension in `extensionsRequired` that the Adapter does not implement
-  /// (it implements only `KHR_draco_mesh_compression`, and only while a Draco decoder is
-  /// bound), so it refuses instead of decoding something other than the author meant. The
+  /// (it implements `KHR_draco_mesh_compression` only while a Draco decoder is bound and
+  /// `EXT_meshopt_compression` only while a meshopt decoder is bound), so it refuses instead of
+  /// decoding something other than the author meant. The
   /// detail names it.
   unsupported_required_extension,
   /// An external buffer or image is referenced and no resolver is bound. The detail names the
@@ -296,6 +352,13 @@ enum class GltfDecodeError : std::uint8_t {
   /// primitive has no indices accessor, or the decoded mesh lacks or mis-shapes a requested
   /// stream. The detail names the primitive and the numbers.
   draco_mismatch,
+  /// The meshopt decoder threw an exception (its own errors are returned unchanged).
+  meshopt_decoder_failed,
+  /// A meshopt-compressed buffer view does not agree with its decoded bytes: the extension data
+  /// is not valid (no compressed buffer, a range outside it), or the decoder returned a number of
+  /// bytes other than `count * byteStride` or other than the buffer view's `byteLength`. The detail
+  /// names the buffer view and the numbers.
+  meshopt_mismatch,
 };
 
 /// The category of GltfDecodeError codes (name "terreate.adapter.asset_gltf_cgltf").
@@ -309,7 +372,9 @@ enum class GltfDecodeError : std::uint8_t {
 /// relative URIs of external buffers and images resolve (see `asset::makeSourceIdentity`).
 /// `resolver` may be unbound when the file has no external resource; `image_decoder` may be
 /// unbound when the file has no image; `draco_decoder` may be unbound when the file has no
-/// Draco-compressed primitive (see DracoDecoderView). All are borrowed for the call.
+/// Draco-compressed primitive (see DracoDecoderView); `meshopt_decoder` may be unbound when the
+/// file has no meshopt-compressed buffer view (see MeshoptDecoderView). All are borrowed for the
+/// call.
 ///
 /// The order is fixed and every step that can reject does so before the next allocates: the
 /// input size (`asset::checkInputSize`), the container (a GLB header and its chunks are checked
@@ -333,7 +398,8 @@ enum class GltfDecodeError : std::uint8_t {
 [[nodiscard]] auto
 decodeGltf(const asset::DecodeInput &input, asset::ResourceResolverView resolver = {},
            ImageDecoderView image_decoder = {}, const GltfDecodeOptions &options = {},
-           DracoDecoderView draco_decoder = {}) -> terreate::Result<GltfDecodeResult>;
+           DracoDecoderView draco_decoder = {}, MeshoptDecoderView meshopt_decoder = {})
+    -> terreate::Result<GltfDecodeResult>;
 
 } // namespace terreate::adapter::asset_gltf_cgltf
 

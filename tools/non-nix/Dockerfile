@@ -2,9 +2,10 @@
 #
 # Built and used by tools/verify-non-nix.sh (build context: the tools/ directory).
 # Everything comes from Debian packages except cgltf (which Debian does not package), the
-# Vulkan headers and Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8):
-# tools/fetch-deps.sh downloads the pinned archives, checks their SHA-256 and unpacks them
-# (Draco is built and installed from source). There is no Nix in this image.
+# Vulkan headers, Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8) and
+# meshoptimizer (the backend of the meshoptimizer Adapter): tools/fetch-deps.sh downloads the
+# pinned archives, checks their SHA-256 and unpacks them (Draco and meshoptimizer are built and
+# installed from source). There is no Nix in this image.
 FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -13,6 +14,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Libraries: GLFW (+ its X11/Wayland development packages as dependencies),
 # Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb,
 # Draco is NOT installed from Debian (libdraco-dev is 1.5.6, too old) but built by fetch-deps.sh.
+# meshoptimizer is not installed from Debian either (Debian 13 ships 0.22, which cannot decode
+# the vertex format version 1 that current encoders emit); fetch-deps.sh builds 1.2.
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
@@ -33,7 +36,8 @@ COPY fetch-deps.sh /usr/local/bin/terreate-fetch-deps
 USER builder
 WORKDIR /work
 
-# cgltf, Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321) and Draco 1.5.9
-# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8): pinned and hash-verified by the helper
-# script (explicit network use, at image build time; Draco is built from the verified source).
+# cgltf, Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321), Draco 1.5.9
+# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8) and meshoptimizer 1.2: pinned and
+# hash-verified by the helper script (explicit network use, at image build time; Draco and
+# meshoptimizer are built from the verified source).
 RUN terreate-fetch-deps /opt/deps

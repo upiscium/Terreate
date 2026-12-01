@@ -59,6 +59,10 @@
           # share/cmake/draco); read by the AdapterAssetDraco configure step. Draco is a
           # compiled library, so unlike stb and cgltf the installed package needs it again.
           DRACO_DIR = "${dracoRelease}/share/cmake/draco";
+          # The directory that contains meshoptimizerConfig.cmake (the dev output of nixpkgs'
+          # meshoptimizer); read by the AdapterAssetMeshopt configure step. Like Draco it is a
+          # compiled library, so the installed package needs it again.
+          MESHOPT_DIR = "${pkgs.meshoptimizer.dev}/lib/cmake/meshoptimizer";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -102,6 +106,11 @@
             # Draco (Apache-2.0): the backend of the optional AdapterAssetDraco component
             # (#475); its draco_encoder tool makes the test fixtures (tests/tools).
             dracoRelease
+
+            # meshoptimizer (MIT): the backend of the optional AdapterAssetMeshopt component
+            # (#476); the tests also use its encoder to build the compressed fixtures.
+            meshoptimizer
+            meshoptimizer.dev
 
             # Shader and SPIR-V authoring/inspection tools.
             shader-slang

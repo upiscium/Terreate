@@ -4,7 +4,7 @@ set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
 set(_Terreate_supported_components Core Asset Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
-  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco)
+  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
@@ -24,6 +24,13 @@ set(_Terreate_adapter_asset_draco_built
 set(_Terreate_draco_target "@_terreate_draco_target@")
 # The oldest Draco the Adapter accepts (see the top-level CMakeLists.txt for the reason).
 set(_Terreate_draco_minimum_version "@TERREATE_MINIMUM_DRACO_VERSION@")
+set(_Terreate_adapter_asset_meshopt_built
+  "@TERREATE_BUILD_ADAPTER_ASSET_MESHOPT@")
+# The meshoptimizer target the Adapter was built against (meshoptimizer::meshoptimizer). The
+# exported Adapter target names it as a link-only requirement.
+set(_Terreate_meshopt_target "@_terreate_meshopt_target@")
+# The oldest meshoptimizer the Adapter accepts (see the top-level CMakeLists.txt for the reason).
+set(_Terreate_meshopt_minimum_version "@TERREATE_MINIMUM_MESHOPT_VERSION@")
 set(_Terreate_minimum_vulkan_api_version "1.3")
 # CMake 3.28/3.29 let a dependency package overwrite PACKAGE_PREFIX_DIR in
 # this scope.  Preserve Terreate's prefix before any dependency is loaded so
@@ -485,6 +492,91 @@ if(_Terreate_adapter_asset_draco_built AND _Terreate_asset_built AND
   endif()
 endif()
 
+# The meshoptimizer Adapter (#476) is the only component that owns meshoptimizer; like Draco it is
+# a compiled library that the Adapter's static library links, so a consumer's link needs it again.
+# A required request makes a missing meshoptimizer visible, an optional one leaves the other
+# components usable, and no other request searches for it.
+set(_Terreate_meshopt_requested FALSE)
+set(_Terreate_meshopt_required FALSE)
+if(Terreate_FIND_COMPONENTS)
+  foreach(_Terreate_requested_component IN LISTS Terreate_FIND_COMPONENTS)
+    if(_Terreate_requested_component STREQUAL "AdapterAssetMeshopt")
+      set(_Terreate_meshopt_requested TRUE)
+      if(Terreate_FIND_REQUIRED_${_Terreate_requested_component})
+        set(_Terreate_meshopt_required TRUE)
+      endif()
+    endif()
+  endforeach()
+elseif(_Terreate_adapter_asset_meshopt_built)
+  set(_Terreate_meshopt_requested TRUE)
+  set(_Terreate_meshopt_required TRUE)
+endif()
+
+set(_Terreate_adapter_asset_meshopt_available FALSE)
+if(_Terreate_adapter_asset_meshopt_built AND _Terreate_asset_built AND
+   _Terreate_meshopt_requested)
+  include(CMakeFindDependencyMacro)
+  if(_Terreate_meshopt_required)
+    find_dependency(meshoptimizer CONFIG)
+  else()
+    find_package(meshoptimizer CONFIG QUIET)
+  endif()
+  set(PACKAGE_PREFIX_DIR "${_Terreate_package_prefix_dir}")
+  # The meshoptimizer found here must be new enough: the package version, or MESHOPTIMIZER_VERSION
+  # (major * 1000 + minor * 10) of its header when the package has none.
+  set(_Terreate_meshopt_version "")
+  set(_Terreate_meshopt_too_old FALSE)
+  if(NOT "${_Terreate_meshopt_target}" STREQUAL "" AND TARGET ${_Terreate_meshopt_target})
+    if(DEFINED meshoptimizer_VERSION AND NOT "${meshoptimizer_VERSION}" STREQUAL "")
+      set(_Terreate_meshopt_version "${meshoptimizer_VERSION}")
+    else()
+      get_target_property(_Terreate_meshopt_include_dirs ${_Terreate_meshopt_target}
+        INTERFACE_INCLUDE_DIRECTORIES)
+      foreach(_Terreate_meshopt_include_dir IN LISTS _Terreate_meshopt_include_dirs)
+        set(_Terreate_meshopt_header "${_Terreate_meshopt_include_dir}")
+        # Built in two pieces so that the installed file names no meshoptimizer path.
+        string(APPEND _Terreate_meshopt_header "/mesh" "optimizer.h")
+        if(EXISTS "${_Terreate_meshopt_header}")
+          file(STRINGS "${_Terreate_meshopt_header}"
+            _Terreate_meshopt_version_lines REGEX "^#define MESHOPTIMIZER_VERSION [0-9]+")
+          foreach(_Terreate_meshopt_version_line IN LISTS _Terreate_meshopt_version_lines)
+            if(_Terreate_meshopt_version_line MATCHES "MESHOPTIMIZER_VERSION ([0-9]+)")
+              math(EXPR _Terreate_meshopt_major "${CMAKE_MATCH_1} / 1000")
+              math(EXPR _Terreate_meshopt_minor "(${CMAKE_MATCH_1} % 1000) / 10")
+              set(_Terreate_meshopt_version "${_Terreate_meshopt_major}.${_Terreate_meshopt_minor}")
+            endif()
+          endforeach()
+          break()
+        endif()
+      endforeach()
+    endif()
+    if("${_Terreate_meshopt_version}" STREQUAL "" OR
+       "${_Terreate_meshopt_version}" VERSION_LESS "${_Terreate_meshopt_minimum_version}")
+      set(_Terreate_meshopt_too_old TRUE)
+    endif()
+  endif()
+  if(_Terreate_meshopt_too_old)
+    if("${_Terreate_meshopt_version}" STREQUAL "")
+      set(_Terreate_meshopt_found_text "its version could not be determined")
+    else()
+      set(_Terreate_meshopt_found_text "found meshoptimizer ${_Terreate_meshopt_version}")
+    endif()
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterAssetMeshopt requires meshoptimizer >= ${_Terreate_meshopt_minimum_version} (${_Terreate_meshopt_found_text}): older versions are not supported")
+    if(_Terreate_meshopt_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  elseif(NOT "${_Terreate_meshopt_target}" STREQUAL "" AND TARGET ${_Terreate_meshopt_target})
+    set(_Terreate_adapter_asset_meshopt_available TRUE)
+  else()
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterAssetMeshopt is unavailable because meshoptimizer (meshoptimizer CONFIG, target ${_Terreate_meshopt_target}) was not found")
+    if(_Terreate_meshopt_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  endif()
+endif()
+
 # The Platform-Graphics Integration (#363) is available when it was built and
 # both components it connects are. Their own blocks above already made a
 # missing dependency visible, with the strength of the Integration request.
@@ -533,6 +625,7 @@ set(_Terreate_import_IntegrationAssetGraphics FALSE)
 set(_Terreate_import_AdapterAssetImageStb FALSE)
 set(_Terreate_import_AdapterAssetGltfCgltf FALSE)
 set(_Terreate_import_AdapterAssetDraco FALSE)
+set(_Terreate_import_AdapterAssetMeshopt FALSE)
 if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_core_built)
     set(_Terreate_import_Core TRUE)
@@ -562,6 +655,9 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   if(_Terreate_adapter_asset_draco_available)
     set(_Terreate_import_AdapterAssetDraco TRUE)
+  endif()
+  if(_Terreate_adapter_asset_meshopt_available)
+    set(_Terreate_import_AdapterAssetMeshopt TRUE)
   endif()
   if(_Terreate_integration_platform_graphics_available)
     set(_Terreate_import_IntegrationPlatformGraphics TRUE)
@@ -618,6 +714,14 @@ else()
       set(_Terreate_import_AdapterAssetDraco TRUE)
       set(_Terreate_import_Asset TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "AdapterAssetMeshopt" AND
+           _Terreate_adapter_asset_meshopt_available)
+      # It decodes bytes for Asset's contracts, so Asset and Core come with it;
+      # meshoptimizer was found above. It does not import the glTF Adapter: the application
+      # wraps the meshopt decoder.
+      set(_Terreate_import_AdapterAssetMeshopt TRUE)
+      set(_Terreate_import_Asset TRUE)
+      set(_Terreate_import_Core TRUE)
     endif()
   endforeach()
 endif()
@@ -627,7 +731,7 @@ endif()
 # iterations have just imported.
 foreach(_Terreate_component IN ITEMS Core Asset Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                  AdapterAssetDraco)
+                                  AdapterAssetDraco AdapterAssetMeshopt)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
   if(_Terreate_import_${_Terreate_component})
     set(_Terreate_component_file
@@ -662,6 +766,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper ADAPTER_ASSET_GLTF_CGLTF)
   elseif(_Terreate_component STREQUAL "AdapterAssetDraco")
     set(_Terreate_component_upper ADAPTER_ASSET_DRACO)
+  elseif(_Terreate_component STREQUAL "AdapterAssetMeshopt")
+    set(_Terreate_component_upper ADAPTER_ASSET_MESHOPT)
   elseif(_Terreate_component STREQUAL "AdapterAssetImageStb")
     set(_Terreate_component_upper ADAPTER_ASSET_IMAGE_STB)
   else()
@@ -676,7 +782,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
-          "AdapterAssetGltfCgltf, and AdapterAssetDraco")
+          "AdapterAssetGltfCgltf, AdapterAssetDraco, and AdapterAssetMeshopt")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
     if(_Terreate_component STREQUAL "Graphics" AND
@@ -701,6 +807,13 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         set(Terreate_NOT_FOUND_MESSAGE
           "Terreate AdapterAssetDraco is unavailable because Draco was not found")
+      endif()
+    elseif(_Terreate_component STREQUAL "AdapterAssetMeshopt" AND
+           _Terreate_adapter_asset_meshopt_built AND NOT _Terreate_adapter_asset_meshopt_available)
+      # Keep the meshoptimizer explanation set above.
+      if(NOT Terreate_NOT_FOUND_MESSAGE)
+        set(Terreate_NOT_FOUND_MESSAGE
+          "Terreate AdapterAssetMeshopt is unavailable because meshoptimizer was not found")
       endif()
     elseif(_Terreate_component STREQUAL "IntegrationPlatformGraphics" AND
            _Terreate_integration_platform_graphics_built AND

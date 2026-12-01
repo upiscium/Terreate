@@ -1,6 +1,7 @@
 #ifndef TERREATE_ASSET_COMPRESSED_MESH_HPP
 #define TERREATE_ASSET_COMPRESSED_MESH_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -62,6 +63,63 @@ struct CompressedMeshResult {
   std::vector<DecodeDiagnostic> diagnostics{};
   /// Parts of the data that were not represented.
   std::vector<UnsupportedFeature> unsupported{};
+};
+
+/// The compression mode of a meshopt-compressed buffer view (glTF `EXT_meshopt_compression`,
+/// also spelled `KHR_meshopt_compression`).
+enum class MeshoptMode : std::uint8_t {
+  /// Vertex attribute data: `count` elements of `stride` bytes (`stride` a multiple of 4, at
+  /// most 256).
+  attributes,
+  /// A triangle index list: `count` indices (a multiple of 3) of `stride` 2 or 4 bytes.
+  triangles,
+  /// An index sequence: `count` indices of `stride` 2 or 4 bytes.
+  indices,
+};
+
+/// The filter applied to the decoded bytes of a meshopt-compressed buffer view (modes
+/// `attributes` only).
+enum class MeshoptFilter : std::uint8_t {
+  /// No filter.
+  none,
+  /// Octahedral unit vectors (`stride` 4 or 8).
+  octahedral,
+  /// Quaternions (`stride` 8).
+  quaternion,
+  /// Exponential floating-point data (`stride` a multiple of 4).
+  exponential,
+  /// YCoCg colors (`stride` 4 or 8; named by `KHR_meshopt_compression`, accepted for both
+  /// spellings).
+  color,
+};
+
+/// What a glTF decoder asks of an application-provided meshopt decoder: decode ONE compressed
+/// buffer view into the `count * stride` bytes that stand in for the view's own data. Valid for
+/// the duration of the call only.
+struct MeshoptBufferRequest {
+  /// The compressed bytes (borrowed for the call) and their identity.
+  DecodeInput input{};
+  /// How the bytes are compressed.
+  MeshoptMode mode = MeshoptMode::attributes;
+  /// The filter applied after decoding.
+  MeshoptFilter filter = MeshoptFilter::none;
+  /// The number of elements (vertices or indices) the data decodes to.
+  std::uint64_t count = 0;
+  /// The size in bytes of one element.
+  std::uint32_t stride = 0;
+  /// The decode limits in force (the input size is checked against them).
+  DecodeLimits limits{};
+  /// The most decoded bytes the decoder may allocate (`count * stride` is checked against it
+  /// before anything is allocated).
+  std::uint64_t max_output_bytes = 512ULL * 1024 * 1024;
+};
+
+/// The result of a meshopt buffer decode.
+struct MeshoptBufferResult {
+  /// The decoded bytes: exactly `count * stride` of them, filtered.
+  std::vector<std::byte> bytes{};
+  /// Notes about the decode.
+  std::vector<DecodeDiagnostic> diagnostics{};
 };
 
 } // namespace terreate::asset

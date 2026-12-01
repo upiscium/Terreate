@@ -1,3 +1,9 @@
+meshopt_prefix=$(find /opt/deps -maxdepth 1 -type d -name 'meshoptimizer-[0-9]*.[0-9]*' | head -n 1)
+meshopt_dir=$(dirname "$(find "$meshopt_prefix" -name meshoptimizerConfig.cmake | head -n 1)")
+if [ -z "$meshopt_prefix" ] || [ "$meshopt_dir" = . ]; then
+  echo "no installed meshoptimizer under /opt/deps"
+  exit 1
+fi
 #!/bin/sh
 # Runs INSIDE the verification container (see tools/verify-non-nix.sh): configure,
 # build and run CTest on the Terreate source tree in /work/src, then print a summary.
@@ -32,6 +38,7 @@ echo "VulkanMemoryAllocator: $(dpkg-query -W -f='${Version}' libvulkan-memory-al
 echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
 draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix/include/draco/core/draco_version.h")
 echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
+echo "meshoptimizer $(basename "$meshopt_prefix") (built by fetch-deps.sh; Debian 13's 0.22 cannot decode vertex format version 1): ${meshopt_dir:-NOT FOUND}"
 echo "mesa-vulkan-drivers (lavapipe): $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "vulkan-validationlayers: $(dpkg-query -W -f='${Version}' vulkan-validationlayers)"
 echo "cgltf: ${cgltf_dir:-NOT FOUND}"
@@ -49,7 +56,8 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DTERREATE_BUILD_DOCS=OFF \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$vulkan_headers_dir" \
   -DTERREATE_CGLTF_INCLUDE_DIR="$cgltf_dir" \
-  -DTERREATE_DRACO_DIR="$draco_dir"
+  -DTERREATE_DRACO_DIR="$draco_dir" \
+  -DTERREATE_MESHOPT_DIR="$meshopt_dir"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"
