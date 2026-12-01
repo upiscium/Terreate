@@ -57,6 +57,9 @@ constexpr bool isMeshoptExtension(std::string_view name) noexcept {
 constexpr std::string_view texture_transform_extension_name = "KHR_texture_transform";
 constexpr std::string_view emissive_strength_extension_name = "KHR_materials_emissive_strength";
 constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
+// KHR_materials_ior and KHR_materials_specular (#476) are data only: read into MaterialData.
+constexpr std::string_view ior_extension_name = "KHR_materials_ior";
+constexpr std::string_view specular_extension_name = "KHR_materials_specular";
 // KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
 // normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
@@ -70,7 +73,8 @@ constexpr std::string_view lights_punctual_extension_name = "KHR_lights_punctual
 constexpr std::string_view texture_basisu_extension_name = "KHR_texture_basisu";
 constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
-         name == unlit_extension_name || name == mesh_quantization_extension_name ||
+         name == unlit_extension_name || name == ior_extension_name ||
+         name == specular_extension_name || name == mesh_quantization_extension_name ||
          name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
@@ -2190,32 +2194,52 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       std::optional<asset::TextureRef> *target;
       const char *name;
     };
-    const std::array<Slot, 5> slots{{
+    // The table of the texture slots (#476): each row is a glTF texture view, the color
+    // interpretation it needs (which feeds the per-image bookkeeping in `textureRef`) and where the
+    // result goes. A material extension with textures adds its rows below.
+    std::vector<Slot> slots{
         {&pbr.base_color_texture, Use::srgb, &out.base_color_texture, "baseColorTexture"},
         {&pbr.metallic_roughness_texture, Use::linear, &out.metallic_roughness_texture,
          "metallicRoughnessTexture"},
         {&material.normal_texture, Use::normal_map, &out.normal_texture, "normalTexture"},
         {&material.occlusion_texture, Use::linear, &out.occlusion_texture, "occlusionTexture"},
         {&material.emissive_texture, Use::srgb, &out.emissive_texture, "emissiveTexture"},
-    }};
+    };
+
+    // KHR_materials_ior: cgltf fills 1.5 when the extension has no `ior`, so presence keeps an
+    // explicit value. Range checks are the model's (`validate`), so a bad value is refused.
+    if (material.has_ior != 0)
+      out.ior = material.ior.ior;
+    // KHR_materials_specular: the strength texture is linear (alpha), the color texture sRGB.
+    asset::SpecularData specular;
+    if (material.has_specular != 0) {
+      const cgltf_specular &native = material.specular;
+      specular.factor = native.specular_factor;
+      std::copy(std::begin(native.specular_color_factor), std::end(native.specular_color_factor),
+                specular.color_factor.begin());
+      slots.push_back({&native.specular_texture, Use::linear, &specular.texture,
+                       "extensions.KHR_materials_specular.specularTexture"});
+      slots.push_back({&native.specular_color_texture, Use::srgb, &specular.color_texture,
+                       "extensions.KHR_materials_specular.specularColorTexture"});
+    }
     for (const Slot &slot : slots) {
       auto reference = textureRef(*slot.view, slot.use, path + "." + slot.name);
       if (!reference)
         return std::unexpected(std::move(reference.error()));
       *slot.target = *reference;
     }
+    if (material.has_specular != 0)
+      out.specular = specular;
 
     struct Flag {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 11> flags{{
+    const std::array<Flag, 9> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
         {material.has_clearcoat, "KHR_materials_clearcoat"},
         {material.has_transmission, "KHR_materials_transmission"},
         {material.has_volume, "KHR_materials_volume"},
-        {material.has_ior, "KHR_materials_ior"},
-        {material.has_specular, "KHR_materials_specular"},
         {material.has_sheen, "KHR_materials_sheen"},
         {material.has_iridescence, "KHR_materials_iridescence"},
         {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},

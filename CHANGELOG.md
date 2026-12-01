@@ -134,6 +134,14 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   (info `gltf.attribute.quantized_converted`; the dequantization stays in the file's node transform). Without the
   declaration they are still `invalid_accessor`, `NORMAL`/`TANGENT` stay normalized, and the extension may be listed in
   `extensionsRequired` and is no longer reported as unsupported.
+- **glTF material extensions, second set: IOR and specular** (#476, step 1 of 3; related #289): the glTF adapter now applies
+  `KHR_materials_ior` and `KHR_materials_specular` as data only (no shading model, no GPU binding). `asset::MaterialData` gets
+  `ior` (`std::optional<float>`, empty = extension absent = glTF default 1.5) and `specular` (`std::optional<SpecularData>`:
+  `factor`, `texture`, `color_factor`, `color_texture`); `asset::validate` checks them (`ior` finite and at least 1, specular
+  factor in 0..1, specular color finite and non-negative, texture index range and the `missing_texcoord_set` check for the new
+  textures) and now enumerates a material's texture references in one place, so later extensions only add entries. The
+  specular strength texture is decoded as `linear` and the color texture as `srgb`. Both extensions are no longer reported as
+  `material-extension` and may be listed in `extensionsRequired`; the other material extensions are unchanged.
 - **glTF material extensions, first set** (#476): the glTF adapter now applies `KHR_texture_transform`,
   `KHR_materials_emissive_strength` and `KHR_materials_unlit`. `asset::TextureRef` gets an optional
   `TextureTransform` (`transform`; an own `texCoord` of the extension replaces `texcoord`), `asset::MaterialData` gets

@@ -1308,14 +1308,14 @@ void requiredExtensionsAndVersions() {
                  "a required extension that is not implemented is refused"))
     check(required.error().detail().find("KHR_materials_clearcoat") != std::string::npos,
           "the error names the extension");
-  // The three material extensions of #476 are applied, so they may be required.
+  // The material extensions of #476 are applied (data only), so they may be required.
   Doc applied = triangleDoc(dataUri(triangleBin()));
-  applied.set(
-      "extensionsUsed",
-      R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform"])");
-  applied.set(
-      "extensionsRequired",
-      R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform"])");
+  applied.set("extensionsUsed",
+              R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform",)"
+              R"("KHR_materials_ior","KHR_materials_specular"])");
+  applied.set("extensionsRequired",
+              R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform",)"
+              R"("KHR_materials_ior","KHR_materials_specular"])");
   decodesValid(decodeText(applied.str()), "applied material extensions may be required");
   // One that is not applied next to applied ones is still refused, and named alone.
   applied.set("extensionsRequired", R"(["KHR_materials_unlit","KHR_materials_sheen"])");
@@ -2073,6 +2073,108 @@ void appliedMaterialExtensions() {
              GltfDecodeError::malformed_gltf, "a negative transform texCoord");
 }
 
+// #476: KHR_materials_ior and KHR_materials_specular are read into MaterialData (data only): the
+// values, the defaults, presence, the texture slots (linear strength, sRGB color) with their
+// KHR_texture_transform, and refusal of bad values. A file that also uses an unsupported material
+// extension still reports that one.
+void iorAndSpecularExtensions() {
+  const auto materialDoc = [](const std::string &materials, const std::string &used) {
+    Doc doc = triangleDoc(dataUri(triangleBin()));
+    doc.set("extensionsUsed", used);
+    doc.set("materials", materials);
+    doc.set("textures", R"([{"source":0},{"source":1}])");
+    doc.set("images",
+            R"([{"uri":"data:image/png;base64,YWJj"},{"uri":"data:image/png;base64,ZGVm"}])");
+    return doc;
+  };
+  const std::string both_used = R"(["KHR_materials_ior","KHR_materials_specular",)"
+                                R"("KHR_texture_transform"])";
+  StubImages images;
+  const auto decodeWith = [&](const std::string &materials, const std::string &used = "") {
+    return decodeText(materialDoc(materials, used.empty() ? both_used : used).str(), {},
+                      ImageDecoderView::bind(images));
+  };
+  const auto result = decodeWith(
+      R"([{"extensions":{"KHR_materials_ior":{"ior":1.33},"KHR_materials_specular":{)"
+      R"("specularFactor":0.25,"specularColorFactor":[2,0.5,0],)"
+      R"("specularTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,2]}}},)"
+      R"("specularColorTexture":{"index":1,"texCoord":1}}}},)"
+      R"({"extensions":{"KHR_materials_ior":{},"KHR_materials_specular":{}}},{}])");
+  if (!decodesValid(result, "materials with ior and specular decode"))
+    return;
+  const auto &model = result->model;
+  check(model.materials.size() == 3, "all three materials are kept");
+  const auto &full = model.materials[0];
+  check(full.ior && *full.ior == 1.33F, "the ior is read");
+  check(full.specular && full.specular->factor == 0.25F &&
+            full.specular->color_factor == std::array<float, 3>{2.0F, 0.5F, 0.0F},
+        "the specular factors are read (the color may exceed 1)");
+  check(full.specular && full.specular->texture && full.specular->texture->texture == 0 &&
+            full.specular->texture->transform &&
+            full.specular->texture->transform->scale[0] == 2.0F,
+        "the specular texture keeps its KHR_texture_transform");
+  check(full.specular && full.specular->color_texture &&
+            full.specular->color_texture->texture == 1 &&
+            full.specular->color_texture->texcoord == 1 && !full.specular->color_texture->transform,
+        "the specular color texture is read with its texCoord");
+  const auto &defaults = model.materials[1];
+  check(defaults.ior && *defaults.ior == 1.5F,
+        "the extension without a value stores the glTF default 1.5 explicitly");
+  check(defaults.specular && *defaults.specular == asset::SpecularData{},
+        "the specular extension without values is present with the extension defaults");
+  const auto &plain = model.materials[2];
+  check(!plain.ior && !plain.specular, "a material without the extensions has neither");
+  check(!hasUnsupported(model, "material-extension") && !hasUnsupported(model, "extension"),
+        "the extensions are not reported as unsupported");
+  check(images.seen.size() == 2 &&
+            images.seen[0].interpretation == asset::ColorInterpretation::linear &&
+            images.seen[1].interpretation == asset::ColorInterpretation::srgb,
+        "the specular texture is decoded as linear and the specular color texture as srgb");
+  check(asset::validate(model).has_value(), "the decoded model validates");
+
+  // Both may be required: the data needs no decoder.
+  Doc required = materialDoc(R"([{}])", both_used);
+  required.set("extensionsRequired", both_used);
+  decodesValid(decodeText(required.str(), {}, ImageDecoderView::bind(images)),
+               "applied ior and specular may be required");
+
+  // An unsupported extension next to them is still reported, and refused when required.
+  const std::string mixed_used = R"(["KHR_materials_ior","KHR_materials_sheen"])";
+  const auto mixed = decodeWith(
+      R"([{"extensions":{"KHR_materials_ior":{"ior":2},"KHR_materials_sheen":{}}}])", mixed_used);
+  if (decodesValid(mixed, "ior next to an unsupported extension decodes")) {
+    check(hasUnsupported(mixed->model, "material-extension", "KHR_materials_sheen") &&
+              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_ior") &&
+              mixed->model.materials[0].ior.value_or(0.0F) == 2.0F,
+          "only the unsupported extension is reported");
+  }
+  Doc mixed_required = materialDoc(R"([{}])", mixed_used);
+  mixed_required.set("extensionsRequired", mixed_used);
+  const auto refused = decodeText(mixed_required.str(), {}, ImageDecoderView::bind(images));
+  if (failedWith(refused, GltfDecodeError::unsupported_required_extension,
+                 "a required unsupported extension next to ior is refused"))
+    check(refused.error().detail().find("KHR_materials_sheen") != std::string::npos &&
+              refused.error().detail().find("KHR_materials_ior") == std::string::npos,
+          "only the unsupported extension is named");
+
+  // Bad values are refused, never clamped.
+  const auto bad = [&](const std::string &extensions) {
+    return decodeWith(R"([{"extensions":)" + extensions + "}]");
+  };
+  failedWith(bad(R"({"KHR_materials_ior":{"ior":0.5}})"),
+             asset::ModelDataError::invalid_material_value, "an ior below 1");
+  failedWith(bad(R"({"KHR_materials_ior":{"ior":0}})"),
+             asset::ModelDataError::invalid_material_value, "an ior of 0");
+  failedWith(bad(R"({"KHR_materials_specular":{"specularFactor":1.5}})"),
+             asset::ModelDataError::invalid_material_value, "a specular factor above 1");
+  failedWith(bad(R"({"KHR_materials_specular":{"specularFactor":-0.5}})"),
+             asset::ModelDataError::invalid_material_value, "a negative specular factor");
+  failedWith(bad(R"({"KHR_materials_specular":{"specularColorFactor":[1,-1,1]}})"),
+             asset::ModelDataError::invalid_material_value, "a negative specular color");
+  failedWith(bad(R"({"KHR_materials_specular":{"specularTexture":{"index":0,"texCoord":-1}}})"),
+             GltfDecodeError::malformed_gltf, "a negative specular texture texCoord");
+}
+
 // #476: KHR_mesh_quantization. Integer POSITION and TEXCOORD that are not normalized are read as
 // they are, only when the file declares the extension; the other attributes keep the core rules.
 void meshQuantization() {
@@ -2560,6 +2662,7 @@ void runAll() {
   lightsPunctual();
   meshQuantization();
   appliedMaterialExtensions();
+  iorAndSpecularExtensions();
   materialDefaults();
   referenceTriangle();
   boxWithResolverAndImages();

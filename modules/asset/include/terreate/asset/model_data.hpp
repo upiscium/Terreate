@@ -131,6 +131,26 @@ enum class MaterialAlphaMode : std::uint8_t {
   blend,
 };
 
+/// The data of glTF `KHR_materials_specular` (#476): the strength and color of the dielectric
+/// specular reflection. A material has it when `MaterialData::specular` is set; the defaults
+/// below are the extension's defaults for a value the extension leaves out. Data only: how the
+/// reflection is shaded is the consumer's.
+struct SpecularData {
+  /// The strength of the specular reflection, in 0..1 (finite).
+  float factor = 1.0F;
+  /// The specular strength texture (linear; the strength is in the alpha channel), multiplied
+  /// with `factor`.
+  std::optional<TextureRef> texture;
+  /// The linear RGB color of the specular reflection at normal incidence. Each component is
+  /// finite and at least 0; it may exceed 1 (the extension allows it).
+  std::array<float, 3> color_factor{1.0F, 1.0F, 1.0F};
+  /// The specular color texture (sRGB color), multiplied with `color_factor`.
+  std::optional<TextureRef> color_texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const SpecularData &, const SpecularData &) = default;
+};
+
 /// A minimal glTF metallic-roughness material. Defaults are the glTF defaults.
 /// All factors are linear. Texture images carry their own color
 /// interpretation (ImageData::interpretation); a model does not repeat it.
@@ -174,6 +194,15 @@ struct MaterialData {
   float alpha_cutoff = 0.5F;
   /// Whether back faces are rendered too.
   bool double_sided = false;
+
+  /// The index of refraction (glTF `KHR_materials_ior`, #476). Empty means the extension is not
+  /// used, which glTF defines as 1.5; a consumer reads `ior.value_or(1.5F)`. When the extension is
+  /// present without a value the decoder stores 1.5 explicitly, so presence is kept. Finite and at
+  /// least 1 (`invalid_material_value`).
+  std::optional<float> ior;
+  /// `KHR_materials_specular` (#476); empty means the extension is not used (the glTF defaults
+  /// are those of `SpecularData`). Kept, but without effect, on an `unlit` material.
+  std::optional<SpecularData> specular;
 
   /// Materials are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const MaterialData &, const MaterialData &) = default;
