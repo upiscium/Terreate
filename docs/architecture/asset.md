@@ -511,6 +511,17 @@ Terreate:   scene -> node -> ModelMesh -> ModelPrimitive -> MeshData + material
 - The hierarchy is a forest: a node has at most one parent, and `scenes[i].roots` lists parentless nodes.
   A node that no scene reaches is valid.
 
+### Lights
+
+`ModelData::lights` holds punctual lights (glTF `KHR_lights_punctual`, #476) and a node places one with
+`ModelNode::light`. A `LightData` has a `type` (`directional`, `point`, `spot`), a linear RGB `color` (each component in 0..1,
+default white), an `intensity` (lux for a directional light, candela for point and spot lights; at least 0, default 1), an
+optional `range` (above 0; none means no limit; a directional light has none) and, for a spot light, `inner_cone_angle`
+(default 0) and `outer_cone_angle` (default pi/4) in radians with `0 <= inner < outer <= pi/2`. A light shines along the
+**negative Z axis of its node**; the node's world transform orients and places it. Bad values are
+`ModelDataError::invalid_light_value`, a node naming a missing light is `index_out_of_range`; nothing is clamped. The data holds
+no shadow, falloff or shading model: how a light is evaluated is the consumer's.
+
 ### Materials
 
 `MaterialData` is the glTF 2.0 metallic-roughness model, with the glTF defaults: `base_color_factor` and

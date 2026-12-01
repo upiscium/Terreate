@@ -240,9 +240,48 @@ struct ModelNode {
   /// Several nodes may name the same mesh (instancing). This is the glTF
   /// node.mesh; no node is invented per primitive.
   std::optional<std::size_t> mesh;
+  /// Index into ModelData::lights of the light this node carries, or none (#476). The light shines
+  /// along the negative Z axis of the node.
+  std::optional<std::size_t> light;
 
   /// Nodes are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const ModelNode &, const ModelNode &) = default;
+};
+
+/// The kind of a punctual light (glTF `KHR_lights_punctual`, #476).
+enum class LightType : std::uint8_t {
+  /// Infinitely far, parallel rays; `intensity` is in lux.
+  directional,
+  /// Emits in all directions from the node origin; `intensity` is in candela.
+  point,
+  /// Emits in a cone from the node origin; `intensity` is in candela.
+  spot,
+};
+
+/// A punctual light (glTF `KHR_lights_punctual`, #476): a CPU-side description with no GPU object.
+/// A node places it (ModelNode::light); it shines along the **negative Z axis of the node**, which
+/// the node's world transform orients. All values are in glTF units and linear color.
+struct LightData {
+  /// A name for humans; may be empty.
+  std::string name;
+  /// The kind of light. glTF has no default, so a decoder always sets it.
+  LightType type = LightType::point;
+  /// Linear RGB color, each component in 0..1.
+  std::array<float, 3> color{1.0F, 1.0F, 1.0F};
+  /// The brightness: lux for a directional light, candela for point and spot lights. Finite and at
+  /// least 0.
+  float intensity = 1.0F;
+  /// The distance at which a point or spot light stops contributing, or none for no limit. Finite
+  /// and above 0. A directional light has none.
+  std::optional<float> range;
+  /// Spot only: the angle from the axis where the falloff begins, in radians; at least 0 and below
+  /// `outer_cone_angle`.
+  float inner_cone_angle = 0.0F;
+  /// Spot only: the angle from the axis where the light ends, in radians; above 0 and at most pi/2.
+  float outer_cone_angle = 0.78539816339744830962F;
+
+  /// Lights are equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const LightData &, const LightData &) = default;
 };
 
 /// A scene: the root nodes to place.
@@ -269,7 +308,8 @@ struct ModelScene {
 ///
 /// The space is right-handed with +Y up, like MeshData, and matrices are
 /// column-major as in glTF. Animation, skins, cameras and lights are not
-/// represented: a decoder that meets them lists them in `unsupported`.
+/// represented, except punctual lights (`lights`, #476): a decoder that meets the others lists them
+/// in `unsupported`.
 struct ModelData {
   /// The geometry; each entry is one glTF primitive's worth of vertex data.
   std::vector<MeshData> meshes;
@@ -286,6 +326,8 @@ struct ModelData {
   std::vector<TextureData> textures;
   /// The materials.
   std::vector<MaterialData> materials;
+  /// The punctual lights (#476); nodes refer to them through ModelNode::light.
+  std::vector<LightData> lights;
   /// The node hierarchy, in no required order.
   std::vector<ModelNode> nodes;
   /// The scenes.
@@ -337,6 +379,9 @@ enum class ModelDataError : std::uint8_t {
   invalid_unsupported_entry,
   /// A ModelMesh lists no primitive.
   empty_model_mesh,
+  /// A light value is not finite or is out of range: color outside 0..1, a negative intensity, a
+  /// range that is not above 0, or spot cone angles that are not 0 <= inner < outer <= pi/2 (#476).
+  invalid_light_value,
 };
 
 /// The category of ModelDataError codes (name "terreate.asset.model_data").

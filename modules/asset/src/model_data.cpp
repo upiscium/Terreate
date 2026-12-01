@@ -45,6 +45,8 @@ public:
       return "an unsupported-feature entry has an empty kind";
     case ModelDataError::empty_model_mesh:
       return "a model mesh lists no primitive";
+    case ModelDataError::invalid_light_value:
+      return "a light value is not finite or is out of range";
     }
     return "unknown ModelData error";
   }
@@ -107,6 +109,31 @@ terreate::Result<void> checkTextureRef(const ModelData &model, const std::option
         !finite(t.scale[0]) || !finite(t.scale[1]))
       return fail(ModelDataError::invalid_material_value,
                   at("materials", material) + "." + field + ".transform");
+  }
+  return {};
+}
+
+terreate::Result<void> checkLight(const LightData &l, std::size_t index) {
+  const std::string where = at("lights", index);
+  switch (l.type) {
+  case LightType::directional:
+  case LightType::point:
+  case LightType::spot:
+    break;
+  default:
+    return fail(ModelDataError::invalid_enum, where + ".type");
+  }
+  if (!allInUnit(l.color))
+    return fail(ModelDataError::invalid_light_value, where + ".color");
+  if (!finite(l.intensity) || l.intensity < 0.0F)
+    return fail(ModelDataError::invalid_light_value, where + ".intensity");
+  if (l.range && (!finite(*l.range) || !(*l.range > 0.0F)))
+    return fail(ModelDataError::invalid_light_value, where + ".range");
+  if (l.type == LightType::spot) {
+    constexpr float half_pi = 1.57079632679489661923F;
+    if (!finite(l.inner_cone_angle) || !finite(l.outer_cone_angle) || l.inner_cone_angle < 0.0F ||
+        !(l.outer_cone_angle > l.inner_cone_angle) || l.outer_cone_angle > half_pi)
+      return fail(ModelDataError::invalid_light_value, where + ".cone angles");
   }
   return {};
 }
@@ -194,6 +221,10 @@ terreate::Result<void> checkNodes(const ModelData &model, std::vector<std::uint8
       return fail(ModelDataError::index_out_of_range,
                   at("nodes", i) + ".mesh " + std::to_string(*node.mesh) + " is not below " +
                       std::to_string(model.model_meshes.size()) + " model_meshes");
+    if (node.light && *node.light >= model.lights.size())
+      return fail(ModelDataError::index_out_of_range,
+                  at("nodes", i) + ".light " + std::to_string(*node.light) + " is not below " +
+                      std::to_string(model.lights.size()) + " lights");
     if (auto r = checkTransform(node.transform, i); !r)
       return r;
     for (const std::size_t child : node.children) {
@@ -352,6 +383,9 @@ auto validate(const ModelData &model) -> terreate::Result<void> {
   }
   for (std::size_t i = 0; i < model.materials.size(); ++i)
     if (auto r = checkMaterial(model, i); !r)
+      return r;
+  for (std::size_t i = 0; i < model.lights.size(); ++i)
+    if (auto r = checkLight(model.lights[i], i); !r)
       return r;
   for (std::size_t i = 0; i < model.primitives.size(); ++i) {
     const ModelPrimitive &p = model.primitives[i];
