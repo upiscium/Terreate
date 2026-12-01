@@ -79,14 +79,24 @@ template <std::ranges::contiguous_range Range>
 }
 
 /// Bounded Phase B: 2D, sample-count 1, one layer per operation, with explicit
-/// VkBufferImageCopy2 texel pitch and mip/extent, for these uncompressed
-/// single-plane color formats: R8, R8G8 and R8G8B8A8 as UNORM and SRGB, R16,
-/// R16G16 and R16G16B16A16 UNORM, and R32, R32G32 and R32G32B32A32 SFLOAT. The
-/// texel size comes from the Vulkan-Hpp format traits; compressed, multi-plane,
-/// 3D, depth/stencil, packed and integer formats stay refused.
+/// VkBufferImageCopy2 pitch and mip/extent, for these color formats:
+/// - uncompressed single-plane: R8, R8G8 and R8G8B8A8 as UNORM and SRGB, R16, R16G16 and
+///   R16G16B16A16 UNORM, and R32, R32G32 and R32G32B32A32 SFLOAT (a block is one texel, its size
+///   from the Vulkan-Hpp format traits);
+/// - block-compressed with 4x4 blocks (#325): BC1 RGB, BC3, BC7, ETC2 RGB8 and ETC2 RGBA8 (UNORM
+/// and
+///   SRGB), ASTC 4x4 (UNORM and SRGB), BC4 UNORM and BC5 UNORM. The allow-list is explicit: other
+///   compressed formats stay refused.
+/// Multi-plane, 3D, depth/stencil, packed and integer formats stay refused.
+/// For a block format the footprint is counted in blocks: the number of blocks covering the region
+/// (`ceil(extent / block extent)` per axis) times the block size, with `bufferRowLength` and
+/// `bufferImageHeight` in texels and multiples of the block extent. A region starts on a block
+/// boundary and has a whole number of blocks per axis unless it reaches the end of the mip level
+/// (a 5x3 level is one region of 2x1 blocks). The staging offset is a multiple of the block size
+/// (the texel size when uncompressed) and of 4.
 /// The input region's bufferOffset must be zero: prepare assigns its own
-/// staging offset, a multiple of the texel size and of 4. The byte span must
-/// have exactly the footprint in texels times the texel size. No image layout
+/// staging offset. The byte span must have exactly the footprint in blocks
+/// (texels when uncompressed) times the block (texel) size. No image layout
 /// transition is invented or recorded.
 /// Destination is borrowed and must survive recording + all GPU use.
 struct ImageUploadItem {
@@ -182,12 +192,11 @@ private:
       -> terreate::Result<PreparedUploadBatch>;
 };
 
-/// Validates Buffer and bounded RGBA8 Image regions and exact Image byte
-/// footprints before allocating. Staging offsets are generated explicitly.
-/// Copies every byte span into one host-visible VMA staging Buffer and performs
-/// explicit map -> copy -> flush -> unmap; no input span is retained.
-/// Native Buffer creation, mapping and flush failures propagate unchanged;
-/// caller-owned targets are never modified and no GPU work is recorded.
+/// Validates Buffer and bounded Image regions (uncompressed and block-compressed) and exact Image
+/// byte footprints before allocating. Staging offsets are generated explicitly. Copies every byte
+/// span into one host-visible VMA staging Buffer and performs explicit map -> copy -> flush ->
+/// unmap; no input span is retained. Native Buffer creation, mapping and flush failures propagate
+/// unchanged; caller-owned targets are never modified and no GPU work is recorded.
 [[nodiscard]] auto prepareUploadBatch(const Allocator &allocator,
                                       const UploadBatchDescription &description)
     -> terreate::Result<PreparedUploadBatch>;
