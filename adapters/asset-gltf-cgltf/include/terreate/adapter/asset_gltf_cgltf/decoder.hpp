@@ -35,6 +35,11 @@
 /// `EXT_meshopt_compression` (or `KHR_meshopt_compression`) is decoded by one more such callable
 /// (`MeshoptDecoderView`; the meshoptimizer Adapter's `decodeMeshoptBuffer` can be wrapped as it).
 ///
+/// A texture whose source is a KTX2 file (`KHR_texture_basisu`) is only parsed (`asset::parseKtx2`)
+/// into `ModelData::compressed_images`, never transcoded, so the extension needs no decoder and may
+/// be required; the application transcodes it with the Basis Universal Adapter (#325). This
+/// Adapter depends neither on that Adapter nor on Basis Universal.
+///
 /// Supported: scenes, nodes (TRS or matrix) and the hierarchy, meshes and primitives
 /// (POSITION, NORMAL, TANGENT, TEXCOORD_n, COLOR_n, indices, every glTF mode: points, lines,
 /// line strip, line loop (closed into a line strip), triangles, triangle strip and triangle fan),

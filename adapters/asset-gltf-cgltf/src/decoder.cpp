@@ -64,10 +64,14 @@ constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
 constexpr std::string_view mesh_quantization_extension_name = "KHR_mesh_quantization";
 // KHR_lights_punctual (#476): the lights and the nodes that carry them are read into `ModelData`.
 constexpr std::string_view lights_punctual_extension_name = "KHR_lights_punctual";
+// KHR_texture_basisu (#325, #476): a texture may name a KTX2 file as its source. The Adapter only
+// parses the container (asset::parseKtx2) and keeps it in `ModelData::compressed_images`; it never
+// transcodes, so the extension is accepted without any decoder, also when it is required.
+constexpr std::string_view texture_basisu_extension_name = "KHR_texture_basisu";
 constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
          name == unlit_extension_name || name == mesh_quantization_extension_name ||
-         name == lights_punctual_extension_name;
+         name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
 constexpr std::uint32_t glb_magic = 0x46546C67U;      // "glTF"
@@ -743,6 +747,29 @@ struct ImageUse {
   std::string first_use;
 };
 
+// How the material slots use a KHR_texture_basisu source: the first slot that wants sRGB and the
+// first that wants linear data (a normal map counts as linear), kept as paths for the diagnostic.
+struct CompressedUse {
+  std::string srgb_use;
+  std::string linear_use;
+};
+
+// The bytes of one glTF image, wherever they live. `view()` is valid while this object is.
+struct ImageBytes {
+  asset::ResolvedResource resolved;
+  std::vector<std::byte> embedded;
+  bool is_embedded = false;
+  // Set for a buffer view: the bytes stay in their buffer.
+  std::optional<asset::ByteView> borrowed;
+  asset::SourceIdentity identity;
+
+  [[nodiscard]] auto view() const noexcept -> asset::ByteView {
+    if (borrowed)
+      return *borrowed;
+    return is_embedded ? asset::ByteView{embedded} : resolved.bytes();
+  }
+};
+
 class Decoder {
 public:
   Decoder(const asset::DecodeInput &input, asset::ResourceResolverView resolver,
@@ -771,6 +798,7 @@ private:
   auto buildNodes() -> terreate::Result<void>;
   auto buildLights() -> terreate::Result<void>;
   auto buildTextures() -> terreate::Result<void>;
+  auto buildCompressedImages() -> terreate::Result<void>;
   auto buildImages() -> terreate::Result<void>;
   void buildSource();
 
@@ -809,6 +837,7 @@ private:
       -> terreate::Result<asset::ResolvedResource>;
   auto loadDataUri(const char *uri, const std::string &path)
       -> terreate::Result<std::vector<std::byte>>;
+  auto loadImageBytes(std::size_t index) -> terreate::Result<ImageBytes>;
   auto decodeImage(std::size_t index, asset::ColorInterpretation interpretation)
       -> terreate::Result<asset::ImageData>;
 
@@ -831,6 +860,17 @@ private:
   std::map<std::size_t, std::vector<std::byte>> meshopt_views_;
   std::vector<std::optional<std::size_t>> model_mesh_of_;
   std::vector<ImageUse> image_use_;
+  // KHR_texture_basisu, all by glTF image index. `compressed_use_` records how the material slots
+  // use a KTX2 source; `compressed_of_` is the index into ModelData::compressed_images (one per
+  // glTF image, in order of first use by a texture); `fallback_only_` marks an image that is only
+  // the PNG/JPEG fallback of textures that also have a KTX2 source; `image_of_` is the index into
+  // ModelData::images (none for a KTX2 source and for a skipped fallback).
+  std::vector<CompressedUse> compressed_use_;
+  std::vector<std::optional<std::size_t>> compressed_of_;
+  std::vector<std::size_t> compressed_images_order_;
+  std::vector<bool> fallback_referenced_;
+  std::vector<bool> plain_referenced_;
+  std::vector<std::optional<std::size_t>> image_of_;
   std::uint64_t decoded_bytes_ = 0;
   std::uint64_t embedded_bytes_ = 0;
   // Whether the file lists KHR_mesh_quantization in extensionsUsed: only then are integer
@@ -2074,6 +2114,14 @@ auto Decoder::textureRef(const cgltf_texture_view &view, asset::ColorInterpretat
                           indexPath("images", image)});
     }
   }
+  if (view.texture->basisu_image != nullptr) {
+    const auto image = static_cast<std::size_t>(view.texture->basisu_image - gltf_->images);
+    CompressedUse &compressed_use = compressed_use_[image];
+    std::string &slot = use == asset::ColorInterpretation::srgb ? compressed_use.srgb_use
+                                                                : compressed_use.linear_use;
+    if (slot.empty())
+      slot = path;
+  }
   asset::TextureRef reference{texture, static_cast<std::uint32_t>(view.texcoord), std::nullopt};
   if (view.has_transform != 0) {
     // KHR_texture_transform (#476): the transform is kept as it is; an own texCoord replaces the
@@ -2096,6 +2144,7 @@ auto Decoder::textureRef(const cgltf_texture_view &view, asset::ColorInterpretat
 
 auto Decoder::buildMaterials() -> terreate::Result<void> {
   image_use_.assign(gltf_->images_count, ImageUse{});
+  compressed_use_.assign(gltf_->images_count, CompressedUse{});
   model_.materials.reserve(gltf_->materials_count);
   for (std::size_t i = 0; i < gltf_->materials_count; ++i) {
     const cgltf_material &material = gltf_->materials[i];
@@ -2219,21 +2268,80 @@ auto Decoder::buildLights() -> terreate::Result<void> {
   return {};
 }
 
+// Textures: each has a PNG/JPEG source (`source`), a KTX2 source (`KHR_texture_basisu`) or both.
+// This step only records the glTF image indices (the texture's `image` is a glTF index until
+// buildImages maps it to an index into ModelData::images) and which images play which role.
 auto Decoder::buildTextures() -> terreate::Result<void> {
+  const std::size_t image_count = gltf_->images_count;
+  compressed_of_.assign(image_count, std::nullopt);
+  fallback_referenced_.assign(image_count, false);
+  plain_referenced_.assign(image_count, false);
   model_.textures.reserve(gltf_->textures_count);
   for (std::size_t i = 0; i < gltf_->textures_count; ++i) {
     const cgltf_texture &texture = gltf_->textures[i];
-    if (texture.image == nullptr)
+    const bool has_image = texture.image != nullptr;
+    const bool has_compressed = texture.has_basisu != 0 && texture.basisu_image != nullptr;
+    if (!has_image && !has_compressed)
       return fail(GltfDecodeError::invalid_resource,
                   indexPath("textures", i) +
-                      " has no image source (an extension texture source is not supported)");
+                      " has no image source (a texture source that only an extension other than "
+                      "KHR_texture_basisu names is not supported)");
     asset::TextureData out;
-    out.image = static_cast<std::size_t>(texture.image - gltf_->images);
+    if (has_image) {
+      const auto image = static_cast<std::size_t>(texture.image - gltf_->images);
+      out.image = image;
+      (has_compressed ? fallback_referenced_ : plain_referenced_)[image] = true;
+    }
+    if (has_compressed) {
+      const auto image = static_cast<std::size_t>(texture.basisu_image - gltf_->images);
+      if (!compressed_of_[image]) {
+        compressed_of_[image] = compressed_images_order_.size();
+        compressed_images_order_.push_back(image);
+      }
+      out.compressed_image = compressed_of_[image];
+    }
     if (texture.sampler != nullptr)
       out.sampler = static_cast<std::size_t>(texture.sampler - gltf_->samplers);
     model_.textures.push_back(out);
   }
+  for (std::size_t i = 0; i < image_count; ++i)
+    if (compressed_of_[i] && (fallback_referenced_[i] || plain_referenced_[i]))
+      return fail(GltfDecodeError::invalid_resource,
+                  indexPath("images", i) +
+                      " is the KHR_texture_basisu source of one texture and the source of another "
+                      "(a KTX2 file is not a PNG or JPEG source)");
   return {};
+}
+
+auto Decoder::loadImageBytes(std::size_t index) -> terreate::Result<ImageBytes> {
+  const cgltf_image &image = gltf_->images[index];
+  const std::string where = indexPath("images", index);
+  ImageBytes out;
+  out.identity.name = input_.source.name + "#" + where;
+  out.identity.base = input_.source.base;
+  if (image.uri != nullptr) {
+    if (options_.embedded_data_uris && isDataUri(image.uri)) {
+      auto decoded = loadDataUri(image.uri, where + ".uri");
+      if (!decoded)
+        return std::unexpected(std::move(decoded.error()));
+      out.embedded = std::move(*decoded);
+      out.is_embedded = true;
+    } else {
+      auto loaded = loadExternal(image.uri, asset::ResourceKind::image, std::nullopt, where);
+      if (!loaded)
+        return std::unexpected(std::move(loaded.error()));
+      out.resolved = std::move(*loaded);
+      out.identity = out.resolved.identity();
+    }
+  } else if (image.buffer_view != nullptr) {
+    auto view = viewBytes(image.buffer_view, where);
+    if (!view)
+      return std::unexpected(std::move(view.error()));
+    out.borrowed = *view;
+  } else {
+    return fail(GltfDecodeError::invalid_resource, where + " has neither a uri nor a bufferView");
+  }
+  return out;
 }
 
 auto Decoder::decodeImage(std::size_t index, asset::ColorInterpretation interpretation)
@@ -2244,38 +2352,12 @@ auto Decoder::decodeImage(std::size_t index, asset::ColorInterpretation interpre
     return fail(GltfDecodeError::missing_image_decoder,
                 where + " has to be decoded and no image decoder is bound");
 
-  asset::ResolvedResource resolved;
-  std::vector<std::byte> embedded;
-  Bytes bytes;
-  asset::SourceIdentity identity;
-  identity.name = input_.source.name + "#" + where;
-  identity.base = input_.source.base;
-  if (image.uri != nullptr) {
-    if (options_.embedded_data_uris && isDataUri(image.uri)) {
-      auto decoded = loadDataUri(image.uri, where + ".uri");
-      if (!decoded)
-        return std::unexpected(std::move(decoded.error()));
-      embedded = std::move(*decoded);
-      bytes = embedded;
-    } else {
-      auto loaded = loadExternal(image.uri, asset::ResourceKind::image, std::nullopt, where);
-      if (!loaded)
-        return std::unexpected(std::move(loaded.error()));
-      resolved = std::move(*loaded);
-      bytes = resolved.bytes();
-      identity = resolved.identity();
-    }
-  } else if (image.buffer_view != nullptr) {
-    auto view = viewBytes(image.buffer_view, where);
-    if (!view)
-      return std::unexpected(std::move(view.error()));
-    bytes = *view;
-  } else {
-    return fail(GltfDecodeError::invalid_resource, where + " has neither a uri nor a bufferView");
-  }
+  auto loaded = loadImageBytes(index);
+  if (!loaded)
+    return std::unexpected(std::move(loaded.error()));
 
   ImageDecodeRequest request;
-  request.input = asset::DecodeInput{bytes, std::move(identity)};
+  request.input = asset::DecodeInput{loaded->view(), std::move(loaded->identity)};
   request.mime_type = text(image.mime_type);
   request.interpretation = interpretation;
   request.limits = options_.limits;
@@ -2313,9 +2395,103 @@ auto Decoder::decodeImage(std::size_t index, asset::ColorInterpretation interpre
   return decoded;
 }
 
+auto supercompressionName(asset::Ktx2Supercompression value) -> std::string_view {
+  switch (value) {
+  case asset::Ktx2Supercompression::none:
+    return "none";
+  case asset::Ktx2Supercompression::basis_lz:
+    return "basis_lz";
+  case asset::Ktx2Supercompression::zstd:
+    return "zstd";
+  case asset::Ktx2Supercompression::zlib:
+    return "zlib";
+  }
+  return "unknown";
+}
+
+auto formatClassName(const asset::CompressedImageSource &source) -> std::string {
+  switch (source.color_model) {
+  case asset::Ktx2ColorModel::etc1s:
+    return "basis etc1s";
+  case asset::Ktx2ColorModel::uastc:
+    return "basis uastc";
+  case asset::Ktx2ColorModel::rgbsda:
+  case asset::Ktx2ColorModel::other:
+    break;
+  }
+  return "vk_format " + std::to_string(source.vk_format);
+}
+
+// The KHR_texture_basisu sources: each is loaded like any image resource, charged against the
+// decoded-size budget, and its KTX2 container parsed (not transcoded) into
+// ModelData::compressed_images, in the order of `compressed_images_order_`.
+auto Decoder::buildCompressedImages() -> terreate::Result<void> {
+  model_.compressed_images.reserve(compressed_images_order_.size());
+  for (const std::size_t index : compressed_images_order_) {
+    const cgltf_image &image = gltf_->images[index];
+    const std::string where = indexPath("images", index);
+    const std::string mime = text(image.mime_type);
+    if (mime != "image/ktx2" && (!mime.empty() || image.uri == nullptr))
+      reporter_.note(Note{asset::DecodeSeverity::warning, "gltf.compressed_image.mime_type",
+                          where + " is a KHR_texture_basisu source and its mimeType is " +
+                              (mime.empty() ? std::string{"missing"} : "'" + mime + "'") +
+                              ", not 'image/ktx2'; it is read as KTX2",
+                          where});
+    auto loaded = loadImageBytes(index);
+    if (!loaded)
+      return std::unexpected(std::move(loaded.error()));
+    const asset::ByteView bytes = loaded->view();
+    if (auto charged = charge(bytes.size(), where); !charged)
+      return std::unexpected(std::move(charged.error()));
+    auto parsed =
+        asset::parseKtx2(asset::DecodeInput{bytes, std::move(loaded->identity)}, options_.limits);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    const asset::CompressedImageSource &source = *parsed;
+    reporter_.note(Note{
+        asset::DecodeSeverity::info, "gltf.compressed_image",
+        where + " is a KTX2 file kept as it is (" + formatClassName(source) + ", " +
+            std::to_string(source.extent.width) + "x" + std::to_string(source.extent.height) +
+            ", " + std::to_string(source.levels.size()) + " level(s), supercompression " +
+            std::string{supercompressionName(source.supercompression)} + "); it is not transcoded",
+        where});
+    const CompressedUse &use = compressed_use_[index];
+    const bool srgb = source.transfer_function == 2;
+    const bool linear = source.transfer_function == 1;
+    const std::string &conflicting = srgb ? use.linear_use : use.srgb_use;
+    if ((srgb || linear) && !conflicting.empty()) {
+      std::string message = where;
+      message += srgb ? " says it is srgb and " : " says it is linear and ";
+      message += conflicting;
+      message += srgb ? " uses it as linear data" : " uses it as srgb color";
+      message += "; the file is kept as it is";
+      reporter_.note(Note{asset::DecodeSeverity::warning,
+                          "gltf.compressed_image.interpretation_mismatch", std::move(message),
+                          where});
+    }
+    model_.compressed_images.push_back(std::move(*parsed));
+  }
+  return {};
+}
+
+// The images for the image decoder. A KTX2 source never goes to it. A PNG/JPEG image that only
+// serves as the fallback of KHR_texture_basisu textures is skipped, and reported, when no image
+// decoder is bound (the file still decodes, with the compressed sources); every other image needs
+// the decoder as before. Afterwards the textures' glTF image indices become model indices.
 auto Decoder::buildImages() -> terreate::Result<void> {
   model_.images.reserve(gltf_->images_count);
+  image_of_.assign(gltf_->images_count, std::nullopt);
   for (std::size_t i = 0; i < gltf_->images_count; ++i) {
+    if (compressed_of_[i])
+      continue;
+    if (!image_decoder_ && fallback_referenced_[i] && !plain_referenced_[i]) {
+      reporter_.unsupported(
+          Finding{"image-fallback", indexPath("images", i),
+                  "the fallback image of a KHR_texture_basisu texture is not decoded because no "
+                  "image decoder is bound; the textures keep their compressed image only",
+                  indexPath("images", i)});
+      continue;
+    }
     asset::ColorInterpretation interpretation = asset::ColorInterpretation::srgb;
     const auto &use = image_use_[i].interpretation;
     if (use.has_value()) {
@@ -2329,8 +2505,12 @@ auto Decoder::buildImages() -> terreate::Result<void> {
     auto image = decodeImage(i, interpretation);
     if (!image)
       return std::unexpected(std::move(image.error()));
+    image_of_[i] = model_.images.size();
     model_.images.push_back(std::move(*image));
   }
+  for (asset::TextureData &texture : model_.textures)
+    if (texture.image)
+      texture.image = image_of_[texture.image.value()];
   return {};
 }
 
@@ -2459,6 +2639,8 @@ auto Decoder::run() -> terreate::Result<GltfDecodeResult> {
   if (auto step = buildNodes(); !step)
     return std::unexpected(std::move(step.error()));
   if (auto step = buildTextures(); !step)
+    return std::unexpected(std::move(step.error()));
+  if (auto step = buildCompressedImages(); !step)
     return std::unexpected(std::move(step.error()));
   if (auto step = buildImages(); !step)
     return std::unexpected(std::move(step.error()));

@@ -47,6 +47,8 @@ public:
       return "a model mesh lists no primitive";
     case ModelDataError::invalid_light_value:
       return "a light value is not finite or is out of range";
+    case ModelDataError::texture_without_source:
+      return "a texture has neither an image nor a compressed image";
     }
     return "unknown ModelData error";
   }
@@ -372,10 +374,18 @@ auto validate(const ModelData &model) -> terreate::Result<void> {
   }
   for (std::size_t i = 0; i < model.textures.size(); ++i) {
     const TextureData &t = model.textures[i];
-    if (t.image >= model.images.size())
+    if (t.image && *t.image >= model.images.size())
       return fail(ModelDataError::index_out_of_range,
-                  at("textures", i) + ".image " + std::to_string(t.image) + " is not below " +
+                  at("textures", i) + ".image " + std::to_string(*t.image) + " is not below " +
                       std::to_string(model.images.size()) + " images");
+    if (t.compressed_image && *t.compressed_image >= model.compressed_images.size())
+      return fail(ModelDataError::index_out_of_range,
+                  at("textures", i) + ".compressed_image " + std::to_string(*t.compressed_image) +
+                      " is not below " + std::to_string(model.compressed_images.size()) +
+                      " compressed images");
+    if (!t.image && !t.compressed_image)
+      return fail(ModelDataError::texture_without_source,
+                  at("textures", i) + " has neither an image nor a compressed image");
     if (t.sampler && *t.sampler >= model.samplers.size())
       return fail(ModelDataError::index_out_of_range,
                   at("textures", i) + ".sampler " + std::to_string(*t.sampler) + " is not below " +

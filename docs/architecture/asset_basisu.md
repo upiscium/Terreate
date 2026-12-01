@@ -5,7 +5,7 @@
 chooses (`asset::CompressedImageData`). Its header is `<terreate/adapter/asset_basisu/transcoder.hpp>`. The backend is
 the transcoder of [Basis Universal](https://github.com/BinomialLLC/basis_universal) (Apache-2.0), a private
 implementation detail. It is step 2 of the compressed texture work of #325 (step 1 is the KTX2 parser of Asset;
-Integration upload is step 3 (`planCompressedImageUpload` in the [Asset-Graphics Integration](asset_graphics.md), part 3); glTF `KHR_texture_basisu` comes later, #476).
+Integration upload is step 3 (`planCompressedImageUpload` in the [Asset-Graphics Integration](asset_graphics.md), part 3); glTF `KHR_texture_basisu` is step 4: the [glTF Adapter](asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter) parses the KTX2 files into `ModelData::compressed_images` and the application transcodes them with this Adapter).
 
 ## The two stages and who decides what
 

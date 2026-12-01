@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <terreate/asset/image_data.hpp>
+#include <terreate/asset/ktx2.hpp>
 #include <terreate/asset/mesh_data.hpp>
 #include <terreate/core/result.hpp>
 
@@ -62,16 +63,26 @@ struct SamplerData {
   [[nodiscard]] friend bool operator==(const SamplerData &, const SamplerData &) = default;
 };
 
-/// A texture: an image with an optional sampler. Indices are into
-/// ModelData::images and ModelData::samplers.
+/// A texture: up to two image sources and an optional sampler. Indices are into
+/// ModelData::images, ModelData::compressed_images and ModelData::samplers.
+///
+/// A valid texture has at least one source: `image`, `compressed_image`, or both. With both (a glTF
+/// texture that has a PNG/JPEG source and a `KHR_texture_basisu` KTX2 source), the file offers the
+/// image as the fallback and the compressed source as the preferred one; which to use is the
+/// application's choice (a GPU that supports a block-compressed format takes the compressed source,
+/// any other takes the image). A texture whose only source is a compressed image has no
+/// `ImageData`: using it needs an explicit transcode step (#325).
 struct TextureData {
-  /// Index into ModelData::images.
-  std::size_t image = 0;
+  /// Index into ModelData::images, or none when the texture has only a compressed source (or when
+  /// the decoder did not decode the fallback image, which it reports in `unsupported`).
+  std::optional<std::size_t> image;
   /// Index into ModelData::samplers, or none for the consumer's default
   /// sampling.
   std::optional<std::size_t> sampler;
+  /// Index into ModelData::compressed_images, or none. The KTX2 file is parsed, not transcoded.
+  std::optional<std::size_t> compressed_image;
 
-  /// Textures are equal when image and sampler are equal.
+  /// Textures are equal when image, sampler and compressed_image are equal.
   [[nodiscard]] friend bool operator==(const TextureData &, const TextureData &) = default;
 };
 
@@ -320,9 +331,13 @@ struct ModelData {
   std::vector<ModelMesh> model_meshes;
   /// The decoded images.
   std::vector<ImageData> images;
+  /// The compressed images (#325): KTX2 files that were parsed, not transcoded, for example the
+  /// `KHR_texture_basisu` sources of a glTF. A texture refers to one through
+  /// TextureData::compressed_image; the application picks a GPU format and transcodes.
+  std::vector<CompressedImageSource> compressed_images;
   /// The sampler descriptions.
   std::vector<SamplerData> samplers;
-  /// The textures: an image with an optional sampler.
+  /// The textures: an image and/or a compressed image, with an optional sampler.
   std::vector<TextureData> textures;
   /// The materials.
   std::vector<MaterialData> materials;
@@ -382,6 +397,8 @@ enum class ModelDataError : std::uint8_t {
   /// A light value is not finite or is out of range: color outside 0..1, a negative intensity, a
   /// range that is not above 0, or spot cone angles that are not 0 <= inner < outer <= pi/2 (#476).
   invalid_light_value,
+  /// A texture has neither an image nor a compressed image (#325).
+  texture_without_source,
 };
 
 /// The category of ModelDataError codes (name "terreate.asset.model_data").
@@ -394,8 +411,9 @@ enum class ModelDataError : std::uint8_t {
 ///
 /// The invariants, checked in this order: every mesh and image is valid
 /// (reported as invalid_mesh or invalid_image, the inner error in the detail);
-/// sampler enumerators are declared values; every texture's image and sampler
-/// index is in range; every material has in-range finite factors, declared
+/// sampler enumerators are declared values; every texture's image, compressed image and sampler
+/// index (when set) is in range and the texture has an image or a compressed image
+/// (texture_without_source); every material has in-range finite factors, declared
 /// enumerators and in-range texture references; every primitive's mesh and
 /// material index is in range; every ModelMesh lists at least one primitive
 /// (empty_model_mesh) and every listed primitive index is in range; every

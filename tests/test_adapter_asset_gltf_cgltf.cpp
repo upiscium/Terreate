@@ -2228,7 +2228,326 @@ void lightsPunctual() {
         "a node that names a light that does not exist is refused");
 }
 
+// ---------------------------------------------------------------------------------------
+// #325, #476: KHR_texture_basisu. The Adapter parses the KTX2 container into
+// ModelData::compressed_images and never transcodes, so the extension needs no decoder.
+// ---------------------------------------------------------------------------------------
+
+void ktxPut32(Bytes &out, std::uint64_t at, std::uint32_t value) {
+  for (std::uint32_t i = 0; i < 4; ++i)
+    out[at + i] = static_cast<std::byte>((value >> (8U * i)) & 0xFFU);
+}
+void ktxPut64(Bytes &out, std::uint64_t at, std::uint64_t value) {
+  ktxPut32(out, at, static_cast<std::uint32_t>(value & 0xFFFFFFFFU));
+  ktxPut32(out, at + 4, static_cast<std::uint32_t>(value >> 32U));
+}
+
+// A hand-made KTX2 file (the builder of tests/test_asset_ktx2.cpp, reduced): an 80-byte header, a
+// level index, a 44-byte descriptor, 8 bytes of key/value data, BasisLZ global data and the levels.
+// Defaults: an 8x8 2D Basis ETC1S texture with four levels, sRGB.
+struct KtxSpec {
+  std::uint32_t width = 8;
+  std::uint32_t height = 8;
+  std::uint32_t levels = 4;
+  std::uint8_t transfer = 2; // 2 sRGB, 1 linear
+};
+
+Bytes makeKtx2(const KtxSpec &s) {
+  const std::uint32_t stored = s.levels == 0 ? 1U : s.levels;
+  const std::uint64_t dfd = 80 + 24ULL * stored;
+  const std::uint64_t kvd = dfd + 44;
+  const std::uint64_t sgd = kvd + 8;
+  std::uint64_t at = sgd + 12;
+  std::vector<std::uint64_t> offsets;
+  std::vector<std::uint64_t> lengths;
+  for (std::uint32_t i = 0; i < stored; ++i) {
+    offsets.push_back(at);
+    lengths.push_back(16ULL * (stored - i));
+    at += lengths.back();
+  }
+  Bytes out(at, std::byte{0});
+  const std::array<std::uint8_t, 12> id{0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32,
+                                        0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+  for (std::size_t i = 0; i < id.size(); ++i)
+    out[i] = static_cast<std::byte>(id[i]);
+  ktxPut32(out, 16, 1);
+  ktxPut32(out, 20, s.width);
+  ktxPut32(out, 24, s.height);
+  ktxPut32(out, 36, 1);
+  ktxPut32(out, 40, s.levels);
+  ktxPut32(out, 44, 1); // BasisLZ
+  ktxPut32(out, 48, static_cast<std::uint32_t>(dfd));
+  ktxPut32(out, 52, 44);
+  ktxPut32(out, 56, static_cast<std::uint32_t>(kvd));
+  ktxPut32(out, 60, 8);
+  ktxPut64(out, 64, sgd);
+  ktxPut64(out, 72, 12);
+  for (std::uint32_t i = 0; i < stored; ++i) {
+    ktxPut64(out, 80 + 24ULL * i, offsets[i]);
+    ktxPut64(out, 88 + 24ULL * i, lengths[i]);
+    ktxPut64(out, 96 + 24ULL * i, 0);
+    for (std::uint64_t k = 0; k < lengths[i]; ++k)
+      out[offsets[i] + k] =
+          static_cast<std::byte>((static_cast<std::uint64_t>(i) * 31U + k) & 0xFFU);
+  }
+  ktxPut32(out, dfd, 44);
+  ktxPut32(out, dfd + 4, 0);
+  ktxPut32(out, dfd + 8, 2U | (40U << 16U));
+  ktxPut32(out, dfd + 12,
+           163U /* ETC1S */ | (1U << 8U) | (static_cast<std::uint32_t>(s.transfer) << 16U));
+  ktxPut32(out, dfd + 16, 3U | (3U << 8U));
+  return out;
+}
+
+// A document with `textures` and `images` over the triangle; the KTX2 file is embedded as a data
+// URI of image 0 unless `images` is given.
+Doc basisuDoc(std::string_view textures, const std::string &images) {
+  Doc doc = triangleDoc(dataUri(triangleBin()));
+  doc.set("extensionsUsed", R"(["KHR_texture_basisu"])");
+  doc.set("textures", std::string{textures});
+  doc.set("images", images);
+  doc.set("materials", "[]");
+  return doc;
+}
+
+std::string ktxImage(const Bytes &file, const char *mime = "image/ktx2") {
+  return R"({"uri":")" + dataUri(file, "image/ktx2") + R"(","mimeType":")" + mime + R"("})";
+}
+
+constexpr const char *basisu_texture = R"({"extensions":{"KHR_texture_basisu":{"source":0}}})";
+
+void textureBasisu() {
+  const Bytes ktx = makeKtx2({});
+  const auto only = [&](Doc doc) {
+    doc.set("extensionsRequired", R"(["KHR_texture_basisu"])");
+    return decodeText(doc.str());
+  };
+
+  // A basisu-only texture, the extension required and no image decoder bound: accepted, parsed,
+  // kept, and not reported as unsupported.
+  const auto required =
+      only(basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx) + "]"));
+  if (decodesValid(required, "a required KHR_texture_basisu needs no decoder")) {
+    const auto &model = required->model;
+    check(model.images.empty() && model.compressed_images.size() == 1,
+          "no image, one compressed image");
+    check(model.textures.size() == 1 && !model.textures[0].image &&
+              model.textures[0].compressed_image == 0,
+          "the texture names its compressed image only");
+    const auto &source = model.compressed_images[0];
+    check(source.extent.width == 8 && source.extent.height == 8 && source.levels.size() == 4 &&
+              source.color_model == asset::Ktx2ColorModel::etc1s &&
+              source.supercompression == asset::Ktx2Supercompression::basis_lz && source.isSrgb() &&
+              source.data.size() == ktx.size() &&
+              std::equal(source.data.begin(), source.data.end(), ktx.begin()),
+          "the parsed container equals the file's content");
+    check(
+        !hasUnsupported(model, "extension") &&
+            !hasDiagnostic(*required, "gltf.unsupported.extension", asset::DecodeSeverity::warning),
+        "KHR_texture_basisu is applied, not unsupported");
+    check(hasDiagnostic(*required, "gltf.compressed_image", asset::DecodeSeverity::info),
+          "an info note per compressed image");
+    check(!hasDiagnostic(*required, "gltf.compressed_image.mime_type") &&
+              !hasDiagnostic(*required, "gltf.compressed_image.interpretation_mismatch"),
+          "no warning for a consistent file");
+  }
+
+  // The same through a bufferView source.
+  {
+    Bytes bin = triangleBin();
+    bin.insert(bin.end(), ktx.begin(), ktx.end());
+    Doc doc = basisuDoc("[" + std::string{basisu_texture} + "]",
+                        R"([{"bufferView":1,"mimeType":"image/ktx2"}])");
+    doc.set("bufferViews", R"([{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,)"
+                           R"("byteLength":)" +
+                               std::to_string(ktx.size()) + "}]");
+    doc.set("buffers", R"([{"byteLength":)" + std::to_string(bin.size()) + "}]");
+    const auto view = decode(makeGlb(doc.str(), bin));
+    if (decodesValid(view, "a KTX2 source in a buffer view"))
+      check(view->model.compressed_images.size() == 1 &&
+                view->model.compressed_images[0].data.size() == ktx.size(),
+            "the buffer view bytes are parsed");
+  }
+
+  // A fallback and a KTX2 source on one texture: both are kept, the image decoder sees only the
+  // fallback.
+  const std::string both_texture =
+      R"({"source":1,"extensions":{"KHR_texture_basisu":{"source":0}}})";
+  const std::string both_images = "[" + ktxImage(ktx) + R"(,{"uri":"data:image/png;base64,YWJj"}])";
+  StubImages images;
+  const auto both = decodeText(basisuDoc("[" + both_texture + "]", both_images).str(), {},
+                               ImageDecoderView::bind(images));
+  if (decodesValid(both, "a texture with a fallback and a KTX2 source")) {
+    const auto &model = both->model;
+    check(model.images.size() == 1 && model.compressed_images.size() == 1 &&
+              model.textures[0].image == 0 && model.textures[0].compressed_image == 0,
+          "both sources are kept");
+    check(images.seen.size() == 1 && images.seen[0].mime == "",
+          "only the fallback goes to the image decoder, the KTX2 file does not");
+  }
+
+  // Without an image decoder, an image that is only a fallback is skipped and named; the file
+  // still decodes with the KTX2 source.
+  const auto skipped = decodeText(basisuDoc("[" + both_texture + "]", both_images).str());
+  if (decodesValid(skipped, "a fallback-only image needs no image decoder")) {
+    const auto &model = skipped->model;
+    check(model.images.empty() && model.compressed_images.size() == 1 && !model.textures[0].image &&
+              model.textures[0].compressed_image == 0,
+          "the texture keeps its compressed image only");
+    check(hasUnsupported(model, "image-fallback", "/images/1") ||
+              hasUnsupported(model, "image-fallback"),
+          "the skipped fallback is a named finding");
+  }
+  // An image that is also used without a KTX2 source still needs the decoder.
+  failedWith(
+      decodeText(basisuDoc(R"([{"source":1,"extensions":{"KHR_texture_basisu":{"source":0}}},)"
+                           R"({"source":1}])",
+                           both_images)
+                     .str()),
+      GltfDecodeError::missing_image_decoder, "a plain image needs the image decoder");
+  // A model with an image no texture uses needs it too (as before).
+  failedWith(decodeText(basisuDoc("[" + std::string{basisu_texture} + "]",
+                                  "[" + ktxImage(ktx) + R"(,{"uri":"data:image/png;base64,YWJj"}])")
+                            .str()),
+             GltfDecodeError::missing_image_decoder, "an unreferenced image needs the decoder");
+
+  // A texture without any source, and one whose only source is another extension.
+  failedWith(decodeText(basisuDoc("[{}]", "[" + ktxImage(ktx) + "]").str()),
+             GltfDecodeError::invalid_resource, "a texture without a source");
+  failedWith(decodeText(basisuDoc(R"([{"extensions":{"KHR_texture_basisu":{}}}])",
+                                  "[" + ktxImage(ktx) + "]")
+                            .str()),
+             GltfDecodeError::invalid_resource, "a KHR_texture_basisu without a source");
+  Doc webp =
+      basisuDoc(R"([{"extensions":{"EXT_texture_webp":{"source":0}}}])", "[" + ktxImage(ktx) + "]");
+  webp.set("extensionsUsed", R"(["EXT_texture_webp"])");
+  failedWith(decodeText(webp.str()), GltfDecodeError::invalid_resource,
+             "a texture with only a WebP source is not supported");
+  webp.set("extensionsRequired", R"(["EXT_texture_webp"])");
+  failedWith(decodeText(webp.str()), GltfDecodeError::unsupported_required_extension,
+             "a required EXT_texture_webp is refused");
+  // A KTX2 source that is also a plain source.
+  failedWith(
+      decodeText(basisuDoc(R"([{"source":0,"extensions":{"KHR_texture_basisu":{"source":0}}}])",
+                           "[" + ktxImage(ktx) + "]")
+                     .str(),
+                 {}, ImageDecoderView::bind(images)),
+      GltfDecodeError::invalid_resource, "one image as a plain and a KTX2 source");
+
+  // Bad KTX2 bytes are refused with the parser's error, unchanged.
+  failedWith(
+      decodeText(basisuDoc("[" + std::string{basisu_texture} + "]",
+                           R"([{"uri":"data:image/ktx2;base64,YWJjZGVm","mimeType":"image/ktx2"}])")
+                     .str()),
+      asset::DecodeError::malformed_input, "bytes that are not KTX2");
+
+  // Truncations of a real file never succeed and never crash.
+  std::size_t truncated_ok = 0;
+  for (std::size_t length = 0; length < ktx.size(); length += 7) {
+    const Bytes cut(ktx.begin(), ktx.begin() + static_cast<std::ptrdiff_t>(length));
+    const auto result = decodeText(
+        basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(cut) + "]").str());
+    if (result.has_value())
+      ++truncated_ok;
+  }
+  check(truncated_ok == 0, "a truncated KTX2 file is refused");
+
+  // Limits: a declared extent above max_dimension / max_pixels, a huge declared extent, a decoded
+  // size budget below the file size.
+  GltfDecodeOptions options;
+  options.limits.max_dimension = 4;
+  failedWith(
+      decodeText(
+          basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx) + "]").str(), {},
+          {}, options),
+      asset::DecodeError::dimension_exceeded, "an extent above max_dimension");
+  options = {};
+  options.limits.max_pixels = 10;
+  failedWith(
+      decodeText(
+          basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx) + "]").str(), {},
+          {}, options),
+      asset::DecodeError::pixel_count_exceeded, "an extent above max_pixels");
+  const Bytes huge = makeKtx2({0x7FFFFFFFU, 0x7FFFFFFFU, 1, 2});
+  const auto huge_result = decodeText(
+      basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(huge) + "]").str());
+  check(!huge_result.has_value(), "a huge declared extent is refused by the default limits");
+  options = {};
+  options.max_decoded_bytes = ktx.size() - 1;
+  failedWith(
+      decodeText(
+          basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx) + "]").str(), {},
+          {}, options),
+      GltfDecodeError::decoded_size_exceeded, "the KTX2 bytes count against the budget");
+
+  // De-duplication: two textures with the same source share one compressed image; a second KTX2
+  // file is a second entry, in the order of first use.
+  const Bytes other = makeKtx2({16, 16, 1, 2});
+  const auto shared =
+      decodeText(basisuDoc("[" + std::string{basisu_texture} + "," + basisu_texture +
+                               R"(,{"extensions":{"KHR_texture_basisu":{"source":1}}}])",
+                           "[" + ktxImage(ktx) + "," + ktxImage(other) + "]")
+                     .str());
+  if (decodesValid(shared, "textures sharing a KTX2 source")) {
+    const auto &model = shared->model;
+    check(model.compressed_images.size() == 2 && model.textures[0].compressed_image == 0 &&
+              model.textures[1].compressed_image == 0 && model.textures[2].compressed_image == 1 &&
+              model.compressed_images[1].extent.width == 16,
+          "one entry per glTF image, in order of first use");
+  }
+
+  // The mime type: other than image/ktx2 is a warning, and the file is still read.
+  const auto mime = decodeText(
+      basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx, "image/png") + "]")
+          .str());
+  if (decodesValid(mime, "a KTX2 source with another mime type"))
+    check(hasDiagnostic(*mime, "gltf.compressed_image.mime_type", asset::DecodeSeverity::warning) &&
+              mime->model.compressed_images.size() == 1,
+          "a wrong mimeType is a warning and the file is kept");
+
+  // Interpretation: the descriptor says sRGB (the default of the builder), the slot says linear.
+  const auto slotDoc = [&](const Bytes &file, const std::string &material) {
+    Doc doc = basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(file) + "]");
+    doc.set("materials", "[" + material + "]");
+    return decodeText(doc.str());
+  };
+  const std::string normal = R"({"normalTexture":{"index":0}})";
+  const std::string color = R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})";
+  const auto srgb_normal = slotDoc(ktx, normal);
+  if (decodesValid(srgb_normal, "an sRGB KTX2 file as a normal map"))
+    check(hasDiagnostic(*srgb_normal, "gltf.compressed_image.interpretation_mismatch",
+                        asset::DecodeSeverity::warning) &&
+              srgb_normal->model.compressed_images[0].isSrgb(),
+          "sRGB data in a normal map slot is a warning, the file is kept as it is");
+  const Bytes linear = makeKtx2({8, 8, 4, 1});
+  const auto linear_color = slotDoc(linear, color);
+  if (decodesValid(linear_color, "a linear KTX2 file as a base color"))
+    check(hasDiagnostic(*linear_color, "gltf.compressed_image.interpretation_mismatch",
+                        asset::DecodeSeverity::warning),
+          "linear data in a color slot is a warning");
+  const auto srgb_color = slotDoc(ktx, color);
+  if (decodesValid(srgb_color, "an sRGB KTX2 file as a base color"))
+    check(!hasDiagnostic(*srgb_color, "gltf.compressed_image.interpretation_mismatch"),
+          "matching interpretation: no warning");
+  const auto linear_normal = slotDoc(linear, normal);
+  if (decodesValid(linear_normal, "a linear KTX2 file as a normal map"))
+    check(!hasDiagnostic(*linear_normal, "gltf.compressed_image.interpretation_mismatch"),
+          "linear data in a normal map slot: no warning");
+  const Bytes unspecified = makeKtx2({8, 8, 4, 0});
+  const auto none = slotDoc(unspecified, normal);
+  if (decodesValid(none, "a KTX2 file without a transfer function"))
+    check(!hasDiagnostic(*none, "gltf.compressed_image.interpretation_mismatch"),
+          "an unspecified transfer function is not compared");
+
+  // Not required: also accepted, and listed in extensionsUsed only.
+  decodesValid(
+      decodeText(
+          basisuDoc("[" + std::string{basisu_texture} + "]", "[" + ktxImage(ktx) + "]").str()),
+      "KHR_texture_basisu in extensionsUsed only");
+}
+
 void runAll() {
+  textureBasisu();
   lightsPunctual();
   meshQuantization();
   appliedMaterialExtensions();
