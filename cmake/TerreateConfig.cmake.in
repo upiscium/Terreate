@@ -4,7 +4,7 @@ set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
 set(_Terreate_supported_components Core Asset Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
-  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
+  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
@@ -33,6 +33,12 @@ set(_Terreate_meshopt_target "@_terreate_meshopt_target@")
 set(_Terreate_meshopt_minimum_version "@TERREATE_MINIMUM_MESHOPT_VERSION@")
 set(_Terreate_adapter_asset_basisu_built
   "@TERREATE_BUILD_ADAPTER_ASSET_BASISU@")
+set(_Terreate_adapter_graphics_spirv_reflect_built
+  "@TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT@")
+# The SPIRV-Tools validator target the Adapter was built against (SPIRV-Tools-static). The exported
+# Adapter target names it as a link-only requirement; SPIRV-Reflect is compiled into the Adapter and
+# is named nowhere.
+set(_Terreate_spirv_tools_target "@_terreate_spirv_tools_target@")
 set(_Terreate_minimum_vulkan_api_version "1.3")
 # CMake 3.28/3.29 let a dependency package overwrite PACKAGE_PREFIX_DIR in
 # this scope.  Preserve Terreate's prefix before any dependency is loaded so
@@ -59,6 +65,8 @@ if(Terreate_FIND_COMPONENTS)
     # The Platform-Graphics and Asset-Graphics Integrations need Graphics, with
     # the same required-or-optional strength, but only when they were built.
     if(_Terreate_requested_component STREQUAL "Graphics" OR
+       (_Terreate_requested_component STREQUAL "AdapterGraphicsSpirvReflect" AND
+        _Terreate_adapter_graphics_spirv_reflect_built) OR
        (_Terreate_requested_component STREQUAL "IntegrationAssetGraphics" AND
         _Terreate_integration_asset_graphics_built) OR
        (_Terreate_requested_component STREQUAL "IntegrationPlatformGraphics" AND
@@ -622,6 +630,78 @@ if(_Terreate_adapter_asset_basisu_built AND _Terreate_asset_built)
   set(_Terreate_adapter_asset_basisu_available TRUE)
 endif()
 
+# The AdapterGraphicsSpirvReflect component (#262) is the only component that owns SPIRV-Tools: its
+# static library links the validator (a compiled library, like Draco), so a consumer's link needs it
+# again. SPIRV-Reflect is compiled into the Adapter and needs nothing at consume time. A required
+# request makes a missing SPIRV-Tools visible, an optional one leaves the other components usable,
+# and no other request searches for it.
+set(_Terreate_spirv_tools_requested FALSE)
+set(_Terreate_spirv_tools_required FALSE)
+if(Terreate_FIND_COMPONENTS)
+  foreach(_Terreate_requested_component IN LISTS Terreate_FIND_COMPONENTS)
+    if(_Terreate_requested_component STREQUAL "AdapterGraphicsSpirvReflect")
+      set(_Terreate_spirv_tools_requested TRUE)
+      if(Terreate_FIND_REQUIRED_${_Terreate_requested_component})
+        set(_Terreate_spirv_tools_required TRUE)
+      endif()
+    endif()
+  endforeach()
+elseif(_Terreate_adapter_graphics_spirv_reflect_built)
+  set(_Terreate_spirv_tools_requested TRUE)
+  set(_Terreate_spirv_tools_required TRUE)
+endif()
+
+set(_Terreate_adapter_graphics_spirv_reflect_available FALSE)
+if(_Terreate_adapter_graphics_spirv_reflect_built AND _Terreate_graphics_available AND
+   _Terreate_spirv_tools_requested)
+  include(CMakeFindDependencyMacro)
+  if(_Terreate_spirv_tools_required)
+    find_dependency(SPIRV-Tools CONFIG)
+  else()
+    find_package(SPIRV-Tools CONFIG QUIET)
+  endif()
+  set(PACKAGE_PREFIX_DIR "${_Terreate_package_prefix_dir}")
+  # SPIRV-Tools has no version, so the SPIR-V 1.6 validation API the Adapter uses must be declared
+  # in its header (the same names as at build time).
+  set(_Terreate_spirv_tools_too_old FALSE)
+  if(NOT "${_Terreate_spirv_tools_target}" STREQUAL "" AND TARGET ${_Terreate_spirv_tools_target})
+    get_target_property(_Terreate_spirv_tools_include_dirs ${_Terreate_spirv_tools_target}
+      INTERFACE_INCLUDE_DIRECTORIES)
+    set(_Terreate_spirv_tools_header_text "")
+    foreach(_Terreate_spirv_tools_include_dir IN LISTS _Terreate_spirv_tools_include_dirs)
+      if(EXISTS "${_Terreate_spirv_tools_include_dir}/spirv-tools/libspirv.h")
+        file(READ "${_Terreate_spirv_tools_include_dir}/spirv-tools/libspirv.h"
+          _Terreate_spirv_tools_header_text)
+        break()
+      endif()
+    endforeach()
+    foreach(_Terreate_spirv_tools_name IN ITEMS SPV_ENV_UNIVERSAL_1_6 spvValidateWithOptions
+                                                spvValidatorOptionsSetScalarBlockLayout)
+      string(FIND "${_Terreate_spirv_tools_header_text}" "${_Terreate_spirv_tools_name}"
+        _Terreate_spirv_tools_position)
+      if(_Terreate_spirv_tools_position EQUAL -1)
+        set(_Terreate_spirv_tools_too_old TRUE)
+      endif()
+    endforeach()
+    unset(_Terreate_spirv_tools_header_text)
+  endif()
+  if(_Terreate_spirv_tools_too_old)
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterGraphicsSpirvReflect requires a SPIRV-Tools that declares SPIR-V 1.6 validation (SPV_ENV_UNIVERSAL_1_6, spvValidateWithOptions, spvValidatorOptionsSetScalarBlockLayout in libspirv.h): older versions are not supported")
+    if(_Terreate_spirv_tools_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  elseif(NOT "${_Terreate_spirv_tools_target}" STREQUAL "" AND TARGET ${_Terreate_spirv_tools_target})
+    set(_Terreate_adapter_graphics_spirv_reflect_available TRUE)
+  else()
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterGraphicsSpirvReflect is unavailable because SPIRV-Tools (SPIRV-Tools CONFIG, target ${_Terreate_spirv_tools_target}) was not found")
+    if(_Terreate_spirv_tools_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  endif()
+endif()
+
 # Import exactly the requested component dependency closure.  Core is a
 # dependency of Platform and Graphics, but an explicit Core request must not
 # import either optional component merely because those targets were built.
@@ -638,6 +718,7 @@ set(_Terreate_import_AdapterAssetGltfCgltf FALSE)
 set(_Terreate_import_AdapterAssetDraco FALSE)
 set(_Terreate_import_AdapterAssetMeshopt FALSE)
 set(_Terreate_import_AdapterAssetBasisu FALSE)
+set(_Terreate_import_AdapterGraphicsSpirvReflect FALSE)
 if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_core_built)
     set(_Terreate_import_Core TRUE)
@@ -673,6 +754,9 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   if(_Terreate_adapter_asset_basisu_available)
     set(_Terreate_import_AdapterAssetBasisu TRUE)
+  endif()
+  if(_Terreate_adapter_graphics_spirv_reflect_available)
+    set(_Terreate_import_AdapterGraphicsSpirvReflect TRUE)
   endif()
   if(_Terreate_integration_platform_graphics_available)
     set(_Terreate_import_IntegrationPlatformGraphics TRUE)
@@ -744,6 +828,13 @@ else()
       set(_Terreate_import_AdapterAssetBasisu TRUE)
       set(_Terreate_import_Asset TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "AdapterGraphicsSpirvReflect" AND
+           _Terreate_adapter_graphics_spirv_reflect_available)
+      # It reads SPIR-V into Graphics' ShaderReflection, so Graphics and Core come with it;
+      # SPIRV-Tools was found above. Nothing else is searched for or imported.
+      set(_Terreate_import_AdapterGraphicsSpirvReflect TRUE)
+      set(_Terreate_import_Graphics TRUE)
+      set(_Terreate_import_Core TRUE)
     endif()
   endforeach()
 endif()
@@ -753,7 +844,8 @@ endif()
 # iterations have just imported.
 foreach(_Terreate_component IN ITEMS Core Asset Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                  AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
+                                  AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                  AdapterGraphicsSpirvReflect)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
   if(_Terreate_import_${_Terreate_component})
     set(_Terreate_component_file
@@ -792,6 +884,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper ADAPTER_ASSET_MESHOPT)
   elseif(_Terreate_component STREQUAL "AdapterAssetBasisu")
     set(_Terreate_component_upper ADAPTER_ASSET_BASISU)
+  elseif(_Terreate_component STREQUAL "AdapterGraphicsSpirvReflect")
+    set(_Terreate_component_upper ADAPTER_GRAPHICS_SPIRV_REFLECT)
   elseif(_Terreate_component STREQUAL "AdapterAssetImageStb")
     set(_Terreate_component_upper ADAPTER_ASSET_IMAGE_STB)
   else()
@@ -806,7 +900,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
-          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, and AdapterAssetBasisu")
+          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, and AdapterGraphicsSpirvReflect")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
     if(_Terreate_component STREQUAL "Graphics" AND
@@ -855,6 +949,14 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         set(Terreate_NOT_FOUND_MESSAGE
           "Terreate IntegrationAssetGraphics is unavailable because Graphics is unavailable")
+      endif()
+    elseif(_Terreate_component STREQUAL "AdapterGraphicsSpirvReflect" AND
+           _Terreate_adapter_graphics_spirv_reflect_built AND
+           NOT _Terreate_adapter_graphics_spirv_reflect_available)
+      # Graphics or SPIRV-Tools is unavailable; keep the explanation set above.
+      if(NOT Terreate_NOT_FOUND_MESSAGE)
+        set(Terreate_NOT_FOUND_MESSAGE
+          "Terreate AdapterGraphicsSpirvReflect is unavailable because Graphics or SPIRV-Tools is unavailable")
       endif()
     else()
       string(CONCAT Terreate_NOT_FOUND_MESSAGE

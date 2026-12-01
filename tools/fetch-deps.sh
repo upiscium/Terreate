@@ -4,7 +4,7 @@
 # for the pinned archives below, and an archive is used only after its SHA-256 matches.
 # CMake never downloads anything.
 #
-# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu]
+# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu] [spirv-reflect]
 #
 # With no dependency name, every dependency below is fetched.
 #
@@ -33,6 +33,12 @@
 #                   tool from it. It installs no CMake package and no distribution packages the
 #                   transcoder. The adapter requires >= 2.50. Pinned to the v2_50 tag. The archive is
 #                   about 190 MB (the repository carries test images and web assets).
+#   spirv-reflect   the SPIRV-Reflect source tree (KhronosGroup/SPIRV-Reflect, Apache-2.0) of the Vulkan SDK
+#                   1.4.363.0 release, unpacked to <destination-directory>/SPIRV-Reflect-<commit>; nothing
+#                   is built here: the AdapterGraphicsSpirvReflect component compiles spirv_reflect.c into
+#                   itself from this tree. It installs no CMake package and no distribution packages it as
+#                   a source tree. The adapter requires the API of that release or newer (CMake checks the
+#                   header). Pinned to the vulkan-sdk-1.4.363.0 tag.
 #
 # The script writes only below <destination-directory> and prints the lines to use
 # afterwards. It needs curl or wget, tar, and sha256sum (or shasum); draco and meshoptimizer also need cmake and a C++
@@ -66,8 +72,15 @@ BASISU_REV=9bebe16726b3a61c8c213eeee3b7cffb462ef34e
 BASISU_URL="https://github.com/BinomialLLC/basis_universal/archive/${BASISU_REV}.tar.gz"
 BASISU_SHA256=8f4397a8d547ab07736c34a8d835e783cd019c3a0bd83d343c1bc4ebe7c570df
 
+# SPIRV-Reflect of the Vulkan SDK 1.4.363.0 is this commit (tag vulkan-sdk-1.4.363.0). The archive is
+# the GitHub source archive of that commit.
+SPIRV_REFLECT_RELEASE=vulkan-sdk-1.4.363.0
+SPIRV_REFLECT_REV=f3e261fda74ca81b44d1941931c6b7b5fe236d0e
+SPIRV_REFLECT_URL="https://github.com/KhronosGroup/SPIRV-Reflect/archive/${SPIRV_REFLECT_REV}.tar.gz"
+SPIRV_REFLECT_SHA256=86162ff30baa482389f601e1c378fbc085b2a890e6f64f2ff58dc028b4250fca
+
 usage() {
-  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu]" >&2
+  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu] [spirv-reflect]" >&2
   echo "  downloads the pinned archives, verifies their SHA-256 and unpacks them below" >&2
   echo "  <destination-directory>; with no name, fetches all of them" >&2
 }
@@ -88,11 +101,11 @@ esac
 dest=$1
 shift
 if [ "$#" -eq 0 ]; then
-  set -- cgltf vulkan-headers draco meshoptimizer basisu
+  set -- cgltf vulkan-headers draco meshoptimizer basisu spirv-reflect
 fi
 for name in "$@"; do
   case "$name" in
-    cgltf|vulkan-headers|draco|meshoptimizer|basisu) ;;
+    cgltf|vulkan-headers|draco|meshoptimizer|basisu|spirv-reflect) ;;
     *) usage; die "unknown dependency: $name" ;;
   esac
 done
@@ -245,6 +258,16 @@ export MESHOPT_DIR=\"$meshopt_dir\"
 # Basis Universal ${BASISU_VERSION} (the source tree of the Basis Universal Adapter's transcoder; the Adapter needs >= 2.50)
 export BASISU_DIR=\"$dest/$top\"
 #   or: cmake ... -DTERREATE_BASISU_DIR=\"$dest/$top\"
+"
+      ;;
+    spirv-reflect)
+      top=SPIRV-Reflect-${SPIRV_REFLECT_REV}
+      # The source tree only: spirv_reflect.c is compiled into the Adapter by its CMake file.
+      fetch_archive spirv-reflect "$SPIRV_REFLECT_URL" "$SPIRV_REFLECT_SHA256" "$top" spirv_reflect.c
+      use_lines="${use_lines}
+# SPIRV-Reflect ${SPIRV_REFLECT_RELEASE} (the source tree of the SPIR-V reflection Adapter's backend; the Adapter needs the API of this release or newer)
+export SPIRV_REFLECT_DIR=\"$dest/$top\"
+#   or: cmake ... -DTERREATE_SPIRV_REFLECT_DIR=\"$dest/$top\"
 "
       ;;
   esac

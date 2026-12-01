@@ -21,6 +21,9 @@ capabilities, environment, or pipeline compatibility. A later optional
 validator or native Vulkan driver may reject them. No Shader Compiler or
 Reflection backend is linked into Terreate::Graphics.
 
+Optional reflection of a binary (#262) is a separate Adapter and set of plain values, never part of this path: see
+[Shader reflection values](shader_reflection.md) and the [SPIR-V reflection Adapter](spirv_reflection.md).
+
 ## Explicit Vulkan ShaderModule
 
 createShaderModule(Device, SpirvBinary) requires a borrowed live Device and

@@ -43,6 +43,8 @@ something else on the system.
 | Draco (libdraco) | `AdapterAssetDraco` only | **1.5.8** (1.5.9 verified, 1.5.9 in the Nix shell). Older versions have an unbounded orientation count in the texture-coordinate prediction decoder (about 190 hostile bytes make them allocate up to 256 MiB and loop for seconds), fixed in 1.5.8; CMake refuses them at configure time | cache variable `TERREATE_DRACO_DIR` (the directory that contains `draco-config.cmake`), else environment variable `DRACO_DIR`, else `find_package(draco CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | **Not packaged new enough**: Debian 13's `libdraco-dev` is 1.5.6, too old (the Adapter is off by default with it, and an explicit `ON` is a configure error). `tools/fetch-deps.sh draco` downloads the pinned 1.5.9 source archive (SHA-256 verified before unpacking) and builds a static decoder library into `<dir>/draco-1.5.9` (needs cmake and a C++ compiler) | Unlike stb and cgltf a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(draco CONFIG)`) only for the `AdapterAssetDraco` component, and refuses a Draco older than 1.5.8 there too. Without a sufficient Draco the Adapter is off by default |
 | meshoptimizer | `AdapterAssetMeshopt` only | **1.2** (the version tested and pinned; older ones are not supported; 1.2 in the Nix shell). CMake refuses an older one at configure time. Vertex streams written with the default format version 1 are decodable by 0.23 and newer only (`meshopt_encodeVertexVersion`) | cache variable `TERREATE_MESHOPT_DIR` (the directory that contains `meshoptimizerConfig.cmake`), else environment variable `MESHOPT_DIR`, else `find_package(meshoptimizer CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | **Not packaged new enough**: Debian 13's meshoptimizer is 0.22, below the minimum (the Adapter is off by default with it, and an explicit `ON` is a configure error). `tools/fetch-deps.sh meshoptimizer` downloads the pinned 1.2 source archive (SHA-256 verified before unpacking) and builds a static library into `<dir>/meshoptimizer-1.2` (needs cmake and a C++ compiler) | Like Draco a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(meshoptimizer CONFIG)`) only for the `AdapterAssetMeshopt` component, and refuses a meshoptimizer older than 1.2 there too. The tests also use its encoder to make their fixtures |
 | Basis Universal (source tree) | `AdapterAssetBasisu` only | **2.50** (the version tested and pinned; older ones are not supported; 2.50 in the Nix shell). CMake refuses an older tree at configure time (it reads `BASISD_VERSION_STRING` of `transcoder/basisu_transcoder_internal.h`). | cache variable `TERREATE_BASISU_DIR`, else environment variable `BASISU_DIR`; each names the **root of the source tree**. There is no search | **Not packaged** (no distribution and no CMake package). The Adapter compiles `transcoder/basisu_transcoder.cpp` and `zstd/zstddeclib.c` into itself, so it needs a **C compiler** as well as g++ and the installed package needs nothing from it. `tools/fetch-deps.sh <dir> basisu` downloads and unpacks the pinned tree (about 190 MB) |
+| SPIRV-Reflect (source tree) | `AdapterGraphicsSpirvReflect` only | the API of the pinned release `vulkan-sdk-1.4.363.0` (commit `f3e261f`); CMake refuses a tree whose `spirv_reflect.h` lacks the names the Adapter uses (SPIRV-Reflect has no version number in its sources) | cache variable `TERREATE_SPIRV_REFLECT_DIR`, else environment variable `SPIRV_REFLECT_DIR`; each names the **root of the source tree**. There is no search | **Not packaged** as a source tree. The Adapter compiles `spirv_reflect.c` into itself, so it needs a **C compiler** as well as g++ and the installed package needs nothing from it. `tools/fetch-deps.sh <dir> spirv-reflect` downloads and unpacks the pinned tree |
+| SPIRV-Tools (validator) | `AdapterGraphicsSpirvReflect` only | a `libspirv.h` that declares SPIR-V 1.6 validation (`SPV_ENV_UNIVERSAL_1_6`, `spvValidateWithOptions`, `spvValidatorOptionsSetScalarBlockLayout`); the Nix shell has 1.4.350.0. SPIRV-Tools has no version in its package or headers, so this is checked by name | cache variable `TERREATE_SPIRV_TOOLS_DIR` (the directory that contains `SPIRV-ToolsConfig.cmake`), else environment variable `SPIRV_TOOLS_DIR`, else `find_package(SPIRV-Tools CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | `libspirv-tools-dev` (**not verified here**: this was not run in the Debian image, see the note below the table) | Like Draco a **compiled** library: the Adapter links the static target privately, and an installed Terreate finds it again (`find_package(SPIRV-Tools CONFIG)`) only for the `AdapterGraphicsSpirvReflect` component. Every module is validated with it before SPIRV-Reflect (which assumes valid SPIR-V) sees it |
 | Vulkan ICD for the tests | GPU tests | Vulkan 1.3 device | the Vulkan loader | `mesa-vulkan-drivers` (Mesa lavapipe, a software device) | Any real driver works as well |
 | Khronos validation layer | GPU tests | any recent | the Vulkan loader (`VK_LAYER_PATH` if you installed it privately) | `vulkan-validationlayers` | Some tests fail without it; see below |
 | X server (optional) | window tests | any | `DISPLAY` | `xvfb`, `xauth` (run under `xvfb-run`) | Without a display the window tests report SKIP |
@@ -56,7 +58,7 @@ Not needed by the build: the shader tools of the Nix shell (Slang, shaderc, glsl
 
 An installed Terreate is checked by `cmake/TerreateConfig.cmake.in`: it runs `find_package(Vulkan)`,
 `find_package(VulkanMemoryAllocator CONFIG)`, `find_package(glfw3 3.4 CONFIG)` and (only for
-`AdapterAssetDraco`) `find_package(draco CONFIG)` and (only for `AdapterAssetMeshopt`)
+`AdapterAssetDraco`) `find_package(draco CONFIG)`, (only for `AdapterGraphicsSpirvReflect`) `find_package(SPIRV-Tools CONFIG)` and (only for `AdapterAssetMeshopt`)
 `find_package(meshoptimizer CONFIG)` for the components requested, and nothing for `AdapterAssetBasisu` (its transcoder is compiled into the Adapter),
 and compiles a small probe against the `Vulkan::Vulkan` include directories to check that they hold Vulkan-Hpp
 complete and new enough for Terreate's public headers. It does not read `TERREATE_VULKAN_HEADERS_INCLUDE_DIR`
@@ -71,10 +73,10 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 # Debian 13's meshoptimizer package is 0.22, which cannot decode vertex format version 1, so do not install it).
 apt-get install --no-install-recommends \
   build-essential cmake ninja-build pkg-config git ca-certificates curl \
-  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
+  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libspirv-tools-dev \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
-# cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9, meshoptimizer 1.2 and the Basis Universal 2.50 source tree: explicit
+# cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9, meshoptimizer 1.2, the Basis Universal 2.50 and SPIRV-Reflect source trees: explicit
 # download, pinned commit, SHA-256 checked before use (Draco and meshoptimizer are built from the verified source
 # into $HOME/terreate-deps/draco-1.5.9 and $HOME/terreate-deps/meshoptimizer-1.2; they need cmake and g++; Basis
 # Universal is only unpacked, the Adapter compiles it).
@@ -140,6 +142,14 @@ Notes:
   Debian packages no Basis Universal; run `tools/fetch-deps.sh <dir> basisu` and give the printed directory
   (`-DTERREATE_BASISU_DIR=<dir>/basis_universal-<commit>`, or `export BASISU_DIR=...`). The tests do not build the `basisu`
   command line tool; it was used once to make the fixtures (`tests/tools/make_basisu_fixtures.sh`).
+- SPIRV-Reflect (the backend of `AdapterGraphicsSpirvReflect`) is a **source tree** like Basis Universal: compiled into the Adapter,
+  no package, no search, nothing needed by the installed package. Run `tools/fetch-deps.sh <dir> spirv-reflect` and give the
+  printed directory (`-DTERREATE_SPIRV_REFLECT_DIR=<dir>/SPIRV-Reflect-<commit>`, or `export SPIRV_REFLECT_DIR=...`). The
+  same Adapter also links the **SPIRV-Tools validator** (every module is validated before SPIRV-Reflect, which assumes
+  valid input, sees it): Debian's `libspirv-tools-dev` is the intended package and the Adapter is off by default without
+  a usable one. **Not verified:** the Debian image was not built for this Adapter (no container runtime was usable where it
+  was written), so whether `libspirv-tools-dev` provides `SPIRV-ToolsConfig.cmake` with the static target is an assumption;
+  if it does not, build SPIRV-Tools yourself and give `-DTERREATE_SPIRV_TOOLS_DIR=<prefix>/lib/cmake/SPIRV-Tools`.
 - If a directory is also the compiler's own system include directory (`/usr/include` for Vulkan-Hpp on a
   distribution whose headers are new enough), pass it the same way: `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=/usr/include`.
 - Package and matrix tests (`cmake.package_smoke`, `cmake.component_matrix`) start their own configures; they

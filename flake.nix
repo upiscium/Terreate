@@ -19,9 +19,17 @@
       url = "github:BinomialLLC/basis_universal/v2_50";
       flake = false;
     };
+    # SPIRV-Reflect (KhronosGroup, Apache-2.0) is not packaged by nixpkgs as a source tree. It is
+    # pinned by flake.lock (tag vulkan-sdk-1.4.363.0, the release the adapter is tested with) and is
+    # the backend of the optional AdapterGraphicsSpirvReflect component (#262): its one C file is
+    # compiled into the Adapter, so it is a build-time input only, never of the CMake package.
+    spirvReflect = {
+      url = "github:KhronosGroup/SPIRV-Reflect/vulkan-sdk-1.4.363.0";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, cgltf, basisu }:
+  outputs = { self, nixpkgs, flake-utils, cgltf, basisu, spirvReflect }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -67,6 +75,14 @@
           # transcoder/basisu_transcoder.cpp); read by the AdapterAssetBasisu configure step, which
           # compiles the transcoder into the Adapter.
           BASISU_DIR = "${basisu}";
+          # The root of the pinned SPIRV-Reflect source tree (it contains spirv_reflect.c); read by
+          # the AdapterGraphicsSpirvReflect configure step, which compiles it into the Adapter.
+          SPIRV_REFLECT_DIR = "${spirvReflect}";
+          # The directory that contains SPIRV-ToolsConfig.cmake (the dev output of nixpkgs'
+          # spirv-tools); read by the AdapterGraphicsSpirvReflect configure step. The Adapter
+          # validates every module with it before SPIRV-Reflect sees it, and, being a compiled
+          # library, the installed package needs it again.
+          SPIRV_TOOLS_DIR = "${pkgs.spirv-tools.dev}/lib/cmake/SPIRV-Tools";
           # The directory that contains draco-config.cmake (nixpkgs installs it in
           # share/cmake/draco); read by the AdapterAssetDraco configure step. Draco is a
           # compiled library, so unlike stb and cgltf the installed package needs it again.
@@ -129,6 +145,7 @@
             shaderc
             glslang
             spirv-tools
+            spirv-tools.dev
             spirv-cross
 
             # GLFW/Vulkan window-system development headers and libraries.

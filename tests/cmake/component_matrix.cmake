@@ -12,10 +12,11 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR and TERREATE_TEST_BASISU_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
+# TERREATE_TEST_SPIRV_REFLECT_DIR and TERREATE_TEST_SPIRV_TOOLS_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR and BASISU_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR and SPIRV_TOOLS_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -23,7 +24,9 @@ foreach(_terreate_test_input IN ITEMS
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
     "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
     "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
-    "BASISU_DIR;TERREATE_TEST_BASISU_DIR")
+    "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
+    "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
+    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -51,7 +54,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # Adapter (#278): its expected presence (default: present when Asset is built) and
 # DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475). `ARGV15` and
 # `ARGV16` do the same for the meshoptimizer Adapter (#476). `ARGV17` and `ARGV18` do the
-# same for the Basis Universal Adapter (#325).
+# same for the Basis Universal Adapter (#325). `ARGV19` and `ARGV20` do the same for the SPIR-V
+# reflection Adapter (#262).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -115,6 +119,12 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV17}" STREQUAL "")
     set(_expect_basisu "${ARGV17}")
   endif()
+  # Off unless the case says otherwise: it needs a SPIRV-Reflect tree and SPIRV-Tools and compiles
+  # the backend; the SPIR-V reflection cases below ask for it.
+  set(_expect_spirv_reflect OFF)
+  if(NOT "${ARGV19}" STREQUAL "")
+    set(_expect_spirv_reflect "${ARGV19}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -143,6 +153,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_ASSET_DRACO=${_expect_draco}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_BASISU=${_expect_basisu}"
+    "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -161,6 +172,10 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV18}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_BASISU=${_expect_basisu}")
+  endif()
+  if(NOT "${ARGV20}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command
+      "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -1167,3 +1182,163 @@ terreate_matrix_expect_basisu_adapter_error(basisu_adapter_old_basisu_1_60 ON
 terreate_matrix_expect_basisu_adapter_error(basisu_adapter_unversioned_basisu ON
   "requires Basis Universal >= 2\\.50 \\(its version could not be determined"
   "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/fake-basisu-unversioned")
+
+# The SPIR-V reflection Adapter (#262): the build inputs are the SPIRV-Reflect source tree
+# (SPIRV_REFLECT_DIR) and the installed SPIRV-Tools package (SPIRV_TOOLS_DIR) of the project devShell
+# (the matrix never fetches anything). SPIRV-Reflect is compiled into the Adapter; SPIRV-Tools is
+# linked privately. The cases also check that the Adapter links Graphics (and SPIRV-Tools) only and
+# that no other component sees either.
+if(NOT DEFINED ENV{SPIRV_REFLECT_DIR} OR "$ENV{SPIRV_REFLECT_DIR}" STREQUAL "" OR
+   NOT EXISTS "$ENV{SPIRV_REFLECT_DIR}/spirv_reflect.c")
+  message(FATAL_ERROR
+    "the SPIR-V reflection Adapter cases require a SPIRV-Reflect source tree (SPIRV_REFLECT_DIR)")
+endif()
+if(NOT DEFINED ENV{SPIRV_TOOLS_DIR} OR "$ENV{SPIRV_TOOLS_DIR}" STREQUAL "" OR
+   NOT EXISTS "$ENV{SPIRV_TOOLS_DIR}/SPIRV-ToolsConfig.cmake")
+  message(FATAL_ERROR
+    "the SPIR-V reflection Adapter cases require a SPIRV-Tools package (SPIRV_TOOLS_DIR)")
+endif()
+# The expectation of this Adapter is ARGV19 and its DEFAULT_OPTION ARGV20 (see above for the leading
+# positions); this wrapper names only what the cases below vary: Asset (empty: its default),
+# one extra -D definition, the expectation and the DEFAULT_OPTION flag.
+function(terreate_matrix_spirv_reflect_case name component core platform graphics asset extra
+         expect default_option)
+  terreate_matrix_case("${name}" "${component}" "${core}" "${platform}" "${graphics}"
+    "" "${extra}" "${asset}" "" "" "" "" "" "" "" "" "" "" "" "${expect}" "${default_option}")
+endfunction()
+
+# Core and Graphics (no Asset, no Platform).
+terreate_matrix_spirv_reflect_case(adapter_graphics_spirv_reflect AdapterGraphicsSpirvReflect
+  ON OFF ON OFF "" ON "")
+# With Asset and Platform too.
+terreate_matrix_spirv_reflect_case(adapter_graphics_spirv_reflect_full AdapterGraphicsSpirvReflect
+  ON ON ON "" "" ON "")
+# The default of the option follows Graphics and the presence of both backends: ON with them, OFF
+# without.
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_on AdapterGraphicsSpirvReflect
+  ON OFF ON OFF "" ON DEFAULT_OPTION)
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_without_graphics Core
+  ON OFF OFF OFF "" OFF DEFAULT_OPTION)
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_without_reflect Graphics
+  ON OFF ON OFF "-DTERREATE_SPIRV_REFLECT_DIR=${_terreate_matrix_root}/no-such-spirv-reflect"
+  OFF DEFAULT_OPTION)
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_without_spirv_tools Graphics
+  ON OFF ON OFF "-DTERREATE_SPIRV_TOOLS_DIR=${_terreate_matrix_root}/no-such-spirv-tools"
+  OFF DEFAULT_OPTION)
+
+# The options and the diagnostics of an unsatisfiable SPIR-V reflection Adapter request name what
+# is missing. `graphics` is whether Graphics is built.
+function(terreate_matrix_expect_spirv_reflect_adapter_error name graphics expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME) or -D definitions.
+  set(_environment)
+  set(_definitions)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _definitions "${_extra}")
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=OFF
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=${graphics}
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON
+    ${_definitions})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable SPIR-V reflection Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_without_graphics OFF
+  "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON requires TERREATE_BUILD_GRAPHICS=ON")
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_without_reflect ON
+  "needs the root of a SPIRV-Reflect source tree .* but TERREATE_SPIRV_REFLECT_DIR does not name a directory that contains it"
+  "-DTERREATE_SPIRV_REFLECT_DIR=${_terreate_matrix_root}/no-such-spirv-reflect")
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_bad_environment ON
+  "needs the root of a SPIRV-Reflect source tree .* but SPIRV_REFLECT_DIR does not name a directory that contains it"
+  "SPIRV_REFLECT_DIR=${_terreate_matrix_root}/no-such-spirv-reflect")
+# With neither variable set there is nothing to search: the source tree is an explicit input.
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_reflect_not_given ON
+  "needs a SPIRV-Reflect source tree, which was not given"
+  --unset=SPIRV_REFLECT_DIR)
+
+# A fake SPIRV-Reflect tree whose header lacks the API the Adapter uses: the default option stays OFF
+# with it and an explicit ON is a configure error naming the minimum release. The C file is empty:
+# the configure step stops before it is compiled.
+set(_fake_reflect "${_terreate_matrix_root}/fake-spirv-reflect-old")
+file(MAKE_DIRECTORY "${_fake_reflect}")
+file(WRITE "${_fake_reflect}/spirv_reflect.c" "/* fake */\n")
+file(WRITE "${_fake_reflect}/spirv_reflect.h" "#ifndef SPIRV_REFLECT_H\n#define SPIRV_REFLECT_H\n#endif\n")
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_with_old_reflect Graphics
+  ON OFF ON OFF "-DTERREATE_SPIRV_REFLECT_DIR=${_fake_reflect}"
+  OFF DEFAULT_OPTION)
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_reflect ON
+  "requires SPIRV-Reflect of release vulkan-sdk-1\\.4\\.363\\.0 or newer .*lacks SPV_REFLECT_MODULE_FLAG_NO_COPY"
+  "-DTERREATE_SPIRV_REFLECT_DIR=${_fake_reflect}")
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_reflect_environment ON
+  "requires SPIRV-Reflect of release vulkan-sdk-1\\.4\\.363\\.0 or newer"
+  "SPIRV_REFLECT_DIR=${_fake_reflect}")
+
+# SPIRV-Tools: a directory without SPIRV-ToolsConfig.cmake is an error naming the variable ...
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_bad_spirv_tools ON
+  "needs SPIRV-ToolsConfig\\.cmake, but TERREATE_SPIRV_TOOLS_DIR does not name a directory that contains it"
+  "-DTERREATE_SPIRV_TOOLS_DIR=${_terreate_matrix_root}/no-such-spirv-tools")
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_bad_spirv_tools_environment ON
+  "needs SPIRV-ToolsConfig\\.cmake, but SPIRV_TOOLS_DIR does not name a directory that contains it"
+  "SPIRV_TOOLS_DIR=${_terreate_matrix_root}/no-such-spirv-tools")
+# ... with nothing given the package search decides (made to find nothing here) ...
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_spirv_tools_not_found ON
+  "needs the SPIRV-Tools validator"
+  --unset=SPIRV_TOOLS_DIR "-DCMAKE_DISABLE_FIND_PACKAGE_SPIRV-Tools=TRUE")
+# ... and a package whose libspirv.h lacks the SPIR-V 1.6 validation API is refused.
+set(_fake_tools "${_terreate_matrix_root}/fake-spirv-tools-old")
+file(MAKE_DIRECTORY "${_fake_tools}" "${_fake_tools}/include/spirv-tools")
+file(WRITE "${_fake_tools}/include/spirv-tools/libspirv.h" "/* fake: no validation API */\n")
+file(WRITE "${_fake_tools}/SPIRV-ToolsConfig.cmake"
+  "if(NOT TARGET SPIRV-Tools-static)\n"
+  "  add_library(SPIRV-Tools-static INTERFACE IMPORTED)\n"
+  "  set_target_properties(SPIRV-Tools-static PROPERTIES\n"
+  "    INTERFACE_INCLUDE_DIRECTORIES \"${_fake_tools}/include\")\n"
+  "endif()\n")
+terreate_matrix_spirv_reflect_case(spirv_reflect_adapter_default_with_old_spirv_tools Graphics
+  ON OFF ON OFF "-DTERREATE_SPIRV_TOOLS_DIR=${_fake_tools}"
+  OFF DEFAULT_OPTION)
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_spirv_tools ON
+  "requires a SPIRV-Tools whose libspirv\\.h declares"
+  "-DTERREATE_SPIRV_TOOLS_DIR=${_fake_tools}")
+terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_spirv_tools_environment ON
+  "requires a SPIRV-Tools whose libspirv\\.h declares"
+  "SPIRV_TOOLS_DIR=${_fake_tools}")

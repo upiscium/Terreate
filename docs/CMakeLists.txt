@@ -20,7 +20,7 @@ foreach(_tree IN ITEMS core/include modules/asset/include modules/platform/inclu
         integrations/platform-graphics/include integrations/asset-graphics/include
         adapters/asset-image-stb/include adapters/asset-gltf-cgltf/include
         adapters/asset-draco/include adapters/asset-meshopt/include
-        adapters/asset-basisu/include)
+        adapters/asset-basisu/include adapters/graphics-spirv-reflect/include)
   if(EXISTS "${PROJECT_SOURCE_DIR}/${_tree}")
     list(APPEND _terreate_doxygen_inputs "\"${PROJECT_SOURCE_DIR}/${_tree}\"")
   endif()

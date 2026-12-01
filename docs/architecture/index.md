@@ -94,7 +94,9 @@ The pages below fix the contract of each part that exists. The Asset-Graphics In
 [cgltf Adapter](asset_gltf_cgltf.md), the Draco Adapter's in
 [Draco Adapter](asset_draco.md), the meshoptimizer Adapter's in
 [meshoptimizer Adapter](asset_meshopt.md) and the Basis Universal Adapter's in
-[Basis Universal Adapter](asset_basisu.md). The Platform-Graphics
+[Basis Universal Adapter](asset_basisu.md) and the SPIR-V reflection Adapter's in
+[SPIR-V reflection Adapter](spirv_reflection.md) (its value types and opt-in conversions to the pipeline builders' inputs are in
+[Shader reflection values](shader_reflection.md)). The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
 the other pages follow the topic they name and predate the
 [component template](../development/component-template.md), which new components follow. Start with the cross-cutting

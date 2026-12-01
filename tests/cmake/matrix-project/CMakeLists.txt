@@ -303,6 +303,77 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
+# The SPIR-V reflection Adapter (#262): present exactly when expected. Its public dependency is
+# Graphics (Core and Vulkan come through it), never Asset or Platform. SPIRV-Reflect is compiled into
+# the Adapter's static library from a source tree, so it appears in no link requirement and in no
+# public include directory, definition or option. SPIRV-Tools is a compiled library that the Adapter
+# links privately, so it appears only as a link-only requirement of the Adapter (a static library
+# needs it at consumer link time); no other component, module, Integration or Adapter sees either.
+if(TERREATE_EXPECT_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+  if(NOT TARGET Terreate::AdapterGraphicsSpirvReflect)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterGraphicsSpirvReflect")
+  endif()
+  get_target_property(_spirv_reflect_links terreate_adapter_graphics_spirv_reflect LINK_LIBRARIES)
+  if(NOT "${_spirv_reflect_links}" MATCHES "^Terreate::Graphics;SPIRV-Tools(-static)?$")
+    message(FATAL_ERROR
+      "the SPIR-V reflection Adapter must link exactly Graphics publicly and SPIRV-Tools privately "
+      "in LINK_LIBRARIES: ${_spirv_reflect_links}")
+  endif()
+  get_target_property(_spirv_reflect_interface_links terreate_adapter_graphics_spirv_reflect
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_spirv_reflect_interface_links}" MATCHES
+     "^Terreate::Graphics;\\$<LINK_ONLY:SPIRV-Tools(-static)?>$")
+    message(FATAL_ERROR
+      "the SPIR-V reflection Adapter must expose exactly Graphics and a link-only SPIRV-Tools in "
+      "INTERFACE_LINK_LIBRARIES: ${_spirv_reflect_interface_links}")
+  endif()
+  # The Adapter's own directories are named graphics-spirv-reflect; what must not appear is the
+  # third-party source tree (given by TERREATE_SPIRV_REFLECT_DIR or SPIRV_REFLECT_DIR), the names of
+  # SPIRV-Reflect and SPIRV-Tools, or their macros.
+  set(_spirv_reflect_tree "${TERREATE_SPIRV_REFLECT_DIR}")
+  if("${_spirv_reflect_tree}" STREQUAL "" AND DEFINED ENV{SPIRV_REFLECT_DIR})
+    set(_spirv_reflect_tree "$ENV{SPIRV_REFLECT_DIR}")
+  endif()
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_spirv_reflect_interface terreate_adapter_graphics_spirv_reflect
+      ${_interface_property})
+    set(_spirv_reflect_leaked FALSE)
+    if(NOT "${_spirv_reflect_tree}" STREQUAL "")
+      string(FIND "${_spirv_reflect_interface}" "${_spirv_reflect_tree}" _spirv_reflect_position)
+      if(NOT _spirv_reflect_position EQUAL -1)
+        set(_spirv_reflect_leaked TRUE)
+      endif()
+    endif()
+    if(_spirv_reflect_leaked OR
+       "${_spirv_reflect_interface}" MATCHES
+         "spirv_reflect\\.[ch]|SPIRV-Reflect|SPIRV_REFLECT|SPV_REFLECT|SPIRV-Tools|spirv-tools|spirv_tools|SPIRV_TOOLS")
+      message(FATAL_ERROR
+        "SPIRV-Reflect or SPIRV-Tools leaked into the public ${_interface_property} of the "
+        "Adapter: ${_spirv_reflect_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterGraphicsSpirvReflect)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::AdapterGraphicsSpirvReflect")
+endif()
+# Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "SpirvReflect|spirv_reflect|SPIRV-Reflect|SPIRV-Tools|spirv-tools")
+        message(FATAL_ERROR
+          "${_other_target} must not link SPIRV-Reflect, SPIRV-Tools or the SPIR-V reflection "
+          "Adapter in ${_link_property}: ${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 foreach(_module IN ITEMS core asset platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
@@ -399,7 +470,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -582,6 +653,36 @@ static_assert(std::is_same_v<
 int main() {
   // An empty source is refused by name (this links the transcoder, which the target carries).
   const auto result = terreate::adapter::asset_basisu::transcodeKtx2({}, {});
+  return result.has_value() ? 1 : 0;
+}
+]=])
+elseif(_component STREQUAL "AdapterGraphicsSpirvReflect")
+  # One include proves the Adapter's and Graphics' usage requirements reach a consumer, that the
+  # consumer sees neither SPIRV-Reflect, SPIRV-Tools, Asset nor GLFW through them, and (by linking
+  # and running) that the Adapter's archive carries SPIRV-Reflect itself and links the validator.
+  set(_consumer_source [=[
+#include <terreate/adapter/graphics_spirv_reflect/reflect.hpp>
+
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+#if defined(SPIRV_REFLECT_H) || defined(INCLUDE_SPIRV_TOOLS_LIBSPIRV_H_) || \
+    defined(SPV_REFLECT_RESULT_SUCCESS) || defined(GLFW_VERSION_MAJOR)
+#error "the SPIR-V reflection Adapter must not expose SPIRV-Reflect, SPIRV-Tools or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::graphics_spirv_reflect::reflectSpirv(
+        std::declval<std::span<const std::uint32_t>>(),
+        std::declval<const terreate::adapter::graphics_spirv_reflect::ReflectionRequest &>())),
+    terreate::Result<terreate::graphics::ShaderReflection>>);
+
+int main() {
+  // An empty module is refused by name (this links SPIRV-Reflect and SPIRV-Tools, which the target
+  // carries).
+  const auto result = terreate::adapter::graphics_spirv_reflect::reflectSpirv(
+      std::span<const std::uint32_t>{});
   return result.has_value() ? 1 : 0;
 }
 ]=])
