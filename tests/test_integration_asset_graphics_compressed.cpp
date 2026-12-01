@@ -764,8 +764,10 @@ bool convenience(Gpu &gpu, const asset::CompressedImageData &data, const std::st
        {ag::LayoutTransition::shader_read_only, ag::LayoutTransition::none}) {
     const std::string suffix =
         transition == ag::LayoutTransition::none ? " none" : " shader_read_only";
-    if (!convenienceSubmit(gpu, data, *properties, transition, label + " submit" + suffix) ||
-        !convenienceBlocking(gpu, data, *properties, transition, label + " blocking" + suffix))
+    const std::string submit_label = (label + " submit").append(suffix);
+    const std::string blocking_label = (label + " blocking").append(suffix);
+    if (!convenienceSubmit(gpu, data, *properties, transition, submit_label) ||
+        !convenienceBlocking(gpu, data, *properties, transition, blocking_label))
       return false;
   }
   convenience_formats.insert(format_name);
