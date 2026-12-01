@@ -8,6 +8,21 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **GPU timestamp, query and memory-statistics primitives** (#341; `<terreate/graphics/query_pool.hpp>`,
+  `<terreate/graphics/memory_statistics.hpp>`, `<terreate/graphics/measurement.hpp>`; see
+  [Queries](docs/architecture/queries.md)): application-controlled measurement, no profiler, no UI, nothing runs unless called.
+  `QueryPool` (move-only RAII; `createQueryPool`, types `timestamp` and `pipeline_statistics`, 1..65536 queries, optional
+  `MeasurementIdentity`), `recordResetQueryPool` and `resetQueryPoolHost` (needs `hostQueryReset`), `recordWriteTimestamp`
+  (`vkCmdWriteTimestamp2`, needs `synchronization2`), `recordBeginQuery`/`recordEndQuery`, and `getQueryResults` with an explicit
+  per-query `available`/`not_ready` status and 64-bit values (a wait is the application's flag). `timestampToNanoseconds`
+  and `timestampDeltaNanoseconds` handle fewer than 64 valid bits and wraps; `queryTimestampCapabilities` reports
+  valid bits, period and `timestampComputeAndGraphics`; `toPipelineStatistics` names the 11 core counters in Vulkan's order.
+  Unsupported capability is a named `QueryPoolError` (`pipeline_statistics_not_enabled`, `timestamp_not_supported`,
+  `synchronization2_not_enabled`, `host_query_reset_not_enabled`, ...), never a silent skip. `queryMemoryBudgets` and
+  `queryMemoryStatistics` copy VMA's heap budgets and statistics into plain values, and say whether the budget came from
+  `VK_EXT_memory_budget` or is VMA's estimate. Tests: `graphics.query_pool.cpu` and `graphics.query_pool` (two timestamps around a
+  fill, `not_ready` for unwritten queries, host reset, compute shader invocations, the named errors of a Device that enabled
+  nothing, memory statistics and budgets); the installed-package smoke consumer links the API.
 - **More Basis Universal fixtures and checks** (follow-up of #325; tests only): three new real `basisu` files in
   `tests/basisu_fixtures.hpp`, made by `tests/tools/make_basisu_fixtures.sh` with the `basisu` tool built from the pinned Basis
   Universal 2.50 source (the script reproduces the existing fixtures byte for byte): an ETC1S cube map, a UASTC cube map

@@ -44,6 +44,7 @@ Include only the headers you use: `#include <terreate/graphics/buffer.hpp>`.
 | --- | --- | --- |
 | Instance, devices | `instance.hpp`, `physical_device.hpp`, `device.hpp`, `format_properties.hpp`, `debug_utils.hpp` | [Physical device](../architecture/physical-device.md), [Logical device](../architecture/logical-device.md), [Debug utils](../architecture/debug_utils.md) |
 | Memory and resources | `allocator.hpp`, `buffer.hpp`, `image.hpp`, `image_view.hpp`, `sampler.hpp` | [Allocator](../architecture/allocator.md), [Buffer](../architecture/buffer.md), [Image](../architecture/image.md) |
+| Queries and measurement | `query_pool.hpp`, `memory_statistics.hpp`, `measurement.hpp` | [Queries](../architecture/queries.md) |
 | Upload and readback | `upload_batch.hpp`, `readback_batch.hpp`, `transfer_commands.hpp`, `vertex_layout.hpp` | [Upload](../architecture/upload_batch.md), [Readback](../architecture/readback_batch.md), [Transfer commands](../architecture/transfer_commands.md) |
 | Shaders and descriptors | `shader_module.hpp`, `spirv_binary.hpp`, `specialization.hpp`, `descriptor_set_layout.hpp`, `descriptor_pool.hpp`, `descriptor_set.hpp`, `descriptor_write.hpp` | [Shader module](../architecture/shader_module.md), [Descriptors](../architecture/descriptor_api.md) |
 | Pipelines | `pipeline_layout.hpp`, `compute_pipeline.hpp`, `graphics_pipeline.hpp` | [Pipeline](../architecture/pipeline.md), [Graphics pipeline](../architecture/graphics_pipeline.md) |
