@@ -9,6 +9,7 @@ endif()
 # nothing but Core (#345).
 add_library(terreate_asset STATIC
   src/image_data.cpp
+  src/ktx2.cpp
   src/mip_chain.cpp
   src/mesh_data.cpp
   src/decode.cpp
@@ -18,6 +19,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
   include/terreate/asset/image_data.hpp
+  include/terreate/asset/ktx2.hpp
   include/terreate/asset/mip_chain.hpp
   include/terreate/asset/mesh_data.hpp
   include/terreate/asset/model_data.hpp
