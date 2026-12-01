@@ -376,6 +376,42 @@ asset::ImageData whiteTexture() {
 }
 ```
 
+### KTX2 container parsing (#325)
+
+`<terreate/asset/ktx2.hpp>`: `parseKtx2(input, limits) -> Result<CompressedImageSource>` reads the container of a KTX2
+file **without decoding any level**. It is the first, dependency-free step of compressed texture support: it says what is in
+the file and where, so that a later, explicit step can turn it into a GPU format. It decides nothing about GPU formats.
+
+- **What is kept.** `vk_format` (0 for Basis Universal data) and `type_size`; the extent (a height of 0 is a 1D
+  texture, a depth of 0 a texture that is not 3D); `layers` and `faces` (1 or 6); `generate_mips` (the file's
+  `levelCount` 0, which stores one level and asks the reader to generate the chain); the supercompression (`none`,
+  `basis_lz`, `zstd`, `zlib`); from the basic block of the data format descriptor the color model (`rgbsda`, `etc1s`,
+  `uastc`, `other`), the transfer function and primaries, the premultiplied flag and the texel block size; one
+  `Ktx2Level` per level (offset, stored length, uncompressed length); the ranges of the descriptor, the key/value data and the
+  global data; and one copy of the whole file (`data`), which every range points into. `levelBytes(i)` and `bytes(range)`
+  give the views.
+- **What is checked** (before anything is allocated from a declared count): the input size and the extent against the
+  `DecodeLimits` (`input_too_large`, `dimension_exceeded`, `pixel_count_exceeded`); the identifier and header size; face
+  count 1 or 6, a square 2D cube, no array of 3D textures; a level count of at most 32 and at most the extent's full
+  chain; every level, the descriptor, the key/value data and the global data lie inside the file and after the level
+  index (overflow-safe arithmetic); no level of length 0 (the uncompressed length may be 0 only for BasisLZ, as in real files); stored and uncompressed sizes equal without supercompression;
+  the descriptor's total size equals its length and its first block is a basic block of the Khronos vendor that fits;
+  BasisLZ has global data. Failures are `DecodeError::malformed_input` with the field in the detail; an unknown
+  supercompression scheme is `unsupported_input`.
+- **What is not checked** (later steps do it): that a level's length equals the size its `vk_format` and block size
+  imply, anything inside a level or the global data, the key/value data's structure, and the data's alignment. A result is
+  structurally consistent, not decoded.
+- **Why an own parser.** The container is fixed and small (an 80-byte header, a 24-byte entry per level, one basic
+  descriptor block), has no dependency, and the hostile-input checks stay in the repository's own tests. The parser
+  does not decompress (Zstandard, zlib) or transcode (Basis Universal); those need libraries and belong in an Adapter
+  that is not built into Asset.
+
+Checked against real files too (not in the repository): the Khronos glTF sample assets `AnisotropyBarnLamp_normalbump.ktx2` (UASTC, Zstandard) and `Dash_E.ktx2` (ETC1S, BasisLZ) parse. The BasisLZ file is what showed that its uncompressed length is 0.
+
+Tests: `asset.ktx2` builds KTX2 files by hand (Basis ETC1S, a native BC7, Zstandard UASTC, `levelCount` 0, cube arrays, 1D, 3D),
+checks every parsed field, refuses every truncation of a file, each malformed field listed above, the limits, and
+checks that every single-byte mutation of the header, index and descriptor either fails or gives a consistent result.
+
 ### Mip chain generation (#467)
 
 `<terreate/asset/mip_chain.hpp>`: `generateMipChain(image, options) -> Result<ImageData>` makes the mip levels of an

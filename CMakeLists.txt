@@ -924,6 +924,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.image_data: image-data=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.image_data: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_ktx2_tests tests/test_asset_ktx2.cpp)
+    target_link_libraries(terreate_asset_ktx2_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_ktx2_tests)
+    add_test(NAME asset.ktx2 COMMAND terreate_asset_ktx2_tests)
+    set_tests_properties(asset.ktx2 PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ktx2: ktx2=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ktx2: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_mip_chain_tests tests/test_asset_mip_chain.cpp)
     target_link_libraries(terreate_asset_mip_chain_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_mip_chain_tests)

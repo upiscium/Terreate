@@ -89,7 +89,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -217,7 +217,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode compressed_mesh image_data mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode compressed_mesh image_data ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -1726,6 +1726,7 @@ terreate_package_configure_and_install(asset_only OFF OFF ON)
 set(_asset_source [=[
 #include <terreate/asset/decode.hpp>
 #include <terreate/asset/image_data.hpp>
+#include <terreate/asset/ktx2.hpp>
 #include <terreate/asset/mesh_data.hpp>
 #include <terreate/asset/mip_chain.hpp>
 #include <terreate/asset/model_data.hpp>
@@ -1819,6 +1820,11 @@ int main() {
   const auto cyclic = asset::validate(model);
   if (cyclic || cyclic.error().code() != asset::make_error_code(asset::ModelDataError::node_cycle))
     return 14;
+  // #325: an installed KTX2 parser refuses an input that is not KTX2 with the named category.
+  const std::vector<std::byte> not_ktx2(80, std::byte{0});
+  const auto ktx = asset::parseKtx2({not_ktx2, asset::makeSourceIdentity("a.ktx2")});
+  if (ktx || ktx.error().code() != asset::make_error_code(asset::DecodeError::malformed_input))
+    return 60;
   // #280: an installed MemoryResolver resolves through a bounded ResolveSession
   // and records provenance; an absent resolver and a bad reference fail with
   // the named categories.
