@@ -6,6 +6,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace terreate::asset {
 namespace {
@@ -98,6 +99,29 @@ template <std::size_t N> bool allInUnit(const std::array<float, N> &values) noex
   return true;
 }
 
+// Every texture reference of a material, with the field name for diagnostics. The index check and
+// the texcoord check both walk this list, so a material extension adds its references here only
+// (#476).
+struct NamedTextureRef {
+  const std::optional<TextureRef> *ref;
+  const char *field;
+};
+
+std::vector<NamedTextureRef> textureRefs(const MaterialData &m) {
+  std::vector<NamedTextureRef> refs{
+      {&m.base_color_texture, "base_color_texture"},
+      {&m.metallic_roughness_texture, "metallic_roughness_texture"},
+      {&m.normal_texture, "normal_texture"},
+      {&m.emissive_texture, "emissive_texture"},
+      {&m.occlusion_texture, "occlusion_texture"},
+  };
+  if (m.specular) {
+    refs.push_back({&m.specular->texture, "specular.texture"});
+    refs.push_back({&m.specular->color_texture, "specular.color_texture"});
+  }
+  return refs;
+}
+
 terreate::Result<void> checkTextureRef(const ModelData &model, const std::optional<TextureRef> &ref,
                                        std::size_t material, const char *field) {
   if (ref && ref->texture >= model.textures.size())
@@ -167,17 +191,20 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
   default:
     return fail(ModelDataError::invalid_enum, where + ".alpha_mode");
   }
-  if (auto r = checkTextureRef(model, m.base_color_texture, index, "base_color_texture"); !r)
-    return r;
-  if (auto r =
-          checkTextureRef(model, m.metallic_roughness_texture, index, "metallic_roughness_texture");
-      !r)
-    return r;
-  if (auto r = checkTextureRef(model, m.normal_texture, index, "normal_texture"); !r)
-    return r;
-  if (auto r = checkTextureRef(model, m.emissive_texture, index, "emissive_texture"); !r)
-    return r;
-  return checkTextureRef(model, m.occlusion_texture, index, "occlusion_texture");
+  if (m.ior && (!finite(*m.ior) || *m.ior < 1.0F))
+    return fail(ModelDataError::invalid_material_value, where + ".ior");
+  if (m.specular) {
+    const SpecularData &specular = *m.specular;
+    if (!inUnit(specular.factor))
+      return fail(ModelDataError::invalid_material_value, where + ".specular.factor");
+    for (const float c : specular.color_factor)
+      if (!finite(c) || c < 0.0F)
+        return fail(ModelDataError::invalid_material_value, where + ".specular.color_factor");
+  }
+  for (const NamedTextureRef &named : textureRefs(m))
+    if (auto r = checkTextureRef(model, *named.ref, index, named.field); !r)
+      return r;
+  return {};
 }
 
 bool validFilter(SamplerFilter value) noexcept {
@@ -313,17 +340,10 @@ terreate::Result<void> checkPrimitiveTexcoords(const ModelData &model, std::size
     return {};
   const std::size_t material = *p.material;
   const MaterialData &m = model.materials[material];
-  if (auto r = checkTexcoord(model, i, material, m.base_color_texture, "base_color_texture"); !r)
-    return r;
-  if (auto r = checkTexcoord(model, i, material, m.metallic_roughness_texture,
-                             "metallic_roughness_texture");
-      !r)
-    return r;
-  if (auto r = checkTexcoord(model, i, material, m.normal_texture, "normal_texture"); !r)
-    return r;
-  if (auto r = checkTexcoord(model, i, material, m.emissive_texture, "emissive_texture"); !r)
-    return r;
-  return checkTexcoord(model, i, material, m.occlusion_texture, "occlusion_texture");
+  for (const NamedTextureRef &named : textureRefs(m))
+    if (auto r = checkTexcoord(model, i, material, *named.ref, named.field); !r)
+      return r;
+  return {};
 }
 
 // Only the primitives that a node's mesh reaches are checked; each model mesh and each primitive

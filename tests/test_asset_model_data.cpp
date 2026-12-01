@@ -83,6 +83,9 @@ ModelData makeModel() {
   return model;
 }
 
+// The specular data of the first material, set to the extension defaults (#476).
+SpecularData &withSpecular(ModelData &model) { return model.materials[0].specular.emplace(); }
+
 template <typename Edit> void expect(ModelDataError error, const char *message, Edit edit) {
   ModelData model = makeModel();
   edit(model);
@@ -119,6 +122,25 @@ void validModels() {
   noUv.materials[0].base_color_texture = TextureRef{0, 0};
   noUv.nodes[1].mesh.reset();
   check(validate(noUv).has_value(), "a texcoord of a primitive no node reaches is not checked");
+
+  // The textures of KHR_materials_specular (#476) are checked for texcoord sets too, and the valid
+  // extension values pass.
+  ModelData spec = makeModel();
+  spec.materials[0].ior = 1.0F;
+  auto &specular = withSpecular(spec);
+  specular.color_factor = {3.0F, 0.0F, 1.0F};
+  specular.texture = TextureRef{0, 0};
+  specular.color_texture = TextureRef{0, 0};
+  check(validate(spec).has_value(), "ior 1, a specular color above 1 and set 0 textures are valid");
+  specular.texture = TextureRef{0, 7};
+  check(hasError(validate(spec), ModelDataError::missing_texcoord_set),
+        "a specular texture samples a texcoord set the mesh lacks");
+  specular.texture = TextureRef{0, 0};
+  specular.color_texture = TextureRef{0, 7};
+  check(hasError(validate(spec), ModelDataError::missing_texcoord_set),
+        "a specular color texture samples a texcoord set the mesh lacks");
+  spec.nodes[1].mesh.reset();
+  check(validate(spec).has_value(), "an unreached material's specular textures are not checked");
 
   // glTF shape: one mesh with two primitives (two MeshData, two materials), used
   // by two instancing nodes; a primitive is also shared by a second mesh.
@@ -200,6 +222,14 @@ void everyError() {
          [](ModelData &m) { m.materials[0].emissive_texture = TextureRef{5, 0}; });
   expect(E::index_out_of_range, "occlusion texture ref",
          [](ModelData &m) { m.materials[0].occlusion_texture = TextureRef{5, 0}; });
+  expect(E::index_out_of_range, "specular texture ref", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "specular color texture ref", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.color_texture = TextureRef{5, 0};
+  });
   expect(E::index_out_of_range, "primitive mesh", [](ModelData &m) { m.primitives[0].mesh = 1; });
   expect(E::index_out_of_range, "primitive material",
          [](ModelData &m) { m.primitives[0].material = 1; });
@@ -242,6 +272,39 @@ void everyError() {
          [](ModelData &m) { m.materials[0].alpha_cutoff = -1.0F; });
   expect(E::invalid_material_value, "NaN cutoff",
          [](ModelData &m) { m.materials[0].alpha_cutoff = kNaN; });
+  // KHR_materials_ior and KHR_materials_specular (#476).
+  expect(E::invalid_material_value, "ior below 1",
+         [](ModelData &m) { m.materials[0].ior = 0.99F; });
+  expect(E::invalid_material_value, "ior zero", [](ModelData &m) { m.materials[0].ior = 0.0F; });
+  expect(E::invalid_material_value, "ior NaN", [](ModelData &m) { m.materials[0].ior = kNaN; });
+  expect(E::invalid_material_value, "ior infinite",
+         [](ModelData &m) { m.materials[0].ior = kInf; });
+  expect(E::invalid_material_value, "specular factor above 1", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.factor = 1.5F;
+  });
+  expect(E::invalid_material_value, "specular factor negative", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.factor = -0.1F;
+  });
+  expect(E::invalid_material_value, "specular factor NaN", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.factor = kNaN;
+  });
+  expect(E::invalid_material_value, "specular color negative", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.color_factor[2] = -1.0F;
+  });
+  expect(E::invalid_material_value, "specular color infinite", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    specular.color_factor[0] = kInf;
+  });
+  expect(E::invalid_material_value, "specular texture transform NaN", [](ModelData &m) {
+    auto &specular = withSpecular(m);
+    TextureTransform transform;
+    transform.rotation = kNaN;
+    specular.texture = TextureRef{0, 0, transform};
+  });
 
   expect(E::invalid_transform, "NaN translation",
          [](ModelData &m) { std::get<TrsTransform>(m.nodes[1].transform).translation[1] = kNaN; });
