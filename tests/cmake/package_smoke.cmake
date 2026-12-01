@@ -90,7 +90,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -513,6 +513,12 @@ set_target_properties(package_consumer PROPERTIES
       "${_run_output}\n${_run_error}")
   endif()
   if("${component}" STREQUAL "Graphics" AND
+     NOT "${_run_output}" MATCHES "package\\.query_pool: runtime=PASS")
+    message(FATAL_ERROR
+      "${name} consumer did not exercise the installed query primitives\n"
+      "${_run_output}\n${_run_error}")
+  endif()
+  if("${component}" STREQUAL "Graphics" AND
      NOT "${_run_output}" MATCHES "package\\.surface: runtime=PASS")
     message(FATAL_ERROR
       "${name} consumer did not exercise the installed Surface API\n"
@@ -736,6 +742,8 @@ static_assert(std::is_trivially_copyable_v<terreate::graphics::Completion>);
 #include <terreate/graphics/image_view.hpp>
 #include <terreate/graphics/sampler.hpp>
 #include <terreate/graphics/debug_utils.hpp>
+#include <terreate/graphics/query_pool.hpp>
+#include <terreate/graphics/memory_statistics.hpp>
 #include <terreate/graphics/surface.hpp>
 #include <terreate/graphics/presentation.hpp>
 #include <terreate/graphics/spirv_binary.hpp>
@@ -1547,6 +1555,36 @@ int main() {
     }
     if (!command_buffer->end()) return 70;
     std::puts("package.rendering_commands: runtime=PASS");
+  }
+  {
+    // #341: the installed query primitives link and answer on the CPU, and the memory
+    // statistics read the consumer's Allocator. No query is recorded and nothing is submitted.
+    namespace g = terreate::graphics;
+    static_assert(!std::is_copy_constructible_v<g::QueryPool>);
+    const auto ticks = g::timestampDeltaNanoseconds({250, 4}, {8, 2.0F, false});
+    const std::array<std::uint64_t, 1> counter{5};
+    const auto mapped = g::toPipelineStatistics(
+        vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations, counter);
+    const g::QueryPoolDescription no_count;
+    const auto refused = g::validateQueryPoolDescription(no_count);
+    const auto memory = g::queryMemoryStatistics(*allocator, {"package", "memory"});
+    const auto heaps = g::queryMemoryBudgets(*allocator);
+    if (!ticks || ticks.value() != 20.0 || !mapped ||
+        mapped->compute_shader_invocations != std::optional<std::uint64_t>{5} || refused ||
+        refused.error().code() != g::make_error_code(g::QueryPoolError::invalid_description) ||
+        !memory || memory->identity.caller_id != "memory" || !heaps ||
+        heaps->heaps.size() != allocator->memoryHeaps().size() ||
+        heaps->source != g::MemoryBudgetSource::vma_estimate)
+      return 72;
+    if (!device->plan()->enabledFeatures10().pipelineStatisticsQuery) {
+      const auto no_feature = g::createQueryPool(
+          *device, {g::QueryType::pipeline_statistics, 1,
+                    vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations, {}});
+      if (no_feature || no_feature.error().code() !=
+                            g::make_error_code(g::QueryPoolError::pipeline_statistics_not_enabled))
+        return 73;
+    }
+    std::puts("package.query_pool: runtime=PASS");
   }
   // No GPU work is submitted. View dies before Image; resources precede Allocator/Device/Instance.
   // CPU ownership does not stand in for application-owned GPU completion.

@@ -1576,6 +1576,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "graphics\\.format_properties: format_properties=PASS validation-layer=PASS"
       FAIL_REGULAR_EXPRESSION "graphics\\.format_properties.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
+    # #341: QueryPool, timestamps, pipeline statistics, query results and memory statistics.
+    # The CPU mode needs no device; the GPU mode requires the validation layer and prints
+    # `note=SKIP` lines (never a silent pass) for a capability the device lacks.
+    add_executable(terreate_graphics_query_pool_tests tests/test_graphics_query_pool.cpp)
+    target_link_libraries(terreate_graphics_query_pool_tests PRIVATE Terreate::Graphics)
+    terreate_configure_target(terreate_graphics_query_pool_tests)
+    add_test(NAME graphics.query_pool.cpu COMMAND terreate_graphics_query_pool_tests cpu)
+    set_tests_properties(graphics.query_pool.cpu PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.query_pool\\.cpu: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.query_pool.*: (assertion=FAIL|.*BLOCKED)")
+    add_test(NAME graphics.query_pool COMMAND terreate_graphics_query_pool_tests gpu)
+    set_tests_properties(graphics.query_pool PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.query_pool: query-pool=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.query_pool.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
     # #448: vertex layouts built from a struct (CPU and headless).
     add_executable(terreate_graphics_vertex_layout_tests tests/test_graphics_vertex_layout.cpp)
     target_link_libraries(terreate_graphics_vertex_layout_tests PRIVATE Terreate::Graphics)

@@ -99,7 +99,8 @@ Integration's contract is in [Surface ownership and the Window Integration](surf
 the other pages follow the topic they name and predate the
 [component template](../development/component-template.md), which new components follow. Start with the cross-cutting
 ones: [configuration](configuration-resolution.md), [errors](error-result.md),
-[diagnostics](diagnostics.md).
+[diagnostics](diagnostics.md). The GPU query, timestamp and memory-statistics primitives (#341) are described in
+[Queries](queries.md).
 
 ```{toctree}
 :maxdepth: 1

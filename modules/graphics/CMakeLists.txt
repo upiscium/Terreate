@@ -221,6 +221,11 @@ add_library(terreate_graphics STATIC
   include/terreate/graphics/vertex_layout.hpp
   src/format_properties.cpp
   include/terreate/graphics/format_properties.hpp
+  src/query_pool.cpp
+  include/terreate/graphics/query_pool.hpp
+  src/memory_statistics.cpp
+  include/terreate/graphics/memory_statistics.hpp
+  include/terreate/graphics/measurement.hpp
   src/graphics.cpp
   src/graphics_diagnostics.cpp
   src/device.cpp
