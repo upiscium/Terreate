@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "basisu": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1784745409,
+        "narHash": "sha256-/dqtHr5wELHjB7N/nWRP/UL2sImWUh9nQqzJEzcl0nk=",
+        "owner": "BinomialLLC",
+        "repo": "basis_universal",
+        "rev": "9bebe16726b3a61c8c213eeee3b7cffb462ef34e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "BinomialLLC",
+        "ref": "v2_50",
+        "repo": "basis_universal",
+        "type": "github"
+      }
+    },
     "cgltf": {
       "flake": false,
       "locked": {
@@ -52,6 +69,7 @@
     },
     "root": {
       "inputs": {
+        "basisu": "basisu",
         "cgltf": "cgltf",
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs"

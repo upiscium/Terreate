@@ -1,4 +1,3 @@
-| decode a meshopt-compressed buffer (the data of a glTF buffer view with `EXT_meshopt_compression`) from memory, with the output size checked before anything is allocated | [meshoptimizer Adapter](architecture/asset_meshopt.md) | [meshoptimizer Adapter](api/asset_meshopt.md) |
 # Getting started
 
 This page tells you what to read and do first. It takes you from an empty directory to a program that
@@ -57,7 +56,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
@@ -162,6 +161,8 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | decode a PNG, JPEG, BMP, TGA or HDR from memory into an `ImageData` (no file or GPU involved) | [stb_image Adapter](architecture/asset_image_stb.md) | [stb_image Adapter](api/asset_image_stb.md) |
 | decode a glTF or GLB from memory into a `ModelData` (no file or GPU involved; external files through a resolver, images through your decoder) | [cgltf Adapter](architecture/asset_gltf_cgltf.md) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
 | decode a Draco-compressed mesh (or a glTF primitive with `KHR_draco_mesh_compression`) from memory into a `MeshData`, with limits checked before decoding | [Draco Adapter](architecture/asset_draco.md) | [Draco Adapter](api/asset_draco.md) |
+| decode a meshopt-compressed buffer (the data of a glTF buffer view with `EXT_meshopt_compression`) from memory, with the output size checked before anything is allocated | [meshoptimizer Adapter](architecture/asset_meshopt.md) | [meshoptimizer Adapter](api/asset_meshopt.md) |
+| transcode the Basis Universal data of a KTX2 file (`asset::parseKtx2`) into a GPU block format you choose (BC1/3/4/5/7, ETC2, ASTC 4x4, or uncompressed rgba8), with the output size checked before anything is allocated | [Basis Universal Adapter](architecture/asset_basisu.md) | [Basis Universal Adapter](api/asset_basisu.md) |
 | open a window and poll events | [Platform runtime](architecture/platform_runtime.md) | [Platform](api/platform.md) |
 | pick a GPU and create a Device | [Physical device](architecture/physical-device.md), [Logical device](architecture/logical-device.md) | [Graphics](api/graphics.md) |
 | create buffers and images | [Allocator](architecture/allocator.md), [Buffer](architecture/buffer.md), [Image](architecture/image.md) | [Graphics](api/graphics.md) |

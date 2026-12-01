@@ -12,17 +12,18 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR and TERREATE_TEST_MESHOPT_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR and TERREATE_TEST_BASISU_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE, DRACO_DIR and MESHOPT_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR and BASISU_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
     "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
-    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR")
+    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
+    "BASISU_DIR;TERREATE_TEST_BASISU_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -49,7 +50,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # option unset so that its own default decides. `ARGV11` and `ARGV12` do the same for the cgltf
 # Adapter (#278): its expected presence (default: present when Asset is built) and
 # DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475). `ARGV15` and
-# `ARGV16` do the same for the meshoptimizer Adapter (#476).
+# `ARGV16` do the same for the meshoptimizer Adapter (#476). `ARGV17` and `ARGV18` do the
+# same for the Basis Universal Adapter (#325).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -107,6 +109,12 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV15}" STREQUAL "")
     set(_expect_meshopt "${ARGV15}")
   endif()
+  # Off unless the case says otherwise: the transcoder is compiled from source into the Adapter, which
+  # would add that compile to every case; the Basis Universal cases below ask for it.
+  set(_expect_basisu OFF)
+  if(NOT "${ARGV17}" STREQUAL "")
+    set(_expect_basisu "${ARGV17}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -134,6 +142,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_DRACO=${_expect_draco}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}"
+    "-DTERREATE_EXPECT_ADAPTER_ASSET_BASISU=${_expect_basisu}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -149,6 +158,9 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV16}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}")
+  endif()
+  if(NOT "${ARGV18}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_BASISU=${_expect_basisu}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -1031,3 +1043,127 @@ terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_old_meshopt_header 
 terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_unversioned_meshopt ON
   "requires meshoptimizer >= 1\\.2 \\(its version could not be determined"
   "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-unversioned")
+
+# The Basis Universal Adapter (#325): the build input is the Basis Universal source tree of the
+# project devShell (BASISU_DIR, the root of the tree; the matrix never fetches anything). Unlike
+# Draco and meshoptimizer the transcoder is compiled into the Adapter, so the cases also check that
+# the Adapter links Asset only and that no other component sees Basis Universal.
+if(NOT DEFINED ENV{BASISU_DIR} OR "$ENV{BASISU_DIR}" STREQUAL "" OR
+   NOT EXISTS "$ENV{BASISU_DIR}/transcoder/basisu_transcoder.cpp")
+  message(FATAL_ERROR
+    "the Basis Universal Adapter cases require a Basis Universal source tree (BASISU_DIR)")
+endif()
+terreate_matrix_case(adapter_asset_basisu AdapterAssetBasisu ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" ON)
+terreate_matrix_case(adapter_asset_basisu_with_graphics AdapterAssetBasisu ON ON ON
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" ON)
+# The default of the option follows the presence of the sources: ON with them, OFF without. (The
+# expectation ARGV17 and DEFAULT_OPTION ARGV18; see above for the leading positions.)
+terreate_matrix_case(basisu_adapter_default_on AdapterAssetBasisu ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}"
+  ON DEFAULT_OPTION)
+terreate_matrix_case(basisu_adapter_default_without_basisu Asset ON OFF OFF
+  "${_s}" "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/no-such-basisu" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_case(basisu_adapter_default_without_asset Core ON OFF OFF
+  "${_s}" "${_s}" OFF "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}"
+  OFF DEFAULT_OPTION)
+
+# The options and the diagnostics of an unsatisfiable Basis Universal Adapter request name Basis
+# Universal.
+function(terreate_matrix_expect_basisu_adapter_error name asset expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME) or -D definitions.
+  set(_environment)
+  set(_definitions)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _definitions "${_extra}")
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=${asset}
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=ON
+    ${_definitions})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable Basis Universal Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_without_asset OFF
+  "TERREATE_BUILD_ADAPTER_ASSET_BASISU=ON requires TERREATE_BUILD_ASSET=ON")
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_without_basisu ON
+  "needs the root of a Basis Universal source tree .* but TERREATE_BASISU_DIR does not name a directory that contains it"
+  "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/no-such-basisu")
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_bad_environment ON
+  "needs the root of a Basis Universal source tree .* but BASISU_DIR does not name a directory that contains it"
+  "BASISU_DIR=${_terreate_matrix_root}/no-such-basisu")
+# With neither variable set there is nothing to search: sources are an explicit input.
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_basisu_not_given ON
+  "needs a Basis Universal source tree, which was not given"
+  --unset=BASISU_DIR)
+
+# Fake source trees that are too old (the three files the configure step looks for, and a
+# BASISD_VERSION_STRING of the transcoder): the Adapter requires Basis Universal >= 2.50. The
+# default option stays OFF with them and an explicit ON is a configure error naming the found
+# version. The files are empty apart from the version line: the configure step stops before any of
+# them is compiled.
+function(terreate_matrix_write_fake_basisu name version_line)
+  set(_dir "${_terreate_matrix_root}/${name}")
+  file(MAKE_DIRECTORY "${_dir}/transcoder" "${_dir}/zstd")
+  file(WRITE "${_dir}/transcoder/basisu_transcoder.cpp" "// fake\n")
+  file(WRITE "${_dir}/zstd/zstddeclib.c" "/* fake */\n")
+  file(WRITE "${_dir}/transcoder/basisu_transcoder_internal.h" "${version_line}\n")
+endfunction()
+terreate_matrix_write_fake_basisu(fake-basisu-2.49 "#define BASISD_VERSION_STRING \"02.49\"")
+terreate_matrix_write_fake_basisu(fake-basisu-1.60 "#define BASISD_VERSION_STRING \"01.60\"")
+terreate_matrix_write_fake_basisu(fake-basisu-unversioned "// no version here")
+terreate_matrix_case(basisu_adapter_default_with_old_basisu Asset ON OFF OFF
+  "${_s}" "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/fake-basisu-2.49" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_old_basisu ON
+  "requires Basis Universal >= 2\\.50 \\(found Basis Universal 2\\.49, .*older versions are not supported"
+  "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/fake-basisu-2.49")
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_old_basisu_environment ON
+  "requires Basis Universal >= 2\\.50 \\(found Basis Universal 2\\.49, .*older versions are not supported"
+  "BASISU_DIR=${_terreate_matrix_root}/fake-basisu-2.49")
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_old_basisu_1_60 ON
+  "requires Basis Universal >= 2\\.50 \\(found Basis Universal 1\\.60, .*older versions are not supported"
+  "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/fake-basisu-1.60")
+terreate_matrix_expect_basisu_adapter_error(basisu_adapter_unversioned_basisu ON
+  "requires Basis Universal >= 2\\.50 \\(its version could not be determined"
+  "-DTERREATE_BASISU_DIR=${_terreate_matrix_root}/fake-basisu-unversioned")

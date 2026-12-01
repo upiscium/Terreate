@@ -244,6 +244,65 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
+
+# The Basis Universal Adapter (#325): present exactly when expected. Its only dependency is Asset
+# (Core comes through it). The transcoder is compiled into the Adapter's static library from a
+# source tree, so unlike Draco and meshoptimizer it appears in no link requirement at all, and in
+# no public include directory, definition or option; no other component sees it.
+if(TERREATE_EXPECT_ADAPTER_ASSET_BASISU)
+  if(NOT TARGET Terreate::AdapterAssetBasisu)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetBasisu")
+  endif()
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_basisu_links terreate_adapter_asset_basisu ${_link_property})
+    if(NOT "${_basisu_links}" STREQUAL "Terreate::Asset")
+      message(FATAL_ERROR
+        "the Basis Universal Adapter must link exactly Asset in ${_link_property}: ${_basisu_links}")
+    endif()
+  endforeach()
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_basisu_interface terreate_adapter_asset_basisu ${_interface_property})
+    # The Adapter's own include directory is named asset-basisu; what must not appear is the
+    # third-party source tree (given by TERREATE_BASISU_DIR or BASISU_DIR) or its names.
+    set(_basisu_tree "${TERREATE_BASISU_DIR}")
+    if("${_basisu_tree}" STREQUAL "" AND DEFINED ENV{BASISU_DIR})
+      set(_basisu_tree "$ENV{BASISU_DIR}")
+    endif()
+    set(_basisu_leaked FALSE)
+    if(NOT "${_basisu_tree}" STREQUAL "")
+      string(FIND "${_basisu_interface}" "${_basisu_tree}" _basisu_tree_position)
+      if(NOT _basisu_tree_position EQUAL -1)
+        set(_basisu_leaked TRUE)
+      endif()
+    endif()
+    if(_basisu_leaked OR "${_basisu_interface}" MATCHES "basis_universal|basisu_transcoder|zstd|BASISD")
+      message(FATAL_ERROR
+        "Basis Universal leaked into the public ${_interface_property} of the Adapter: "
+        "${_basisu_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetBasisu)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::AdapterAssetBasisu")
+endif()
+# Nothing else receives Basis Universal, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Bb]asisu")
+        message(FATAL_ERROR
+          "${_other_target} must not link Basis Universal or its Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 foreach(_module IN ITEMS core asset platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
@@ -340,7 +399,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -495,6 +554,34 @@ static_assert(std::is_same_v<
 int main() {
   // An empty input is refused by name (this links meshoptimizer, which the target brings).
   const auto result = terreate::adapter::asset_meshopt::decodeMeshoptBuffer({});
+  return result.has_value() ? 1 : 0;
+}
+]=])
+elseif(_component STREQUAL "AdapterAssetBasisu")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, that the
+  # consumer sees no Basis Universal, Draco, meshoptimizer, cgltf, stb_image, Vulkan or GLFW through
+  # them, and (by linking and running) that the Adapter's archive carries the transcoder itself.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_basisu/transcoder.hpp>
+
+#include <type_traits>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR) || \
+    defined(CGLTF_H_INCLUDED__) || defined(STBI_INCLUDE_STB_IMAGE_H) || \
+    defined(MESHOPTIMIZER_VERSION) || defined(DRACO_CORE_DRACO_TYPES_H_) || \
+    defined(BASISD_VERSION_STRING) || defined(BASISU_LIB_VERSION_KEY_NAME)
+#error "the Basis Universal Adapter must not expose Basis Universal, meshoptimizer, Draco, cgltf, stb_image, Vulkan or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_basisu::transcodeKtx2(
+        std::declval<const terreate::asset::CompressedImageSource &>(),
+        std::declval<const terreate::asset::TranscodeRequest &>())),
+    terreate::Result<terreate::asset::CompressedImageData>>);
+
+int main() {
+  // An empty source is refused by name (this links the transcoder, which the target carries).
+  const auto result = terreate::adapter::asset_basisu::transcodeKtx2({}, {});
   return result.has_value() ? 1 : 0;
 }
 ]=])

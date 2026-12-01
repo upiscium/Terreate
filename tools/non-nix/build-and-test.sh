@@ -26,6 +26,11 @@ if [ -z "$draco_prefix" ] || [ "$draco_dir" = . ]; then
   echo "no installed Draco under /opt/deps"
   exit 1
 fi
+basisu_dir=$(find /opt/deps -maxdepth 1 -type d -name 'basis_universal-*' | head -n 1)
+if [ -z "$basisu_dir" ] || [ ! -f "$basisu_dir/transcoder/basisu_transcoder.cpp" ]; then
+  echo "no Basis Universal source tree under /opt/deps"
+  exit 1
+fi
 
 echo "== versions"
 g++ --version | head -n 1
@@ -39,6 +44,7 @@ echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
 draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix/include/draco/core/draco_version.h")
 echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
 echo "meshoptimizer $(basename "$meshopt_prefix") (built by fetch-deps.sh; Debian 13's 0.22 cannot decode vertex format version 1): ${meshopt_dir:-NOT FOUND}"
+echo "Basis Universal $(sed -n 's/.*BASISD_VERSION_STRING "\(.*\)".*/\1/p' "$basisu_dir/transcoder/basisu_transcoder_internal.h") (source tree fetched by fetch-deps.sh, compiled into the Adapter; not packaged by Debian): $basisu_dir"
 echo "mesa-vulkan-drivers (lavapipe): $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "vulkan-validationlayers: $(dpkg-query -W -f='${Version}' vulkan-validationlayers)"
 echo "cgltf: ${cgltf_dir:-NOT FOUND}"
@@ -57,7 +63,8 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$vulkan_headers_dir" \
   -DTERREATE_CGLTF_INCLUDE_DIR="$cgltf_dir" \
   -DTERREATE_DRACO_DIR="$draco_dir" \
-  -DTERREATE_MESHOPT_DIR="$meshopt_dir"
+  -DTERREATE_MESHOPT_DIR="$meshopt_dir" \
+  -DTERREATE_BASISU_DIR="$basisu_dir"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"

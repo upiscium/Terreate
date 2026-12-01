@@ -295,6 +295,75 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT
   "Build the optional Terreate meshoptimizer Adapter (decodes EXT_meshopt_compression buffers)"
   ${_terreate_adapter_asset_meshopt_default})
+# The Basis Universal Adapter (#325) transcodes the Basis Universal data of a KTX2 file into a GPU
+# block format the application chooses. Basis Universal installs no CMake package and is meant to
+# be compiled into its user: the transcoder is two source files (transcoder/basisu_transcoder.cpp
+# and, for Zstandard supercompression, zstd/zstddeclib.c) of its source tree. Like stb_image and
+# cgltf, and unlike Draco and meshoptimizer, it is therefore compiled into the Adapter's static
+# library from a source directory, and the installed package needs nothing from it again (see
+# TerreateConfig.cmake.in). The directory is the root of a Basis Universal source tree (the one
+# that contains transcoder/basisu_transcoder.cpp). Where it comes from, in order: the cache
+# variable TERREATE_BASISU_DIR, the environment variable BASISU_DIR (the project devShell sets it).
+# There is no search of system prefixes: the first one that is set decides, and a set but wrong
+# value is an error, never a fall-through to another copy.
+set(TERREATE_BASISU_DIR "" CACHE PATH
+  "Root of a Basis Universal source tree (AdapterAssetBasisu build input)")
+set(_terreate_basisu_dir "")
+if(NOT "${TERREATE_BASISU_DIR}" STREQUAL "")
+  set(_terreate_basisu_source "TERREATE_BASISU_DIR")
+  set(_terreate_basisu_candidate "${TERREATE_BASISU_DIR}")
+elseif(DEFINED ENV{BASISU_DIR} AND NOT "$ENV{BASISU_DIR}" STREQUAL "")
+  set(_terreate_basisu_source "BASISU_DIR")
+  set(_terreate_basisu_candidate "$ENV{BASISU_DIR}")
+endif()
+if(DEFINED _terreate_basisu_candidate)
+  if(EXISTS "${_terreate_basisu_candidate}/transcoder/basisu_transcoder.cpp" AND
+     EXISTS "${_terreate_basisu_candidate}/transcoder/basisu_transcoder_internal.h" AND
+     EXISTS "${_terreate_basisu_candidate}/zstd/zstddeclib.c")
+    set(_terreate_basisu_dir "${_terreate_basisu_candidate}")
+  else()
+    set(_terreate_basisu_invalid_source "${_terreate_basisu_source}")
+  endif()
+endif()
+# The Adapter requires Basis Universal >= 2.50, the version it is tested with and the one the
+# devShell and tools/fetch-deps.sh provide. The version is the string BASISD_VERSION_STRING ("02.50") in transcoder/basisu_transcoder_internal.h, which is what is read;
+# a version that cannot be determined is refused too.
+set(TERREATE_MINIMUM_BASISU_VERSION "2.50")
+set(_terreate_basisu_version "")
+set(_terreate_basisu_too_old FALSE)
+if(NOT "${_terreate_basisu_dir}" STREQUAL "")
+  file(STRINGS "${_terreate_basisu_dir}/transcoder/basisu_transcoder_internal.h"
+    _terreate_basisu_version_lines REGEX "^#define BASISD_VERSION_STRING \"[0-9]+\\.[0-9]+\"")
+  foreach(_terreate_basisu_version_line IN LISTS _terreate_basisu_version_lines)
+    if(_terreate_basisu_version_line MATCHES "BASISD_VERSION_STRING \"([0-9]+)\\.([0-9]+)\"")
+      # "02.50" is major 2, minor 50: strip the leading zeros so that CMake does not read octal.
+      set(_terreate_basisu_major_text "${CMAKE_MATCH_1}")
+      set(_terreate_basisu_minor_text "${CMAKE_MATCH_2}")
+      string(REGEX REPLACE "^0+([0-9])" "\\1" _terreate_basisu_major "${_terreate_basisu_major_text}")
+      string(REGEX REPLACE "^0+([0-9])" "\\1" _terreate_basisu_minor "${_terreate_basisu_minor_text}")
+      set(_terreate_basisu_version "${_terreate_basisu_major}.${_terreate_basisu_minor}")
+    endif()
+  endforeach()
+  if("${_terreate_basisu_version}" STREQUAL "" OR
+     "${_terreate_basisu_version}" VERSION_LESS "${TERREATE_MINIMUM_BASISU_VERSION}")
+    set(_terreate_basisu_too_old TRUE)
+  endif()
+endif()
+# On by default only when Asset is on and a sufficient Basis Universal source tree was found.
+# Asking for it without Asset, without the sources or with a too old tree is a configure error
+# below, never a silent correction (the default only stays OFF).
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_basisu_dir}" STREQUAL "" AND
+   NOT _terreate_basisu_too_old)
+  set(_terreate_adapter_asset_basisu_default ON)
+else()
+  set(_terreate_adapter_asset_basisu_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_basisu_too_old)
+    message(STATUS "AdapterAssetBasisu is off by default: found Basis Universal \"${_terreate_basisu_version}\" is older than ${TERREATE_MINIMUM_BASISU_VERSION} (see TERREATE_BASISU_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_BASISU
+  "Build the optional Terreate Basis Universal Adapter (transcodes KTX2 Basis data to a GPU block format)"
+  ${_terreate_adapter_asset_basisu_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -835,6 +904,45 @@ if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
   message(STATUS "meshoptimizer:${_terreate_meshopt_target} ${meshoptimizer_VERSION} (${meshoptimizer_DIR})")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=ON requires "
+      "TERREATE_BUILD_ASSET=ON; Terreate does not enable a component implicitly. "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF")
+  endif()
+  if(DEFINED _terreate_basisu_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=ON needs the root of a Basis Universal source tree "
+      "(transcoder/basisu_transcoder.cpp, transcoder/basisu_transcoder_internal.h and "
+      "zstd/zstddeclib.c), but ${_terreate_basisu_invalid_source} does not name a directory "
+      "that contains it. Fix it, or set TERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF")
+  endif()
+  if("${_terreate_basisu_dir}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=ON needs a Basis Universal source tree, which was "
+      "not given. Set TERREATE_BASISU_DIR (or the environment variable BASISU_DIR) to its root "
+      "(tools/fetch-deps.sh fetches the pinned one), or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF")
+  endif()
+  if(_terreate_basisu_too_old)
+    if("${_terreate_basisu_version}" STREQUAL "")
+      set(_terreate_basisu_found_text "its version could not be determined")
+    else()
+      set(_terreate_basisu_found_text "found Basis Universal ${_terreate_basisu_version}")
+    endif()
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=ON requires Basis Universal >= ${TERREATE_MINIMUM_BASISU_VERSION} "
+      "(${_terreate_basisu_found_text}, ${_terreate_basisu_dir}): older versions are not supported "
+      "(2.50 is the version tested and pinned). Point TERREATE_BASISU_DIR (or BASISU_DIR) at "
+      "Basis Universal ${TERREATE_MINIMUM_BASISU_VERSION} or newer, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF")
+  endif()
+  message(STATUS "Basis Universal: ${_terreate_basisu_version} (${_terreate_basisu_dir})")
+  # The Zstandard decoder of the transcoder is a C file.
+  enable_language(C)
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -882,6 +990,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
   add_subdirectory(adapters/asset-meshopt)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
+  add_subdirectory(adapters/asset-basisu)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -931,6 +1042,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(asset.ktx2 PROPERTIES
       PASS_REGULAR_EXPRESSION "asset\\.ktx2: ktx2=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.ktx2: (assertion=FAIL|.*BLOCKED)")
+
+    add_executable(terreate_asset_compressed_image_tests tests/test_asset_compressed_image.cpp)
+    target_link_libraries(terreate_asset_compressed_image_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_compressed_image_tests)
+    add_test(NAME asset.compressed_image COMMAND terreate_asset_compressed_image_tests)
+    set_tests_properties(asset.compressed_image PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.compressed_image: compressed-image=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.compressed_image: (assertion=FAIL|.*BLOCKED)")
 
     add_executable(terreate_asset_mip_chain_tests tests/test_asset_mip_chain.cpp)
     target_link_libraries(terreate_asset_mip_chain_tests PRIVATE Terreate::Asset)
@@ -1681,6 +1800,22 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     endif()
   endif()
 
+  # #325 step 2: the Basis Universal Adapter transcodes the Basis data of KTX2 files. The fixtures
+  # are tiny files made once with the upstream `basisu` tool (see tests/basisu_fixtures.hpp). The
+  # test is CPU-only (no Vulkan, no file system, no display) and links the Adapter alone: the
+  # backend is compiled into the Adapter and no public header includes it.
+  if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
+    add_executable(terreate_adapter_asset_basisu_tests
+      tests/test_adapter_asset_basisu.cpp)
+    target_link_libraries(terreate_adapter_asset_basisu_tests PRIVATE
+      Terreate::AdapterAssetBasisu)
+    terreate_configure_target(terreate_adapter_asset_basisu_tests)
+    add_test(NAME adapter.asset_basisu COMMAND terreate_adapter_asset_basisu_tests)
+    set_tests_properties(adapter.asset_basisu PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_basisu: basisu=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_basisu: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -1933,6 +2068,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_MESHOPT_DIR=${meshoptimizer_DIR}")
   endif()
+  if(NOT "${_terreate_basisu_dir}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_BASISU_DIR=${_terreate_basisu_dir}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -2035,6 +2174,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetMeshoptTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
+    export(TARGETS terreate_adapter_asset_basisu
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetBasisuTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -2132,6 +2276,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
     install(EXPORT TerreateAdapterAssetMeshoptTargets
       FILE TerreateAdapterAssetMeshoptTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
+    install(EXPORT TerreateAdapterAssetBasisuTargets
+      FILE TerreateAdapterAssetBasisuTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

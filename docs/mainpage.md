@@ -1,4 +1,3 @@
-| meshoptimizer Adapter | `terreate::adapter::asset_meshopt` | meshopt-compressed buffer bytes in memory to the decoded bytes (the decoder of `EXT_meshopt_compression`) |
 # Terreate API reference {#mainpage}
 
 Terreate is a C++23/Vulkan library. The application owns its loop, frame
@@ -19,6 +18,8 @@ namespace each:
 | stb_image Adapter | `terreate::adapter::asset_image_stb` | Image bytes in memory to a CPU-side `ImageData` |
 | cgltf Adapter | `terreate::adapter::asset_gltf_cgltf` | glTF and GLB bytes in memory to a CPU-side `ModelData` |
 | Draco Adapter | `terreate::adapter::asset_draco` | Draco-compressed mesh bytes in memory to a CPU-side `MeshData` (the decoder of `KHR_draco_mesh_compression`) |
+| meshoptimizer Adapter | `terreate::adapter::asset_meshopt` | meshopt-compressed buffer bytes in memory to the decoded bytes (the decoder of `EXT_meshopt_compression`) |
+| Basis Universal Adapter | `terreate::adapter::asset_basisu` | the Basis Universal data of a parsed KTX2 file (`asset::CompressedImageSource`) to the GPU block format the application chooses (`asset::CompressedImageData`) |
 
 Use the *Namespaces* and *Files* tabs to navigate by component. Contracts and
 design notes are in the architecture documentation (see the repository's

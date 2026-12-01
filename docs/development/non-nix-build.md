@@ -42,6 +42,7 @@ something else on the system.
 | cgltf (`cgltf.h`) | `AdapterAssetGltfCgltf` only | the pinned revision `85cd623` (flake.lock) | cache variable `TERREATE_CGLTF_INCLUDE_DIR`, else environment variable `CGLTF_INCLUDE`, else a search for `cgltf.h` (also below a `cgltf` directory) | **Not packaged** | Use `tools/fetch-deps.sh cgltf`. A private build input, like stb. Without it the Adapter is off by default |
 | Draco (libdraco) | `AdapterAssetDraco` only | **1.5.8** (1.5.9 verified, 1.5.9 in the Nix shell). Older versions have an unbounded orientation count in the texture-coordinate prediction decoder (about 190 hostile bytes make them allocate up to 256 MiB and loop for seconds), fixed in 1.5.8; CMake refuses them at configure time | cache variable `TERREATE_DRACO_DIR` (the directory that contains `draco-config.cmake`), else environment variable `DRACO_DIR`, else `find_package(draco CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | **Not packaged new enough**: Debian 13's `libdraco-dev` is 1.5.6, too old (the Adapter is off by default with it, and an explicit `ON` is a configure error). `tools/fetch-deps.sh draco` downloads the pinned 1.5.9 source archive (SHA-256 verified before unpacking) and builds a static decoder library into `<dir>/draco-1.5.9` (needs cmake and a C++ compiler) | Unlike stb and cgltf a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(draco CONFIG)`) only for the `AdapterAssetDraco` component, and refuses a Draco older than 1.5.8 there too. Without a sufficient Draco the Adapter is off by default |
 | meshoptimizer | `AdapterAssetMeshopt` only | **1.2** (the version tested and pinned; older ones are not supported; 1.2 in the Nix shell). CMake refuses an older one at configure time. Vertex streams written with the default format version 1 are decodable by 0.23 and newer only (`meshopt_encodeVertexVersion`) | cache variable `TERREATE_MESHOPT_DIR` (the directory that contains `meshoptimizerConfig.cmake`), else environment variable `MESHOPT_DIR`, else `find_package(meshoptimizer CONFIG)` (`CMAKE_PREFIX_PATH`, system prefixes) | **Not packaged new enough**: Debian 13's meshoptimizer is 0.22, below the minimum (the Adapter is off by default with it, and an explicit `ON` is a configure error). `tools/fetch-deps.sh meshoptimizer` downloads the pinned 1.2 source archive (SHA-256 verified before unpacking) and builds a static library into `<dir>/meshoptimizer-1.2` (needs cmake and a C++ compiler) | Like Draco a **compiled** library: the Adapter links it privately, and an installed Terreate finds it again (`find_package(meshoptimizer CONFIG)`) only for the `AdapterAssetMeshopt` component, and refuses a meshoptimizer older than 1.2 there too. The tests also use its encoder to make their fixtures |
+| Basis Universal (source tree) | `AdapterAssetBasisu` only | **2.50** (the version tested and pinned; older ones are not supported; 2.50 in the Nix shell). CMake refuses an older tree at configure time (it reads `BASISD_VERSION_STRING` of `transcoder/basisu_transcoder_internal.h`). | cache variable `TERREATE_BASISU_DIR`, else environment variable `BASISU_DIR`; each names the **root of the source tree**. There is no search | **Not packaged** (no distribution and no CMake package). The Adapter compiles `transcoder/basisu_transcoder.cpp` and `zstd/zstddeclib.c` into itself, so it needs a **C compiler** as well as g++ and the installed package needs nothing from it. `tools/fetch-deps.sh <dir> basisu` downloads and unpacks the pinned tree (about 190 MB) |
 | Vulkan ICD for the tests | GPU tests | Vulkan 1.3 device | the Vulkan loader | `mesa-vulkan-drivers` (Mesa lavapipe, a software device) | Any real driver works as well |
 | Khronos validation layer | GPU tests | any recent | the Vulkan loader (`VK_LAYER_PATH` if you installed it privately) | `vulkan-validationlayers` | Some tests fail without it; see below |
 | X server (optional) | window tests | any | `DISPLAY` | `xvfb`, `xauth` (run under `xvfb-run`) | Without a display the window tests report SKIP |
@@ -56,7 +57,7 @@ Not needed by the build: the shader tools of the Nix shell (Slang, shaderc, glsl
 An installed Terreate is checked by `cmake/TerreateConfig.cmake.in`: it runs `find_package(Vulkan)`,
 `find_package(VulkanMemoryAllocator CONFIG)`, `find_package(glfw3 3.4 CONFIG)` and (only for
 `AdapterAssetDraco`) `find_package(draco CONFIG)` and (only for `AdapterAssetMeshopt`)
-`find_package(meshoptimizer CONFIG)` for the components requested,
+`find_package(meshoptimizer CONFIG)` for the components requested, and nothing for `AdapterAssetBasisu` (its transcoder is compiled into the Adapter),
 and compiles a small probe against the `Vulkan::Vulkan` include directories to check that they hold Vulkan-Hpp
 complete and new enough for Terreate's public headers. It does not read `TERREATE_VULKAN_HEADERS_INCLUDE_DIR`
 or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides such headers (see the note about
@@ -65,7 +66,7 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 ## Quick path on Debian 13
 
 ```sh
-# Packages (root). Everything except cgltf, the Vulkan-Hpp headers, Draco and meshoptimizer comes from
+# Packages (root). Everything except cgltf, the Vulkan-Hpp headers, Draco, meshoptimizer and Basis Universal comes from
 # Debian (Debian's libdraco-dev is 1.5.6; the Draco Adapter needs 1.5.8 or newer, so do not install it;
 # Debian 13's meshoptimizer package is 0.22, which cannot decode vertex format version 1, so do not install it).
 apt-get install --no-install-recommends \
@@ -73,15 +74,17 @@ apt-get install --no-install-recommends \
   libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
-# cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9 and meshoptimizer 1.2: explicit download, pinned commit, SHA-256
-# checked before use (Draco and meshoptimizer are built from the verified source into
-# $HOME/terreate-deps/draco-1.5.9 and $HOME/terreate-deps/meshoptimizer-1.2; they need cmake and g++).
+# cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9, meshoptimizer 1.2 and the Basis Universal 2.50 source tree: explicit
+# download, pinned commit, SHA-256 checked before use (Draco and meshoptimizer are built from the verified source
+# into $HOME/terreate-deps/draco-1.5.9 and $HOME/terreate-deps/meshoptimizer-1.2; they need cmake and g++; Basis
+# Universal is only unpacked, the Adapter compiles it).
 tools/fetch-deps.sh "$HOME/terreate-deps"
 # It prints the exact lines to use, for example:
 #   export CGLTF_INCLUDE="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00"
 #   export VULKAN_HEADERS_INCLUDE="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include"
 #   export DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco"
 #   export MESHOPT_DIR="$HOME/terreate-deps/meshoptimizer-1.2/lib64/cmake/meshoptimizer"   # lib or lib64
+#   export BASISU_DIR="$HOME/terreate-deps/basis_universal-9bebe16726b3a61c8c213eeee3b7cffb462ef34e"
 #   (or the -D spellings below)
 ```
 
@@ -100,7 +103,8 @@ cmake -S . -B build -G Ninja \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include" \
   -DTERREATE_CGLTF_INCLUDE_DIR="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00" \
   -DTERREATE_DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco" \
-  -DTERREATE_MESHOPT_DIR="$HOME/terreate-deps/meshoptimizer-1.2/lib64/cmake/meshoptimizer"
+  -DTERREATE_MESHOPT_DIR="$HOME/terreate-deps/meshoptimizer-1.2/lib64/cmake/meshoptimizer" \
+  -DTERREATE_BASISU_DIR="$HOME/terreate-deps/basis_universal-9bebe16726b3a61c8c213eeee3b7cffb462ef34e"
 cmake --build build -j "$(nproc)"
 export VULKAN_SDK="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77"   # for cmake.package_smoke, see the notes
 ctest --test-dir build --output-on-failure -j "$(nproc)"      # with a display: xvfb-run -a ctest ...
@@ -130,11 +134,17 @@ Notes:
   (`-DTERREATE_MESHOPT_DIR=<dir>/meshoptimizer-1.2/lib64/cmake/meshoptimizer` or `lib/cmake/...`, the exact line is
   printed), or `export MESHOPT_DIR=...`. The tests also use meshoptimizer's encoder, so the library must be the one the
   tests link.
+- Basis Universal is different: it is a **source tree**, compiled into the Adapter, so there is no package to find, no search, and
+  the installed package needs nothing from it. The Adapter turns itself off by default when no tree is given or the tree is
+  older than **2.50**, and an explicit `ON` fails with an error that names the variable, or the found version and the minimum.
+  Debian packages no Basis Universal; run `tools/fetch-deps.sh <dir> basisu` and give the printed directory
+  (`-DTERREATE_BASISU_DIR=<dir>/basis_universal-<commit>`, or `export BASISU_DIR=...`). The tests do not build the `basisu`
+  command line tool; it was used once to make the fixtures (`tests/tools/make_basisu_fixtures.sh`).
 - If a directory is also the compiler's own system include directory (`/usr/include` for Vulkan-Hpp on a
   distribution whose headers are new enough), pass it the same way: `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=/usr/include`.
 - Package and matrix tests (`cmake.package_smoke`, `cmake.component_matrix`) start their own configures; they
-  receive the Vulkan-Hpp, stb, cgltf, Draco and meshoptimizer directories from the parent configure, so the cache
-  variables are enough for those five; the package test hands the Draco and meshoptimizer directories to its
+  receive the Vulkan-Hpp, stb, cgltf, Draco, meshoptimizer and Basis Universal directories from the parent configure, so the cache
+  variables are enough for those six; the package test hands the Draco and meshoptimizer directories to its
   consumers as `draco_DIR` and `meshoptimizer_DIR`. (Your own
   consumer of the installed package finds Draco through `CMAKE_PREFIX_PATH`, `draco_DIR` or the system, like GLFW.)
 - An **installed** Terreate, and the external consumer that `cmake.package_smoke` builds, find Vulkan through
@@ -167,7 +177,7 @@ Without a display the window tests (`platform.native_*`, `integration.native_pla
 
 | Script | What it does |
 | --- | --- |
-| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers] [draco] [meshoptimizer]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350; Draco 1.5.9, which it also builds and installs as a static decoder library into `<dir>/draco-1.5.9` with CMake; meshoptimizer 1.2, built and installed as a static library into `<dir>/meshoptimizer-1.2`) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
+| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350; Draco 1.5.9, which it also builds and installs as a static decoder library into `<dir>/draco-1.5.9` with CMake; meshoptimizer 1.2, built and installed as a static library into `<dir>/meshoptimizer-1.2`) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
 | `tools/verify-non-nix.sh [--no-xvfb] [--build-type T] [--ccache-dir D] [--tmpfs-size S] [--log F]` | Builds the Debian 13 image, copies the working tree into a container, configures, builds, runs CTest as a non-root user and prints a summary: passed, skipped, failed and BLOCKED counts, and each skipped test with the reason it prints. Uses `docker` (or `podman`) and honours an already set `DOCKER_HOST`; if no container tool is usable it says so and exits with status 2 without building. `--tmpfs-size 12g` keeps the build tree in memory on a host with little disk |
 | `tools/non-nix/Dockerfile` | The image: Debian 13, the apt packages above, a non-root `builder` user, and `tools/fetch-deps.sh` for the rest. No Nix |
 | `tools/non-nix/build-and-test.sh` | Runs inside the container: prints versions, configures, builds, runs CTest and prints the summary. It is what the verification section below records |

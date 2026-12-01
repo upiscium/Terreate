@@ -4,7 +4,7 @@ set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
 set(_Terreate_supported_components Core Asset Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
-  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt)
+  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
@@ -31,6 +31,8 @@ set(_Terreate_adapter_asset_meshopt_built
 set(_Terreate_meshopt_target "@_terreate_meshopt_target@")
 # The oldest meshoptimizer the Adapter accepts (see the top-level CMakeLists.txt for the reason).
 set(_Terreate_meshopt_minimum_version "@TERREATE_MINIMUM_MESHOPT_VERSION@")
+set(_Terreate_adapter_asset_basisu_built
+  "@TERREATE_BUILD_ADAPTER_ASSET_BASISU@")
 set(_Terreate_minimum_vulkan_api_version "1.3")
 # CMake 3.28/3.29 let a dependency package overwrite PACKAGE_PREFIX_DIR in
 # this scope.  Preserve Terreate's prefix before any dependency is loaded so
@@ -611,6 +613,15 @@ if(_Terreate_adapter_asset_gltf_cgltf_built AND _Terreate_asset_built)
   set(_Terreate_adapter_asset_gltf_cgltf_available TRUE)
 endif()
 
+# The AdapterAssetBasisu component (#325) has no consume-time dependency either: the Basis Universal
+# transcoder is compiled into its static library from a source tree at build time, no usage
+# requirement names it, and it depends on Asset only. (The minimum Basis Universal version is
+# checked when the library is built from the source tree; there is nothing to find again here.)
+set(_Terreate_adapter_asset_basisu_available FALSE)
+if(_Terreate_adapter_asset_basisu_built AND _Terreate_asset_built)
+  set(_Terreate_adapter_asset_basisu_available TRUE)
+endif()
+
 # Import exactly the requested component dependency closure.  Core is a
 # dependency of Platform and Graphics, but an explicit Core request must not
 # import either optional component merely because those targets were built.
@@ -626,6 +637,7 @@ set(_Terreate_import_AdapterAssetImageStb FALSE)
 set(_Terreate_import_AdapterAssetGltfCgltf FALSE)
 set(_Terreate_import_AdapterAssetDraco FALSE)
 set(_Terreate_import_AdapterAssetMeshopt FALSE)
+set(_Terreate_import_AdapterAssetBasisu FALSE)
 if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_core_built)
     set(_Terreate_import_Core TRUE)
@@ -658,6 +670,9 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   if(_Terreate_adapter_asset_meshopt_available)
     set(_Terreate_import_AdapterAssetMeshopt TRUE)
+  endif()
+  if(_Terreate_adapter_asset_basisu_available)
+    set(_Terreate_import_AdapterAssetBasisu TRUE)
   endif()
   if(_Terreate_integration_platform_graphics_available)
     set(_Terreate_import_IntegrationPlatformGraphics TRUE)
@@ -722,6 +737,13 @@ else()
       set(_Terreate_import_AdapterAssetMeshopt TRUE)
       set(_Terreate_import_Asset TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "AdapterAssetBasisu" AND
+           _Terreate_adapter_asset_basisu_available)
+      # It transcodes the output of Asset's KTX2 parser into Asset's CompressedImageData, so Asset and
+      # Core come with it. Nothing else is searched for or imported.
+      set(_Terreate_import_AdapterAssetBasisu TRUE)
+      set(_Terreate_import_Asset TRUE)
+      set(_Terreate_import_Core TRUE)
     endif()
   endforeach()
 endif()
@@ -731,7 +753,7 @@ endif()
 # iterations have just imported.
 foreach(_Terreate_component IN ITEMS Core Asset Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                  AdapterAssetDraco AdapterAssetMeshopt)
+                                  AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
   if(_Terreate_import_${_Terreate_component})
     set(_Terreate_component_file
@@ -768,6 +790,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper ADAPTER_ASSET_DRACO)
   elseif(_Terreate_component STREQUAL "AdapterAssetMeshopt")
     set(_Terreate_component_upper ADAPTER_ASSET_MESHOPT)
+  elseif(_Terreate_component STREQUAL "AdapterAssetBasisu")
+    set(_Terreate_component_upper ADAPTER_ASSET_BASISU)
   elseif(_Terreate_component STREQUAL "AdapterAssetImageStb")
     set(_Terreate_component_upper ADAPTER_ASSET_IMAGE_STB)
   else()
@@ -782,7 +806,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
-          "AdapterAssetGltfCgltf, AdapterAssetDraco, and AdapterAssetMeshopt")
+          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, and AdapterAssetBasisu")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
     if(_Terreate_component STREQUAL "Graphics" AND

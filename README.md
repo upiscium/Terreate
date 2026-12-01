@@ -207,6 +207,23 @@ Its option, `TERREATE_BUILD_ADAPTER_ASSET_MESHOPT`, is on by default only when `
 sufficient meshoptimizer is found; turning it on without Asset or without meshoptimizer is a configure error. Request it with
 `find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)`, which imports Asset and Core and finds meshoptimizer.
 
+The Basis Universal Adapter (#325), `Terreate::AdapterAssetBasisu`, transcodes the Basis Universal data of a parsed KTX2
+file (`asset::parseKtx2`, then `terreate::adapter::asset_basisu::transcodeKtx2`; see
+[Basis Universal Adapter](docs/architecture/asset_basisu.md)) into the GPU block format the **application** chooses
+(`asset::CompressedFormat`: BC1, BC3, BC4, BC5, BC7, ETC2 RGB and RGBA, ASTC 4x4, or an explicit uncompressed `rgba8`),
+returning an `asset::CompressedImageData`. The library never picks or substitutes a format: a target that does not fit
+the source (alpha dropped without `discard_alpha`, `bc5_rg` without a second channel, sRGB data in a one- or
+two-channel format) is a named error. Nothing is transcoded while a file is parsed. The input is treated as hostile: the
+limits, the counts against each other, every level's declared size and the result size (overflow-safe) are checked
+before anything is allocated. Basis Universal installs no CMake package, so its transcoder is compiled into the Adapter from a
+**source tree** (`TERREATE_BASISU_DIR`, or the environment variable `BASISU_DIR` set by the devShell; the root of the
+tree) and the installed package needs nothing from it; the build needs a C compiler too (its Zstandard decoder is C).
+**Basis Universal 2.50 or newer is required** (the version tested and pinned; older ones are not supported) and the build
+refuses an older tree with a configure error; `tools/fetch-deps.sh basisu` unpacks the pinned tree on a distribution that
+does not have it. Its option, `TERREATE_BUILD_ADAPTER_ASSET_BASISU`, is on by default only when `TERREATE_BUILD_ASSET` is on
+and a sufficient source tree is given; turning it on without Asset or without the sources is a configure error. Request it
+with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetBasisu)`, which imports Asset and Core only.
+
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and
 resolves the present queue, format, present mode and `VK_KHR_swapchain` into a

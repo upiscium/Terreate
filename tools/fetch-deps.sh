@@ -4,7 +4,7 @@
 # for the pinned archives below, and an archive is used only after its SHA-256 matches.
 # CMake never downloads anything.
 #
-# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer]
+# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu]
 #
 # With no dependency name, every dependency below is fetched.
 #
@@ -26,6 +26,13 @@
 #                   0.22, which cannot decode the vertex format version 1 that current encoders
 #                   emit (meshopt_encodeVertexVersion: "decodable by 0.23+"). Pinned to the v1.2
 #                   tag (the version of the Nix shell).
+#   basisu          the Basis Universal 2.50 source tree (BinomialLLC/basis_universal, Apache-2.0), unpacked
+#                   to <destination-directory>/basis_universal-<commit>; nothing is built here: the
+#                   AdapterAssetBasisu component compiles the transcoder (transcoder/basisu_transcoder.cpp
+#                   and zstd/zstddeclib.c) into itself from this tree, and the tests build the `basisu`
+#                   tool from it. It installs no CMake package and no distribution packages the
+#                   transcoder. The adapter requires >= 2.50. Pinned to the v2_50 tag. The archive is
+#                   about 190 MB (the repository carries test images and web assets).
 #
 # The script writes only below <destination-directory> and prints the lines to use
 # afterwards. It needs curl or wget, tar, and sha256sum (or shasum); draco and meshoptimizer also need cmake and a C++
@@ -53,8 +60,14 @@ MESHOPT_REV=9d9890c73011d75920af614485296d1e03e95448
 MESHOPT_URL="https://github.com/zeux/meshoptimizer/archive/${MESHOPT_REV}.tar.gz"
 MESHOPT_SHA256=f002af938e3ba99a6ae50c0036dbbb17f3e433ce8b071d8597590d2d5649bda2
 
+# Basis Universal 2.50 is this commit (tag v2_50). The archive is the GitHub source archive of that commit.
+BASISU_VERSION=2.50
+BASISU_REV=9bebe16726b3a61c8c213eeee3b7cffb462ef34e
+BASISU_URL="https://github.com/BinomialLLC/basis_universal/archive/${BASISU_REV}.tar.gz"
+BASISU_SHA256=8f4397a8d547ab07736c34a8d835e783cd019c3a0bd83d343c1bc4ebe7c570df
+
 usage() {
-  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer]" >&2
+  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer] [basisu]" >&2
   echo "  downloads the pinned archives, verifies their SHA-256 and unpacks them below" >&2
   echo "  <destination-directory>; with no name, fetches all of them" >&2
 }
@@ -75,11 +88,11 @@ esac
 dest=$1
 shift
 if [ "$#" -eq 0 ]; then
-  set -- cgltf vulkan-headers draco meshoptimizer
+  set -- cgltf vulkan-headers draco meshoptimizer basisu
 fi
 for name in "$@"; do
   case "$name" in
-    cgltf|vulkan-headers|draco|meshoptimizer) ;;
+    cgltf|vulkan-headers|draco|meshoptimizer|basisu) ;;
     *) usage; die "unknown dependency: $name" ;;
   esac
 done
@@ -222,6 +235,16 @@ export DRACO_DIR=\"$draco_dir\"
 export MESHOPT_DIR=\"$meshopt_dir\"
 #   or: cmake ... -DTERREATE_MESHOPT_DIR=\"$meshopt_dir\"
 #   or: cmake ... -DCMAKE_PREFIX_PATH=\"$prefix\"
+"
+      ;;
+    basisu)
+      top=basis_universal-${BASISU_REV}
+      # The source tree only: the transcoder is compiled into the Adapter by its CMake file.
+      fetch_archive basisu "$BASISU_URL" "$BASISU_SHA256" "$top" transcoder/basisu_transcoder.cpp
+      use_lines="${use_lines}
+# Basis Universal ${BASISU_VERSION} (the source tree of the Basis Universal Adapter's transcoder; the Adapter needs >= 2.50)
+export BASISU_DIR=\"$dest/$top\"
+#   or: cmake ... -DTERREATE_BASISU_DIR=\"$dest/$top\"
 "
       ;;
   esac
