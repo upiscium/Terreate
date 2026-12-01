@@ -28,6 +28,8 @@ public:
       return "the plan states no layout transition";
     case CompressedImageUploadError::format_unsupported:
       return "the device does not support the format as a sampled transfer destination";
+    case CompressedImageUploadError::wait_timeout:
+      return "the upload fence did not signal in time";
     }
     return "unknown compressed image upload error";
   }

@@ -6,6 +6,7 @@
 // image or an allocator, such as plan_mismatch on an edited plan, are in the GPU test
 // integration.asset_graphics.compressed.)
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
+#include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
 
 #include <array>
 #include <cstddef>
@@ -42,7 +43,8 @@ static_assert(static_cast<int>(ag::CompressedImageUploadError::no_vulkan_format)
               static_cast<int>(ag::CompressedImageUploadError::unsupported_option) == 3 &&
               static_cast<int>(ag::CompressedImageUploadError::plan_mismatch) == 4 &&
               static_cast<int>(ag::CompressedImageUploadError::no_transition) == 5 &&
-              static_cast<int>(ag::CompressedImageUploadError::format_unsupported) == 6);
+              static_cast<int>(ag::CompressedImageUploadError::format_unsupported) == 6 &&
+              static_cast<int>(ag::CompressedImageUploadError::wait_timeout) == 7);
 
 template <typename T, typename Code> bool hasError(const terreate::Result<T> &result, Code error) {
   return !result && result.error().code() == make_error_code(error);
@@ -347,7 +349,7 @@ void errors() {
                 "terreate.integration.asset_graphics.compressed_image_upload" &&
             !code.message().empty() && code.message() != "unknown compressed image upload error",
         "the error category has a name and messages");
-  for (int value = 1; value <= 6; ++value)
+  for (int value = 1; value <= 7; ++value)
     check(make_error_code(static_cast<ag::CompressedImageUploadError>(value)).message() !=
               "unknown compressed image upload error",
           "every error value has a message");
@@ -386,6 +388,104 @@ void transitionPlan() {
                      (vk::PipelineStageFlagBits2::eVertexShader |
                       vk::PipelineStageFlagBits2::eComputeShader),
         "consumer_stages is the destination stage");
+}
+
+// The beginner convenience (compressed_image_upload_convenience.hpp), CPU side: the documented
+// default (the sampled layout, unlike the explicit description), the plan that states it and the
+// errors passed through. The GPU paths are in integration.asset_graphics.compressed.
+void convenienceDefaults() {
+  static_assert(!std::is_copy_constructible_v<ag::CompressedImageUploadSubmission>);
+  static_assert(std::is_move_constructible_v<ag::CompressedImageUploadSubmission>);
+  static_assert(!std::is_copy_constructible_v<ag::CompressedImageUploadResult>);
+  const auto data =
+      makeData(CompressedFormat::bc7_rgba, ColorInterpretation::srgb, {8, 8, 3, 1, 1});
+
+  // The explicit description keeps `none`; the convenience description asks for the sampled
+  // layout, and has the other fields of the explicit one.
+  check(ag::CompressedImageUploadDescription{}.layout_transition == ag::LayoutTransition::none,
+        "the explicit description defaults to no transition");
+  const ag::CompressedImageUploadConvenienceDescription defaults;
+  check(defaults.layout_transition == ag::LayoutTransition::shader_read_only,
+        "the convenience description defaults to shader_read_only");
+  check(defaults.consumer_stages == vk::PipelineStageFlagBits2::eFragmentShader &&
+            !defaults.extra_usage,
+        "the default consumer is the fragment shader, with no extra usage");
+
+  const auto plan = ag::planCompressedImageUploadWithDefaults(data, {});
+  if (check(bool(plan), "the default plan")) {
+    check(plan->layout_transition == ag::LayoutTransition::shader_read_only &&
+              plan->final_layout == vk::ImageLayout::eShaderReadOnlyOptimal &&
+              plan->copy_layout == vk::ImageLayout::eTransferDstOptimal &&
+              plan->transition_barriers.size() == 1 &&
+              plan->transition_barriers.front().new_layout ==
+                  vk::ImageLayout::eShaderReadOnlyOptimal &&
+              plan->transition_barriers.front().dst_stage ==
+                  vk::PipelineStageFlagBits2::eFragmentShader,
+          "the default plan states one barrier to ShaderReadOnlyOptimal for the fragment shader");
+    check(plan->format == vk::Format::eBc7SrgbBlock && plan->image.mip_levels == 3 &&
+              !plan->image.flags,
+          "the data's own format and levels, no creation flags for one face");
+  }
+
+  // The same as the explicit steps with the transition named.
+  ag::CompressedImageUploadDescription explicit_description;
+  explicit_description.layout_transition = ag::LayoutTransition::shader_read_only;
+  const auto explicit_plan = ag::planCompressedImageUpload(data, explicit_description);
+  if (plan && check(bool(explicit_plan), "the explicit plan")) {
+    check(explicit_plan->final_layout == plan->final_layout &&
+              explicit_plan->subresources.size() == plan->subresources.size() &&
+              explicit_plan->transition_barriers.size() == plan->transition_barriers.size() &&
+              explicit_plan->image.usage == plan->image.usage &&
+              explicit_plan->image.flags == plan->image.flags &&
+              explicit_plan->format == plan->format,
+          "the convenience plan equals the explicit plan with the transition named");
+  }
+
+  // The choices carry over; none keeps the copy layout.
+  ag::CompressedImageUploadConvenienceDescription other;
+  other.extra_usage = vk::ImageUsageFlagBits::eTransferSrc;
+  other.allocation.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+  other.consumer_stages = vk::PipelineStageFlagBits2::eComputeShader;
+  const auto converted = ag::toCompressedImageUploadDescription(other);
+  check(converted.extra_usage == other.extra_usage &&
+            converted.allocation.flags == other.allocation.flags &&
+            converted.consumer_stages == other.consumer_stages &&
+            converted.layout_transition == ag::LayoutTransition::shader_read_only,
+        "toCompressedImageUploadDescription carries every choice");
+  const auto other_plan = ag::planCompressedImageUploadWithDefaults(data, other);
+  check(other_plan && (other_plan->image.usage & vk::ImageUsageFlagBits::eTransferSrc) &&
+            other_plan->transition_barriers.size() == 1 &&
+            other_plan->transition_barriers.front().dst_stage ==
+                vk::PipelineStageFlagBits2::eComputeShader,
+        "the extra usage and the consumer stages reach the plan");
+  ag::CompressedImageUploadConvenienceDescription none;
+  none.layout_transition = ag::LayoutTransition::none;
+  const auto none_plan = ag::planCompressedImageUploadWithDefaults(data, none);
+  check(none_plan && none_plan->transition_barriers.empty() &&
+            none_plan->final_layout == vk::ImageLayout::eTransferDstOptimal,
+        "none states no transition and keeps the copy layout");
+
+  // Six faces: the plan says cube-compatible.
+  const auto cube = ag::planCompressedImageUploadWithDefaults(
+      makeData(CompressedFormat::bc7_rgba, ColorInterpretation::srgb, {8, 8, 1, 1, 6}), {});
+  check(cube && cube->image.flags == vk::ImageCreateFlagBits::eCubeCompatible,
+        "six faces give a cube-compatible image through the convenience too");
+
+  // Errors are those of the explicit steps, unchanged.
+  ag::CompressedImageUploadConvenienceDescription no_stages;
+  no_stages.consumer_stages = {};
+  check(hasError(ag::planCompressedImageUploadWithDefaults(data, no_stages),
+                 ag::CompressedImageUploadError::unsupported_option),
+        "empty consumer stages with the default transition are unsupported_option");
+  auto zero = data;
+  zero.extent.width = 0;
+  check(hasError(ag::planCompressedImageUploadWithDefaults(zero, {}),
+                 asset::CompressedImageError::zero_extent),
+        "an invalid image is the Asset error, unchanged");
+  check(ag::make_error_code(ag::CompressedImageUploadError::wait_timeout).category() ==
+                ag::compressed_image_upload_error_category() &&
+            !ag::make_error_code(ag::CompressedImageUploadError::wait_timeout).message().empty(),
+        "wait_timeout has a message in the compressed upload category");
 }
 
 // The CPU support check: sampled image and transfer destination with optimal tiling.
@@ -442,6 +542,7 @@ int main() {
   errors();
   transitionPlan();
   supportCheck();
+  convenienceDefaults();
   if (failures != 0)
     return EXIT_FAILURE;
   std::puts("integration.asset_graphics.compressed_plan: plan=PASS");

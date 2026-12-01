@@ -51,7 +51,9 @@
 ///
 /// The application keeps the timing, the queue, the barriers (the plan states the layout the copy
 /// needs; record the transitions with `graphics::imageBarrier`) and the retirement. The convenience
-/// layer (`image_upload_convenience.hpp`) does not handle compressed data.
+/// layer for compressed data is `compressed_image_upload_convenience.hpp`
+/// (`submitCompressedImageUpload`, `uploadCompressedImageBlocking`); `image_upload_convenience.hpp`
+/// does not handle it.
 namespace terreate::integration::asset_graphics {
 
 /// What to create and how. Plain data with documented defaults.
@@ -163,6 +165,9 @@ enum class CompressedImageUploadError : std::uint8_t {
   /// image and transfer destination with optimal tiling (or the properties are those of another
   /// format).
   format_unsupported,
+  /// `uploadCompressedImageBlocking` (`compressed_image_upload_convenience.hpp`): the fence did
+  /// not signal within the timeout.
+  wait_timeout,
 };
 
 /// The category of CompressedImageUploadError codes (name

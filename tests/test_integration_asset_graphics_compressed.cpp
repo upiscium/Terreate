@@ -18,6 +18,7 @@
 // the test fails, and it must stay silent. GPU test on a headless Instance. No linker or platform
 // mechanism is used.
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
+#include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
 
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
@@ -69,6 +70,7 @@ std::set<std::string> exercised_formats; // block-compressed Vulkan formats that
 std::set<std::string> skipped_formats;   // with the reason, for the summary
 bool tampered_once = false;
 std::size_t cube_images_viewed = 0; // uploads of six-face data whose eCube views were created
+std::set<std::string> convenience_formats; // formats that passed through the convenience layer
 
 bool check(bool condition, const std::string &message) {
   if (!condition) {
@@ -593,6 +595,199 @@ Outcome uploadAndCompare(Gpu &gpu, const asset::CompressedImageData &data,
   return equal ? Outcome::passed : Outcome::failed;
 }
 
+// ---- The convenience layer (compressed_image_upload_convenience.hpp), through both paths ----
+
+std::vector<std::byte> tightBytesOf(const asset::CompressedImageData &data) {
+  std::vector<std::byte> expected;
+  for (const auto &ref : imagesOf(data)) {
+    const auto bytes = data.imageBytes(ref.level, ref.layer, ref.face);
+    if (bytes)
+      expected.insert(expected.end(), bytes->begin(), bytes->end());
+  }
+  return expected;
+}
+
+std::uint64_t liveAllocations(Gpu &gpu) {
+  VmaTotalStatistics statistics{};
+  vmaCalculateStatistics(gpu.allocator.nativeHandle(), &statistics);
+  return statistics.total.statistics.allocationCount;
+}
+
+// The application's support decision is required: properties that do not support the format
+// (here: none at all, and the properties of another format) are format_unsupported before anything
+// is created (no allocation, the command buffer untouched), on both entry points.
+void convenienceRefusals(Gpu &gpu, const asset::CompressedImageData &data,
+                         const graphics::FormatProperties &actual, const std::string &label) {
+  const auto plan = ag::planCompressedImageUploadWithDefaults(data, {});
+  if (!check(bool(plan), label + ": plan for the refusals"))
+    return;
+  graphics::FormatProperties none;
+  none.format = plan->format;
+  graphics::FormatProperties other = actual;
+  other.format = plan->format == vk::Format::eBc7SrgbBlock ? vk::Format::eBc3SrgbBlock
+                                                           : vk::Format::eBc7SrgbBlock;
+  graphics::CommandPoolDescription pool_description;
+  pool_description.queue_family_index = static_cast<std::uint32_t>(gpu.queue.familyIndex());
+  auto pool = graphics::createCommandPool(gpu.device, pool_description);
+  if (!check(bool(pool), label + ": a CommandPool for the refusals"))
+    return;
+  auto command = pool->allocatePrimary();
+  auto fence = graphics::createFence(gpu.device, {});
+  if (!check(command && fence && command->begin(vk::CommandBufferUsageFlagBits::eOneTimeSubmit),
+             label + ": a command buffer for the refusals"))
+    return;
+  static constexpr int domain = 0;
+  const auto allocations = liveAllocations(gpu);
+  for (const auto *properties : {&none, &other}) {
+    const auto submitted = ag::submitCompressedImageUpload(
+        gpu.device, gpu.allocator, gpu.queue, *command, *fence, {&domain, 1}, data, *properties);
+    check(hasError(submitted, ag::CompressedImageUploadError::format_unsupported),
+          label + ": submitCompressedImageUpload refuses unsupported properties by name");
+    check(command->state() == graphics::CommandBufferState::recording &&
+              liveAllocations(gpu) == allocations,
+          label + ": nothing is recorded or created before the refusal");
+    const auto blocking = ag::uploadCompressedImageBlocking(gpu.device, gpu.allocator, gpu.queue,
+                                                            data, *properties, wait_ns);
+    check(hasError(blocking, ag::CompressedImageUploadError::format_unsupported) &&
+              liveAllocations(gpu) == allocations,
+          label + ": uploadCompressedImageBlocking refuses them too, creating nothing");
+  }
+}
+
+// (a) submitCompressedImageUpload: no wait inside, the test waits and retires itself.
+bool convenienceSubmit(Gpu &gpu, const asset::CompressedImageData &data,
+                       const graphics::FormatProperties &properties,
+                       ag::LayoutTransition transition, const std::string &label) {
+  graphics::CommandPoolDescription pool_description;
+  pool_description.queue_family_index = static_cast<std::uint32_t>(gpu.queue.familyIndex());
+  auto pool = graphics::createCommandPool(gpu.device, pool_description);
+  if (!check(bool(pool), label + ": CommandPool"))
+    return false;
+  auto command = pool->allocatePrimary();
+  if (!check(command && command->begin(vk::CommandBufferUsageFlagBits::eOneTimeSubmit),
+             label + ": begin"))
+    return false;
+  auto fence = graphics::createFence(gpu.device, {});
+  if (!check(bool(fence), label + ": Fence"))
+    return false;
+  ag::CompressedImageUploadConvenienceDescription description;
+  description.extra_usage = vk::ImageUsageFlagBits::eTransferSrc;
+  description.layout_transition = transition;
+  static constexpr int domain = 0;
+  auto submission =
+      ag::submitCompressedImageUpload(gpu.device, gpu.allocator, gpu.queue, *command, *fence,
+                                      {&domain, 1}, data, properties, description);
+  if (!check(bool(submission), label + ": submitCompressedImageUpload")) {
+    if (!submission)
+      std::fprintf(stderr, "%s: %s\n", test_name, submission.error().code().message().c_str());
+    return false;
+  }
+  check(submission->plan.layout_transition == transition && command->isExecutable() &&
+            submission->plan.image.flags ==
+                (data.faces == 6 ? vk::ImageCreateFlags{vk::ImageCreateFlagBits::eCubeCompatible}
+                                 : vk::ImageCreateFlags{}),
+        label + ": the plan records the transition and the creation flags, the command is ended");
+  const std::array<graphics::SubmissionReceipt, 1> uses{submission->receipt};
+  graphics::RetirementQueue retirement;
+  if (!check(retirement.retire(submission->staging, uses) && retirement.pendingCount() == 1,
+             label + ": the staging owner is retired with the receipt")) {
+    mustWait(*fence, "the Fence did not prove the GPU work complete");
+    return false;
+  }
+  mustWait(*fence, "the Fence did not prove the GPU work complete");
+  const auto collected = retirement.collect();
+  check(collected && collected->collected == 1 && retirement.requireEmpty(),
+        label + ": the staging is collected only once the Fence has signaled");
+  std::vector<std::byte> actual;
+  if (!readBack(gpu, submission->image, data, submission->plan.final_layout, actual, label))
+    return false;
+  return check(actual == tightBytesOf(data), label + ": the image holds the data, byte for byte");
+}
+
+// (b) uploadCompressedImageBlocking: complete and in the final layout on return.
+bool convenienceBlocking(Gpu &gpu, const asset::CompressedImageData &data,
+                         const graphics::FormatProperties &properties,
+                         ag::LayoutTransition transition, const std::string &label) {
+  ag::CompressedImageUploadConvenienceDescription description;
+  description.extra_usage = vk::ImageUsageFlagBits::eTransferSrc;
+  description.layout_transition = transition;
+  auto result = ag::uploadCompressedImageBlocking(gpu.device, gpu.allocator, gpu.queue, data,
+                                                  properties, wait_ns, description);
+  if (!check(bool(result), label + ": uploadCompressedImageBlocking")) {
+    if (!result)
+      std::fprintf(stderr, "%s: %s\n", test_name, result.error().code().message().c_str());
+    return false;
+  }
+  check(result->plan.layout_transition == transition, label + ": the plan records the transition");
+  cubeViewChecks(gpu, result->plan, result->image, label);
+  std::vector<std::byte> actual;
+  if (!readBack(gpu, result->image, data, result->plan.final_layout, actual, label))
+    return false;
+  return check(actual == tightBytesOf(data), label + ": the image holds the data, byte for byte");
+}
+
+// One data set through both convenience paths and both layouts, when the device supports the
+// format with transfer-src (for the readback); otherwise SKIP with the reason, and the refusal
+// with the device's own properties.
+bool convenience(Gpu &gpu, const asset::CompressedImageData &data, const std::string &label) {
+  const auto plan = ag::planCompressedImageUploadWithDefaults(data, {});
+  if (!check(bool(plan), label + ": plan"))
+    return false;
+  const auto properties =
+      graphics::queryFormatProperties(gpu.instance, gpu.candidate, plan->format);
+  if (!check(bool(properties), label + ": queryFormatProperties"))
+    return false;
+  const std::string format_name = vk::to_string(plan->format);
+  convenienceRefusals(gpu, data, *properties, label);
+  const bool usable =
+      properties->supports(vk::ImageTiling::eOptimal, vk::FormatFeatureFlagBits2::eSampledImage |
+                                                          vk::FormatFeatureFlagBits2::eTransferDst |
+                                                          vk::FormatFeatureFlagBits2::eTransferSrc);
+  if (!usable) {
+    // The device's own answer is what the convenience is given. When it lacks sampling or
+    // transfer-dst (a real unsupported format), the convenience refuses by name.
+    if (!properties->supports(vk::ImageTiling::eOptimal,
+                              vk::FormatFeatureFlagBits2::eSampledImage |
+                                  vk::FormatFeatureFlagBits2::eTransferDst)) {
+      const auto refused = ag::uploadCompressedImageBlocking(gpu.device, gpu.allocator, gpu.queue,
+                                                             data, *properties, wait_ns);
+      check(hasError(refused, ag::CompressedImageUploadError::format_unsupported),
+            label + ": the device's own properties of an unsupported format are refused by name");
+    }
+    std::printf("%s: convenience format=%s SKIP reason=no optimal-tiling sampled-image, "
+                "transfer-dst and transfer-src support (%s)\n",
+                test_name, format_name.c_str(), label.c_str());
+    skipped_formats.insert(format_name);
+    return true;
+  }
+  for (const auto transition :
+       {ag::LayoutTransition::shader_read_only, ag::LayoutTransition::none}) {
+    const std::string suffix =
+        transition == ag::LayoutTransition::none ? " none" : " shader_read_only";
+    if (!convenienceSubmit(gpu, data, *properties, transition, label + " submit" + suffix) ||
+        !convenienceBlocking(gpu, data, *properties, transition, label + " blocking" + suffix))
+      return false;
+  }
+  convenience_formats.insert(format_name);
+  std::printf("%s: convenience format=%s %s PASS\n", test_name, format_name.c_str(), label.c_str());
+  return true;
+}
+
+bool convenienceChecks(Gpu &gpu) {
+  // Block formats in a shape that is not a multiple of the block, and a cube array.
+  for (const auto format : {CompressedFormat::bc7_rgba, CompressedFormat::bc3_rgba,
+                            CompressedFormat::etc2_rgba, CompressedFormat::astc_4x4_rgba}) {
+    const std::string name = std::to_string(static_cast<int>(format));
+    if (!convenience(gpu, makeData(format, ColorInterpretation::srgb, {10, 6, 4, 1, 1}),
+                     "convenience hand-made 10x6 format " + name))
+      return false;
+    if (!convenience(gpu, makeData(format, ColorInterpretation::linear, {8, 8, 3, 2, 6}),
+                     "convenience hand-made cube array format " + name))
+      return false;
+  }
+  return true;
+}
+
 constexpr std::array all_formats{
     CompressedFormat::rgba8,    CompressedFormat::bc1_rgb,   CompressedFormat::bc3_rgba,
     CompressedFormat::bc4_r,    CompressedFormat::bc5_rg,    CompressedFormat::bc7_rgba,
@@ -687,7 +882,7 @@ bool fromFixtures(Gpu &gpu) {
 #endif
 
 int exercise(Gpu &gpu, ValidationRecorder &recorder) {
-  if (!handMade(gpu))
+  if (!handMade(gpu) || !convenienceChecks(gpu))
     return EXIT_FAILURE;
 #if defined(TERREATE_TEST_WITH_BASISU)
   if (!fromFixtures(gpu))
@@ -705,6 +900,10 @@ int exercise(Gpu &gpu, ValidationRecorder &recorder) {
   std::string skipped;
   for (const auto &name : skipped_formats)
     skipped += (skipped.empty() ? "" : ",") + name;
+  std::string convenient;
+  for (const auto &name : convenience_formats)
+    convenient += (convenient.empty() ? "" : ",") + name;
+  std::printf("%s: convenience-exercised=%s\n", test_name, convenient.c_str());
   std::printf("%s: exercised=%s\n%s: skipped=%s\n%s: cube-views=%zu uploads of six-face data\n",
               test_name, exercised.c_str(), test_name, skipped.c_str(), test_name,
               cube_images_viewed);

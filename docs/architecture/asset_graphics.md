@@ -585,8 +585,8 @@ same explicit steps as an `ImageData`, and nothing in them records, submits or w
    `graphics::prepareUploadBatch`: one per (mip, layer, face).
 
 Optional: `checkCompressedFormatSupport(plan, properties)` and `recordCompressedImageUploadTransition(...)`. The
-convenience layer of the previous sections (`submitImageUpload`, `uploadImageBlocking`) is **not** extended to compressed
-data; use the explicit steps.
+convenience layer for compressed data (`submitCompressedImageUpload`, `uploadCompressedImageBlocking`, with the support decision
+taken from the caller) is described at the end of this part; `submitImageUpload` and `uploadImageBlocking` do not handle it.
 
 ### What the plan says (`CompressedImageUploadPlan`)
 
@@ -647,6 +647,7 @@ The category is `terreate.integration.asset_graphics.compressed_image_upload` (`
 | `plan_mismatch` | the plan is not self-consistent (format, extent, layers, faces, usage, layout, transition, every region and byte count are recomputed), or the data or the `Image` is not the plan's |
 | `no_transition` | `recordCompressedImageUploadTransition` was given a plan made without a transition |
 | `format_unsupported` | `checkCompressedFormatSupport`: the device cannot sample and copy into the format with optimal tiling |
+| `wait_timeout` | `uploadCompressedImageBlocking`: the fence did not signal in time (the resources are deliberately leaked) |
 
 From a glTF: the glTF Adapter keeps the KTX2 files of `KHR_texture_basisu` textures in `ModelData::compressed_images`; the whole path from `decodeGltf` through `transcodeKtx2` to this upload is written out in [Composing with the Basis Universal Adapter](asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter).
 
@@ -700,6 +701,82 @@ format and interpretation the device supports it uploads hand-made blocks (and, 
 real transcoder output of the test fixtures), reads every (mip, layer, face) back and compares byte for byte, and checks
 that every edited plan is refused as `plan_mismatch`. A format the device cannot use is reported as
 `format=... SKIP reason=...`; if no block-compressed format at all could be exercised the test is `compressed=SKIP`.
+
+### Compressed convenience: `submitCompressedImageUpload` and `uploadCompressedImageBlocking`
+
+Header: `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>` (a separate header, like
+`image_upload_convenience.hpp`). It mirrors the image convenience below for a `CompressedImageData`, with the same
+preconditions, lifetime rules, error handling and one default that differs from the explicit steps:
+`CompressedImageUploadConvenienceDescription::layout_transition` is `shader_read_only` (the explicit description keeps `none`).
+
+| Function | What it does | Waits? |
+| --- | --- | --- |
+| `toCompressedImageUploadDescription(description)` | the `CompressedImageUploadDescription` the convenience description means | no, CPU |
+| `planCompressedImageUploadWithDefaults(data, description)` | `planCompressedImageUpload(data, toCompressedImageUploadDescription(description))` | no, CPU |
+| `submitCompressedImageUpload(device, allocator, queue, command, fence, identity, data, format_properties, description)` | plan, support check, create the image, prepare staging, record the barriers and the upload, end the command buffer, `submitFenced` | **never** |
+| `uploadCompressedImageBlocking(device, allocator, queue, data, format_properties, timeout_ns, description)` | does the same on its own command pool, command buffer and fence, then waits on the fence | **yes, the name says so** |
+
+**The format choice is not hidden, and the support decision comes from the caller.** The data is already in the block
+format the application chose when it transcoded (the convenience never converts, falls back or picks another format).
+The convenience has no physical device, so it cannot ask whether the device supports that format; instead
+`format_properties`, the `graphics::FormatProperties` of the data's Vulkan format from
+`graphics::queryFormatProperties(instance, candidate, format)`, is a **required parameter** (no default, so it cannot be
+forgotten). Right after the plan the convenience calls `checkCompressedFormatSupport(plan, format_properties)` and refuses with
+`CompressedImageUploadError::format_unsupported` **before it creates anything** (no image, no staging, the command buffer is
+untouched); properties of another format are refused the same way. The Vulkan format to query is the one the CPU plan states:
+`planCompressedImageUploadWithDefaults(data, {})->format`. A timed-out `uploadCompressedImageBlocking` is
+`CompressedImageUploadError::wait_timeout` (appended to the enum; the leak rule of the image convenience applies). No `ImageView`
+or `Sampler` is created; six-face data gives a cube-compatible image, so `createImageView` with `eCube` works on the result.
+
+The lower-level equivalent of `submitCompressedImageUpload` with the default description, after you have begun the command
+buffer yourself (the code the `integration.asset_graphics.compressed` test uses as its reference):
+
+```cpp
+ag::CompressedImageUploadDescription description;
+description.layout_transition = ag::LayoutTransition::shader_read_only;   // the convenience default
+auto plan = terreate::unwrap(ag::planCompressedImageUpload(data, description));
+auto properties = terreate::unwrap(graphics::queryFormatProperties(instance, candidate, plan.format));
+if (!ag::checkCompressedFormatSupport(plan, properties)) { /* choose another target; nothing created yet */ }
+auto image   = terreate::unwrap(ag::createImage(allocator, plan));
+auto items   = terreate::unwrap(ag::compressedImageUploadItems(plan, data, image));
+auto staging = terreate::unwrap(graphics::prepareUploadBatch(
+    allocator, graphics::UploadBatchDescription{.images = items}));
+command.begin(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);            // your command buffer
+graphics::ImageBarrierDescription to_copy;                                // 1. Undefined -> copy layout
+to_copy.src_stage = vk::PipelineStageFlagBits2::eTopOfPipe;
+to_copy.dst_stage = vk::PipelineStageFlagBits2::eTransfer;
+to_copy.dst_access = vk::AccessFlagBits2::eTransferWrite;
+to_copy.old_layout = vk::ImageLayout::eUndefined;
+to_copy.new_layout = plan.copy_layout;
+to_copy.subresource_range = {vk::ImageAspectFlagBits::eColor, 0, plan.image.mip_levels,
+                             0, plan.image.array_layers};
+graphics::recordImageBarrier(device, command, image, to_copy);
+graphics::recordUploadBatch(device, command, staging);                    // 2. the copies
+ag::recordCompressedImageUploadTransition(device, command, plan, image);  // 3. -> ShaderReadOnlyOptimal
+command.end();
+const std::array<const graphics::CommandBuffer *, 1> commands{&command};
+auto receipt = terreate::unwrap(graphics::submitFenced(
+    device, queue, fence, identity, {.command_buffers = commands}));
+// later, after fence.wait(...) or a polled signal:
+//   retirement.retire(staging, std::array{receipt}); retirement.collect();
+```
+
+`uploadCompressedImageBlocking` adds a command pool, `allocatePrimary`, a `createFence` and `fence.wait(timeout_ns)`:
+
+```cpp
+auto properties = terreate::unwrap(graphics::queryFormatProperties(instance, candidate, format_of(data)));
+auto uploaded = terreate::unwrap(ag::uploadCompressedImageBlocking(
+    device, allocator, queue, data, properties, 10'000'000'000));
+// uploaded.image is in ShaderReadOnlyOptimal; create an ImageView (eCube for six faces) and a Sampler.
+```
+
+`integration.asset_graphics.compressed_plan` checks the defaults, the plan and the error pass-through on the CPU.
+`integration.asset_graphics.compressed` also runs both entry points on a real device (validation layer required and silent) for
+BC7 and BC3 data (10x6 with four levels and a cube array with three levels), each with and without the transition, reads the
+image back and compares it with the data byte for byte; it checks that empty properties and the properties of another format
+are `format_unsupported` with nothing allocated and the command buffer still recording, and that a six-face upload gets
+an `eCube` view. A format the device cannot use is `convenience format=... SKIP reason=...` (ETC2 and ASTC on a
+desktop GPU), never a pass. The timeout path is not exercised (it needs a hung GPU).
 
 ## Image convenience and its lower-level equivalent (#463, images)
 

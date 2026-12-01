@@ -8,6 +8,18 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Compressed image upload convenience** (follow-up of #325; `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>`):
+  `submitCompressedImageUpload` (non-blocking: plan, support check, `createImage`, staging, the Undefined-to-copy barrier, the
+  upload batch, the optional transition, end, `submitFenced`; returns plan, image, staging owner and receipt) and
+  `uploadCompressedImageBlocking` (own pool and fence, waits; the timeout and leak rule of `uploadImageBlocking`, the error is
+  the appended `CompressedImageUploadError::wait_timeout`), plus `planCompressedImageUploadWithDefaults` and
+  `toCompressedImageUploadDescription`. `layout_transition` defaults to `shader_read_only` here (the explicit steps keep `none`).
+  The format choice stays the application's: the data is already in its chosen format, and because the convenience has no
+  physical device the **required** parameter `graphics::FormatProperties` (from `queryFormatProperties` for the plan's format)
+  carries the support decision; unsupported properties are `format_unsupported` before anything is created. No `ImageView` or
+  `Sampler` is created. Tests: CPU plan checks in `integration.asset_graphics.compressed_plan`; both entry points on a real
+  device with byte-exact readback in `integration.asset_graphics.compressed` (ETC2/ASTC SKIP with a reason where unsupported);
+  the installed-package smoke consumer links and plans through them.
 - **Cube-compatible images** (follow-up of #325; `graphics::ImageDescription::flags`, `ImageConfiguration::flags`): an
   explicit, backward-compatible `vk::ImageCreateFlags flags{}` (last member, default empty). The allow-list has one entry,
   `eCubeCompatible`; any other bit is `ImageError::unsupported_configuration`. With the flag, 2D, a nonzero multiple of six
