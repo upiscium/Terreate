@@ -224,6 +224,28 @@ does not have it. Its option, `TERREATE_BUILD_ADAPTER_ASSET_BASISU`, is on by de
 and a sufficient source tree is given; turning it on without Asset or without the sources is a configure error. Request it
 with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetBasisu)`, which imports Asset and Core only.
 
+The SPIR-V reflection Adapter (#262), `Terreate::AdapterGraphicsSpirvReflect`, reads a `graphics::SpirvBinary` on the CPU, without
+a Device (`terreate::adapter::graphics_spirv_reflect::reflectSpirv`; see
+[SPIR-V reflection Adapter](docs/architecture/spirv_reflection.md)), into the plain `graphics::ShaderReflection` values of
+Graphics (see [Shader reflection values](docs/architecture/shader_reflection.md)): entry points with their stage and local size,
+the descriptor bindings each entry point uses (set, binding, type, count with an explicit marker for unsized and
+specialization-dependent arrays, access), push constant ranges, specialization constants with their defaults, and the vertex
+inputs of a vertex shader. What is ambiguous (one binding with two types, a count that is a specialization constant) or not
+described (an OpenCL kernel, a type with no vertex format) is a structured **finding** of the result, never silently
+dropped. Reflection never creates or infers a pipeline: Graphics does not call it, a pipeline built without it is exactly as
+valid, and the opt-in pure functions of `<terreate/graphics/reflection_conversion.hpp>` only turn the values into the
+description types the explicit builders already take (`descriptorSetLayoutDescription`, `pushConstantRanges`,
+`specializationMapEntries`, `compareVertexAttributes`), failing with a named error where the metadata does not decide.
+SPIR-V is treated as hostile input: size and count limits are checked first, and every module is **validated by SPIRV-Tools**
+before SPIRV-Reflect (which assumes valid input and was found to crash on mutated modules) reads it. SPIRV-Reflect (one C
+file, pinned to the Vulkan SDK 1.4.363.0 release, minimum enforced as the API the Adapter uses) is compiled into the Adapter from a
+**source tree** (`TERREATE_SPIRV_REFLECT_DIR`, or `SPIRV_REFLECT_DIR` set by the devShell; `tools/fetch-deps.sh spirv-reflect`
+unpacks it) and the installed package needs nothing from it; SPIRV-Tools is an installed package
+(`TERREATE_SPIRV_TOOLS_DIR`, `SPIRV_TOOLS_DIR`, or `find_package(SPIRV-Tools CONFIG)`) that the Adapter links privately and the
+installed package finds again for this component. Its option, `TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT`, is on by
+default only when `TERREATE_BUILD_GRAPHICS` is on and both are found; request it with
+`find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsSpirvReflect)`, which imports Graphics, Core and SPIRV-Tools.
+
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and
 resolves the present queue, format, present mode and `VK_KHR_swapchain` into a

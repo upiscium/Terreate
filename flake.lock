@@ -72,7 +72,25 @@
         "basisu": "basisu",
         "cgltf": "cgltf",
         "flake-utils": "flake-utils",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "spirvReflect": "spirvReflect"
+      }
+    },
+    "spirvReflect": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1789417327,
+        "narHash": "sha256-+GjE3tt0iLyEgmpQorjQYnR4rerXseWKzZqp8sX7gXI=",
+        "owner": "KhronosGroup",
+        "repo": "SPIRV-Reflect",
+        "rev": "f3e261fda74ca81b44d1941931c6b7b5fe236d0e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "KhronosGroup",
+        "ref": "vulkan-sdk-1.4.363.0",
+        "repo": "SPIRV-Reflect",
+        "type": "github"
       }
     },
     "systems": {

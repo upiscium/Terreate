@@ -12,10 +12,11 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR and TERREATE_TEST_BASISU_DIR. They may come from CMake
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
+# TERREATE_TEST_SPIRV_REFLECT_DIR and TERREATE_TEST_SPIRV_TOOLS_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR and BASISU_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR and SPIRV_TOOLS_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -23,7 +24,9 @@ foreach(_terreate_test_input IN ITEMS
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
     "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
     "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
-    "BASISU_DIR;TERREATE_TEST_BASISU_DIR")
+    "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
+    "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
+    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -69,6 +72,15 @@ function(terreate_append_meshopt_hint command_variable)
   set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
 endfunction()
 
+# The same for SPIRV-Tools (#262), which only the SPIR-V reflection Adapter's link needs: a hint as
+# `SPIRV-Tools_DIR` when the build was given a directory, otherwise the package search finds it.
+function(terreate_append_spirv_tools_hint command_variable)
+  if(DEFINED TERREATE_TEST_SPIRV_TOOLS_DIR AND NOT "${TERREATE_TEST_SPIRV_TOOLS_DIR}" STREQUAL "")
+    list(APPEND ${command_variable} "-DSPIRV-Tools_DIR:PATH=${TERREATE_TEST_SPIRV_TOOLS_DIR}")
+  endif()
+  set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
+endfunction()
+
 function(terreate_assert_install_boundary prefix name)
   foreach(_public_header IN ITEMS
       "include/terreate/core/error.hpp"
@@ -90,7 +102,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -189,6 +201,14 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF)
   endif()
+  # The SPIR-V reflection Adapter (#262) follows Graphics; its SPIRV-Reflect tree and SPIRV-Tools
+  # come from the project devShell (SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR). SPIRV-Reflect is compiled
+  # into the Adapter; SPIRV-Tools is a compiled library the installed package finds again.
+  if(graphics)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -285,8 +305,18 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_basisu/transcoder.hpp")
       message(FATAL_ERROR "${name} install is missing the public Basis Universal Adapter transcoder header")
     endif()
-  elseif(EXISTS "${_prefix}/include/terreate/adapter")
-    message(FATAL_ERROR "${name} install has Adapter headers without Asset")
+  else()
+    file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
+    if(_asset_adapter_dirs)
+      message(FATAL_ERROR "${name} install has Asset Adapter headers without Asset")
+    endif()
+  endif()
+  if(graphics)
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/graphics_spirv_reflect/reflect.hpp")
+      message(FATAL_ERROR "${name} install is missing the public SPIR-V reflection Adapter reflect header")
+    endif()
+  elseif(EXISTS "${_prefix}/include/terreate/adapter/graphics_spirv_reflect")
+    message(FATAL_ERROR "${name} install has SPIR-V reflection Adapter headers without Graphics")
   endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
   # named by the package: no stb header in the install tree, and no package file that refers
@@ -323,9 +353,19 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_installed_basisu_files)
     message(FATAL_ERROR "${name} install contains Basis Universal files: ${_installed_basisu_files}")
   endif()
+  # SPIRV-Reflect (#262) is compiled into the Adapter and SPIRV-Tools is a compiled library: neither
+  # is installed by Terreate, and no public header includes either.
+  file(GLOB_RECURSE _installed_spirv_files "${_prefix}/*/spirv_reflect.*" "${_prefix}/*/libspirv.h"
+    "${_prefix}/*/libSPIRV-Tools*" "${_prefix}/*/libspirv-reflect*")
+  if(_installed_spirv_files)
+    message(FATAL_ERROR "${name} install contains SPIRV-Reflect or SPIRV-Tools files: ${_installed_spirv_files}")
+  endif()
   file(GLOB_RECURSE _installed_headers "${_prefix}/include/*.hpp")
   foreach(_installed_header IN LISTS _installed_headers)
     file(READ "${_installed_header}" _installed_header_contents)
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"](spirv_reflect|spirv-tools|spirv/|spirv\\.h)")
+      message(FATAL_ERROR "${name} public header includes a SPIRV-Reflect or SPIRV-Tools header: ${_installed_header}")
+    endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
     endif()
@@ -362,9 +402,24 @@ function(terreate_package_configure_and_install name platform graphics)
       message(FATAL_ERROR
         "${name} package file refers to Basis Universal: ${_installed_cmake_file}")
     endif()
+    # SPIRV-Reflect is compiled into the Adapter: the package names none of it as a dependency, not a build
+    # variable. (SPIRV-Tools-static may be named: the Adapter links it, like meshoptimizer's target.)
+    if("${_installed_cmake_contents}" MATCHES "SPIRV_REFLECT_DIR|TERREATE_SPIRV_REFLECT|spirv_reflect\\.[ch]|SPV_REFLECT|terreate_spirv_reflect_backend")
+      message(FATAL_ERROR
+        "${name} package file refers to SPIRV-Reflect: ${_installed_cmake_file}")
+    endif()
+    if("${_installed_cmake_contents}" MATCHES "SPIRV_TOOLS_DIR|TERREATE_SPIRV_TOOLS|SPIRV-ToolsConfig|lib/cmake/SPIRV-Tools")
+      message(FATAL_ERROR
+        "${name} package file refers to the build's SPIRV-Tools: ${_installed_cmake_file}")
+    endif()
   endforeach()
   if(graphics)
     foreach(_resource IN ITEMS buffer command_pool command_buffer transfer_commands upload_batch readback_batch spirv_binary shader_module descriptor_set_layout descriptor_pool descriptor_set descriptor_write specialization pipeline_layout compute_pipeline graphics_pipeline pipeline_commands rendering_commands submission retirement image image_view sampler debug_utils surface presentation swapchain swapchain_frame swapchain_retirement synchronization)
+      if(NOT EXISTS "${_prefix}/include/terreate/graphics/${_resource}.hpp")
+        message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
+      endif()
+    endforeach()
+    foreach(_resource IN ITEMS shader_reflection reflection_conversion)
       if(NOT EXISTS "${_prefix}/include/terreate/graphics/${_resource}.hpp")
         message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
       endif()
@@ -397,6 +452,7 @@ function(terreate_build_consumer name prefix component source)
   # The consumers that decode the Draco fixtures include them.
   file(COPY "${_terreate_source_dir}/tests/draco_fixtures.hpp" DESTINATION "${_consumer}")
   file(COPY "${_terreate_source_dir}/tests/basisu_fixtures.hpp" DESTINATION "${_consumer}")
+  file(COPY "${_terreate_source_dir}/tests/spirv_reflect_fixtures.hpp" DESTINATION "${_consumer}")
   file(WRITE "${_consumer}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.28)
 project(TerreatePackageConsumer LANGUAGES CXX)
@@ -417,6 +473,7 @@ set_target_properties(package_consumer PROPERTIES
     "-DCMAKE_PREFIX_PATH:PATH=${prefix}")
   terreate_append_draco_hint(_configure_command)
   terreate_append_meshopt_hint(_configure_command)
+  terreate_append_spirv_tools_hint(_configure_command)
   terreate_append_generator_and_compiler(_configure_command)
   execute_process(
     COMMAND ${_configure_command}
@@ -2629,6 +2686,87 @@ file(READ "${TERREATE_SOURCE_DIR}/examples/getting_started/main.cpp" _getting_st
 terreate_build_consumer(getting_started_runtime "${graphics_only_PREFIX}" Graphics
   "${_getting_started_source}" "example\\.getting_started: bootstrap=PASS")
 
+# The installed SPIR-V reflection Adapter (#262): a consumer that links only the Adapter reflects two
+# embedded modules (the real fixtures of tests/spirv_reflect_fixtures.hpp), reads entry points, a
+# descriptor binding, the push constant range, the specialization constants and an ambiguity finding,
+# and gets an error of the Adapter's category for a mutated module. SPIRV-Reflect is compiled into the
+# Adapter's archive, so the consumer needs no SPIRV-Reflect source tree: the environment variable
+# that pointed the fixture build at it is removed here, before any consumer is configured, and the
+# consumers find nothing to search for. SPIRV-Tools, which the Adapter's archive links, is found
+# again by the package (and by the consumers' hint, as meshoptimizer is). No GLFW.
+unset(ENV{SPIRV_REFLECT_DIR})
+set(_spirv_reflect_source [=[
+#include <terreate/adapter/graphics_spirv_reflect/reflect.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <vector>
+
+#include "spirv_reflect_fixtures.hpp"
+
+#if defined(SPIRV_REFLECT_H) || defined(INCLUDE_SPIRV_TOOLS_LIBSPIRV_H_) || \
+    defined(SPV_REFLECT_RESULT_SUCCESS)
+#error "the Adapter's header must not expose SPIRV-Reflect or SPIRV-Tools"
+#endif
+
+namespace gfx = terreate::graphics;
+namespace sr = terreate::adapter::graphics_spirv_reflect;
+namespace fx = spirv_reflect_fixtures;
+
+int main() {
+  const auto compute = sr::reflectSpirv(std::span<const std::uint32_t>(fx::compute));
+  if (!compute || compute->entry_points.size() != 1)
+    return 1;
+  const auto &entry = compute->entry_points[0];
+  if (entry.name != "main" || entry.stage != vk::ShaderStageFlagBits::eCompute)
+    return 2;
+  // set 0 binding 1 is a read-only storage buffer named in_buf.
+  bool found_binding = false;
+  for (const auto &binding : entry.descriptor_bindings) {
+    if (binding.set == 0 && binding.binding == 1) {
+      found_binding = binding.descriptor_type == vk::DescriptorType::eStorageBuffer &&
+                      binding.access == gfx::ReflectedAccess::read_only && binding.name == "in_buf" &&
+                      binding.stages == vk::ShaderStageFlagBits::eCompute;
+    }
+  }
+  if (!found_binding || entry.descriptor_bindings.size() != 4)
+    return 3;
+  if (entry.push_constant_ranges.size() != 1 || entry.push_constant_ranges[0].offset != 0 ||
+      entry.push_constant_ranges[0].size != 12)
+    return 4;
+  if (compute->specialization_constants.size() != 3 ||
+      compute->specialization_constants[0].constant_id != 3 ||
+      compute->specialization_constants[1].constant_id != 5 ||
+      compute->specialization_constants[2].constant_id != 9 || !compute->findings.empty())
+    return 5;
+
+  const auto multi = sr::reflectSpirv(std::span<const std::uint32_t>(fx::multi_entry));
+  if (!multi || multi->entry_points.size() != 2 || multi->entry_points[0].name != "vmain" ||
+      multi->entry_points[1].name != "fmain")
+    return 6;
+  // set 0 binding 0 is a uniform buffer in one entry point and a storage buffer in the other.
+  if (!multi->hasFindings(gfx::ReflectionFindingKind::ambiguous))
+    return 7;
+
+  // A mutated instruction word is invalid SPIR-V: refused by the Adapter's own category.
+  std::vector<std::uint32_t> mutated(fx::compute.begin(), fx::compute.end());
+  mutated[5] = 0;
+  const auto bad = sr::reflectSpirv(std::span<const std::uint32_t>(mutated));
+  if (bad || bad.error().code().category() != sr::spirv_reflect_error_category())
+    return 8;
+  std::puts("package.adapter_graphics_spirv_reflect: reflect=PASS");
+  return 0;
+}
+]=])
+foreach(_spirv_reflect_prefix_name IN ITEMS graphics_only all_components)
+  terreate_build_consumer(spirv_reflect_${_spirv_reflect_prefix_name}_runtime
+    "${${_spirv_reflect_prefix_name}_PREFIX}" AdapterGraphicsSpirvReflect "${_spirv_reflect_source}"
+    "package\\.adapter_graphics_spirv_reflect: reflect=PASS")
+endforeach()
+
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
 set(_core_isolation_build
@@ -2828,6 +2966,7 @@ function(terreate_configure_consumer name prefix body result_variable output_var
     "-DTERREATE_TEST_SOURCE_DIR:PATH=${_terreate_source_dir}")
   terreate_append_draco_hint(_command)
   terreate_append_meshopt_hint(_command)
+  terreate_append_spirv_tools_hint(_command)
   terreate_append_generator_and_compiler(_command)
   execute_process(
     COMMAND ${_command}
@@ -2864,7 +3003,9 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "graphics_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
                                 "core_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
                                 "platform_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
-                                "graphics_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU")
+                                "graphics_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
+                                "core_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT"
+                                "platform_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -2921,7 +3062,8 @@ endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -3593,15 +3735,161 @@ set_target_properties(basisu_isolation PROPERTIES
   endif()
 endforeach()
 
+# 12. The SPIR-V reflection Adapter (#262) receives Graphics (and Core through it) and SPIRV-Tools,
+#     which the package finds for this request only: no GLFW, no Asset, no Platform, no Integration,
+#     no other Adapter, and no SPIRV-Reflect or SPIRV-Tools include directory, definition or option
+#     in its usage requirements. Vulkan is found (Graphics needs it).
+foreach(_spirv_reflect_isolation_prefix_name IN ITEMS graphics_only all_components)
+  terreate_configure_consumer("spirv-reflect-isolation-${_spirv_reflect_isolation_prefix_name}"
+    "${${_spirv_reflect_isolation_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsSpirvReflect)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Graphics Terreate::AdapterGraphicsSpirvReflect)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a SPIR-V reflection Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+if(NOT TARGET SPIRV-Tools-static)
+  message(FATAL_ERROR "a SPIR-V reflection Adapter request did not find SPIRV-Tools")
+endif()
+foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             Terreate::AdapterAssetBasisu
+                             draco::draco draco::draco_static meshoptimizer::meshoptimizer
+                             glfw)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a SPIR-V reflection Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterGraphicsSpirvReflect INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" MATCHES "^Terreate::Graphics;\\$<LINK_ONLY:SPIRV-Tools(-static)?>$")
+  message(FATAL_ERROR
+    "the SPIR-V reflection Adapter must link Graphics and a link-only SPIRV-Tools: ${_links}")
+endif()
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterGraphicsSpirvReflect ${_property})
+  if("${_value}" MATCHES "spirv_reflect\\.[ch]|SPIRV-Reflect|SPIRV_REFLECT|SPV_REFLECT|SPIRV-Tools|spirv-tools|spirv_tools|SPIRV_TOOLS")
+    message(FATAL_ERROR
+      "SPIRV-Reflect or SPIRV-Tools leaked into the Adapter's ${_property}: ${_value}")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/graphics_spirv_reflect/reflect.hpp>\nint main() { return terreate::adapter::graphics_spirv_reflect::reflectSpirv(std::span<const std::uint32_t>{}) ? 1 : 0; }\n")
+add_executable(spirv_reflect_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(spirv_reflect_isolation PRIVATE Terreate::AdapterGraphicsSpirvReflect)
+set_target_properties(spirv_reflect_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _spirv_reflect_isolation_result _spirv_reflect_isolation_output)
+  if(NOT _spirv_reflect_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_spirv_reflect_isolation_prefix_name} SPIR-V reflection Adapter consumer needed more than Graphics and SPIRV-Tools\n"
+      "${_spirv_reflect_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/spirv-reflect-isolation-${_spirv_reflect_isolation_prefix_name}-build"
+    RESULT_VARIABLE _spirv_reflect_isolation_build_result
+    OUTPUT_VARIABLE _spirv_reflect_isolation_build_output
+    ERROR_VARIABLE _spirv_reflect_isolation_build_error)
+  if(NOT _spirv_reflect_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_spirv_reflect_isolation_prefix_name} SPIR-V reflection Adapter consumer failed to build\n"
+      "${_spirv_reflect_isolation_build_output}\n${_spirv_reflect_isolation_build_error}")
+  endif()
+endforeach()
+# A request for every component except the SPIR-V reflection Adapter never searches for SPIRV-Tools.
+terreate_configure_consumer(no-spirv-tools-without-the-adapter "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_SPIRV-Tools TRUE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
+if(TARGET SPIRV-Tools-static OR TARGET SPIRV-Tools OR TARGET Terreate::AdapterGraphicsSpirvReflect)
+  message(FATAL_ERROR "a request without the SPIR-V reflection Adapter reached SPIRV-Tools")
+endif()
+]=] _no_spirv_tools_result _no_spirv_tools_output)
+if(NOT _no_spirv_tools_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the SPIR-V reflection Adapter reached SPIRV-Tools\n${_no_spirv_tools_output}")
+endif()
+# The optional request: with SPIRV-Tools unfindable, an optional SPIR-V reflection Adapter leaves
+# Core usable.
+terreate_configure_consumer(spirv-tools-optional "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_SPIRV-Tools TRUE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterGraphicsSpirvReflect)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterGraphicsSpirvReflect_FOUND OR TARGET Terreate::AdapterGraphicsSpirvReflect)
+  message(FATAL_ERROR "an optional SPIR-V reflection Adapter without SPIRV-Tools changed Core resolution")
+endif()
+]=] _spirv_tools_optional_result _spirv_tools_optional_output)
+if(NOT _spirv_tools_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional SPIR-V reflection Adapter without SPIRV-Tools failed configuration\n${_spirv_tools_optional_output}")
+endif()
+# The required request names SPIRV-Tools in the failure.
+terreate_configure_consumer(spirv-tools-required-missing "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_SPIRV-Tools TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsSpirvReflect)
+]=] _spirv_tools_required_result _spirv_tools_required_output)
+if(_spirv_tools_required_result EQUAL 0)
+  message(FATAL_ERROR "a required SPIR-V reflection Adapter without SPIRV-Tools unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _spirv_tools_required_flat "${_spirv_tools_required_output}")
+if(NOT _spirv_tools_required_flat MATCHES "SPIRV-Tools")
+  message(FATAL_ERROR
+    "the failure of a required SPIR-V reflection Adapter does not name SPIRV-Tools\n${_spirv_tools_required_output}")
+endif()
+
+# The installed config also rejects a SPIRV-Tools whose libspirv.h lacks the SPIR-V 1.6 validation API
+# (SPIRV-Tools has no version): a tiny fake package stands in for it. A required request fails naming
+# what is required; an optional one leaves Core usable.
+set(_spirv_tools_old_dir "${_terreate_package_root}/fake-spirv-tools-old")
+file(MAKE_DIRECTORY "${_spirv_tools_old_dir}/include/spirv-tools")
+file(WRITE "${_spirv_tools_old_dir}/include/spirv-tools/libspirv.h" "/* fake: no validation API */\n")
+file(WRITE "${_spirv_tools_old_dir}/SPIRV-ToolsConfig.cmake"
+  "if(NOT TARGET SPIRV-Tools-static)\n"
+  "  add_library(SPIRV-Tools-static INTERFACE IMPORTED)\n"
+  "  set_target_properties(SPIRV-Tools-static PROPERTIES\n"
+  "    INTERFACE_INCLUDE_DIRECTORIES \"${_spirv_tools_old_dir}/include\")\n"
+  "endif()\n")
+terreate_configure_consumer(spirv-tools-old-required "${all_components_PREFIX}" "
+set(SPIRV-Tools_DIR \"${_spirv_tools_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsSpirvReflect)
+" _spirv_tools_old_required_result _spirv_tools_old_required_output)
+if(_spirv_tools_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required SPIR-V reflection Adapter with an old SPIRV-Tools unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _spirv_tools_old_required_flat "${_spirv_tools_old_required_output}")
+if(NOT _spirv_tools_old_required_flat MATCHES
+   "requires a SPIRV-Tools that declares SPIR-V 1\\.6 validation .*older versions are not supported")
+  message(FATAL_ERROR
+    "the failure with an old SPIRV-Tools does not name what is required\n${_spirv_tools_old_required_output}")
+endif()
+terreate_configure_consumer(spirv-tools-old-optional "${all_components_PREFIX}" "
+set(SPIRV-Tools_DIR \"${_spirv_tools_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterGraphicsSpirvReflect)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterGraphicsSpirvReflect_FOUND OR TARGET Terreate::AdapterGraphicsSpirvReflect)
+  message(FATAL_ERROR \"an optional SPIR-V reflection Adapter with an old SPIRV-Tools was accepted\")
+endif()
+" _spirv_tools_old_optional_result _spirv_tools_old_optional_output)
+if(NOT _spirv_tools_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional SPIR-V reflection Adapter with an old SPIRV-Tools failed configuration\n${_spirv_tools_old_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
-  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt|[Bb]asisu")
+  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt|[Bb]asisu|SpirvReflect|spirv_reflect|SPIRV-Tools")
     message(FATAL_ERROR "${_target} links the Adapter: ${_links}")
   endif()
 endforeach()
@@ -3630,6 +3918,21 @@ if(NOT "${_meshopt_links}" MATCHES
    "^Terreate::Asset;\\$<LINK_ONLY:meshoptimizer::meshoptimizer>$")
   message(FATAL_ERROR
     "the meshoptimizer Adapter must link Asset and a link-only meshoptimizer: ${_meshopt_links}")
+endif()
+# The same for SPIRV-Tools and the SPIR-V reflection Adapter: only that Adapter links SPIRV-Tools, as
+# a link-only requirement beside Graphics, and no other Adapter links it.
+foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                         Terreate::AdapterAssetBasisu)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "SpirvReflect|spirv_reflect|SPIRV-Tools")
+    message(FATAL_ERROR "${_target} links SPIRV-Tools or the SPIR-V reflection Adapter: ${_links}")
+  endif()
+endforeach()
+get_target_property(_spirv_reflect_links Terreate::AdapterGraphicsSpirvReflect INTERFACE_LINK_LIBRARIES)
+if(NOT "${_spirv_reflect_links}" MATCHES "^Terreate::Graphics;\\$<LINK_ONLY:SPIRV-Tools(-static)?>$")
+  message(FATAL_ERROR
+    "the SPIR-V reflection Adapter must link Graphics and a link-only SPIRV-Tools: ${_spirv_reflect_links}")
 endif()
 foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                          Terreate::AdapterAssetBasisu)

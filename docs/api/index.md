@@ -18,6 +18,7 @@ asset_gltf_cgltf
 asset_draco
 asset_meshopt
 asset_basisu
+graphics_spirv_reflect
 ```
 
 ## Components
@@ -35,6 +36,7 @@ asset_basisu
 | Draco Adapter | `Terreate::AdapterAssetDraco` | `terreate::adapter::asset_draco` | [Draco Adapter](asset_draco.md) |
 | meshoptimizer Adapter | `Terreate::AdapterAssetMeshopt` | `terreate::adapter::asset_meshopt` | [meshoptimizer Adapter](asset_meshopt.md) |
 | Basis Universal Adapter | `Terreate::AdapterAssetBasisu` | `terreate::adapter::asset_basisu` | [Basis Universal Adapter](asset_basisu.md) |
+| SPIR-V reflection Adapter | `Terreate::AdapterGraphicsSpirvReflect` | `terreate::adapter::graphics_spirv_reflect` | [SPIR-V reflection Adapter](graphics_spirv_reflect.md) |
 
 ## Graphics headers by topic
 
@@ -46,7 +48,7 @@ Include only the headers you use: `#include <terreate/graphics/buffer.hpp>`.
 | Memory and resources | `allocator.hpp`, `buffer.hpp`, `image.hpp`, `image_view.hpp`, `sampler.hpp` | [Allocator](../architecture/allocator.md), [Buffer](../architecture/buffer.md), [Image](../architecture/image.md) |
 | Queries and measurement | `query_pool.hpp`, `memory_statistics.hpp`, `measurement.hpp` | [Queries](../architecture/queries.md) |
 | Upload and readback | `upload_batch.hpp`, `readback_batch.hpp`, `transfer_commands.hpp`, `vertex_layout.hpp` | [Upload](../architecture/upload_batch.md), [Readback](../architecture/readback_batch.md), [Transfer commands](../architecture/transfer_commands.md) |
-| Shaders and descriptors | `shader_module.hpp`, `spirv_binary.hpp`, `specialization.hpp`, `descriptor_set_layout.hpp`, `descriptor_pool.hpp`, `descriptor_set.hpp`, `descriptor_write.hpp` | [Shader module](../architecture/shader_module.md), [Descriptors](../architecture/descriptor_api.md) |
+| Shaders and descriptors | `shader_module.hpp`, `spirv_binary.hpp`, `shader_reflection.hpp`, `reflection_conversion.hpp`, `specialization.hpp`, `descriptor_set_layout.hpp`, `descriptor_pool.hpp`, `descriptor_set.hpp`, `descriptor_write.hpp` | [Shader module](../architecture/shader_module.md), [Shader reflection](../architecture/shader_reflection.md), [Descriptors](../architecture/descriptor_api.md) |
 | Pipelines | `pipeline_layout.hpp`, `compute_pipeline.hpp`, `graphics_pipeline.hpp` | [Pipeline](../architecture/pipeline.md), [Graphics pipeline](../architecture/graphics_pipeline.md) |
 | Recording | `command_pool.hpp`, `command_buffer.hpp`, `pipeline_commands.hpp`, `rendering_commands.hpp`, `barriers.hpp` | [Command lifecycle](../architecture/command_lifecycle.md), [Pipeline commands](../architecture/pipeline_commands.md), [Rendering commands](../architecture/rendering_commands.md) |
 | Submission and lifetime | `submission.hpp`, `synchronization.hpp`, `completion.hpp`, `retirement.hpp` | [Submission](../architecture/gpu_submission.md), [Completion](../architecture/gpu_completion.md), [Retirement](../architecture/gpu_retirement.md) |

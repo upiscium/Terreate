@@ -364,6 +364,157 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_BASISU
   "Build the optional Terreate Basis Universal Adapter (transcodes KTX2 Basis data to a GPU block format)"
   ${_terreate_adapter_asset_basisu_default})
+# The SPIR-V reflection Adapter (#262) reads the entry points, descriptor bindings, push constants,
+# specialization constants and vertex inputs of a SPIR-V binary into Graphics' ShaderReflection.
+# Its backend is SPIRV-Reflect (KhronosGroup, Apache-2.0): a small C library of one source file
+# (spirv_reflect.c, which ships the SPIR-V definitions it needs in the same tree). It installs no
+# CMake package outside the Vulkan SDK and is meant to be compiled into its user, so, like Basis
+# Universal, stb_image and cgltf, it is compiled into the Adapter's static library from a source
+# directory, and the installed package needs nothing from it again (see TerreateConfig.cmake.in).
+# The directory is the root of a SPIRV-Reflect source tree (the one that contains spirv_reflect.c
+# and spirv_reflect.h). Where it comes from, in order: the cache variable
+# TERREATE_SPIRV_REFLECT_DIR, the environment variable SPIRV_REFLECT_DIR (the project devShell
+# sets it). There is no search of system prefixes: the first one that is set decides, and a set
+# but wrong value is an error, never a fall-through to another copy.
+set(TERREATE_SPIRV_REFLECT_DIR "" CACHE PATH
+  "Root of a SPIRV-Reflect source tree (AdapterGraphicsSpirvReflect build input)")
+set(_terreate_spirv_reflect_dir "")
+if(NOT "${TERREATE_SPIRV_REFLECT_DIR}" STREQUAL "")
+  set(_terreate_spirv_reflect_source "TERREATE_SPIRV_REFLECT_DIR")
+  set(_terreate_spirv_reflect_candidate "${TERREATE_SPIRV_REFLECT_DIR}")
+elseif(DEFINED ENV{SPIRV_REFLECT_DIR} AND NOT "$ENV{SPIRV_REFLECT_DIR}" STREQUAL "")
+  set(_terreate_spirv_reflect_source "SPIRV_REFLECT_DIR")
+  set(_terreate_spirv_reflect_candidate "$ENV{SPIRV_REFLECT_DIR}")
+endif()
+if(DEFINED _terreate_spirv_reflect_candidate)
+  if(EXISTS "${_terreate_spirv_reflect_candidate}/spirv_reflect.c" AND
+     EXISTS "${_terreate_spirv_reflect_candidate}/spirv_reflect.h")
+    set(_terreate_spirv_reflect_dir "${_terreate_spirv_reflect_candidate}")
+  else()
+    set(_terreate_spirv_reflect_invalid_source "${_terreate_spirv_reflect_source}")
+  endif()
+endif()
+# The Adapter requires the SPIRV-Reflect of the release it is tested with and pinned to
+# (Vulkan SDK 1.4.363.0) or newer, the one the devShell and tools/fetch-deps.sh provide. SPIRV-Reflect
+# has no version number in its sources (the header's VERSION HISTORY stops at 1.0 of 2018), so the
+# minimum is enforced as the API the Adapter uses: every name below must be declared in
+# spirv_reflect.h. It is a proxy, not a version comparison: all of them are in the pinned release
+# (the specialization constant ones, the youngest part of the API, only recently), and a tree that
+# lacks any is refused; no older release was tested.
+set(TERREATE_MINIMUM_SPIRV_REFLECT_RELEASE "vulkan-sdk-1.4.363.0")
+set(_terreate_spirv_reflect_required_names
+  "SPV_REFLECT_MODULE_FLAG_NO_COPY"
+  "spvReflectCreateShaderModule2"
+  "spvReflectEnumerateEntryPointPushConstantBlocks"
+  "SPV_REFLECT_DECORATION_NON_READABLE"
+  "SPV_REFLECT_SHADER_STAGE_MESH_BIT_EXT"
+  "spec_constant_op_ids"
+  "SpvReflectSpecializationConstant"
+  "default_value_size"
+  "SPV_REFLECT_RESULT_ERROR_SPIRV_MAX_RECURSIVE_EXCEEDED")
+set(_terreate_spirv_reflect_missing_names "")
+set(_terreate_spirv_reflect_too_old FALSE)
+if(NOT "${_terreate_spirv_reflect_dir}" STREQUAL "")
+  file(READ "${_terreate_spirv_reflect_dir}/spirv_reflect.h" _terreate_spirv_reflect_header)
+  foreach(_terreate_spirv_reflect_name IN LISTS _terreate_spirv_reflect_required_names)
+    string(FIND "${_terreate_spirv_reflect_header}" "${_terreate_spirv_reflect_name}"
+      _terreate_spirv_reflect_position)
+    if(_terreate_spirv_reflect_position EQUAL -1)
+      list(APPEND _terreate_spirv_reflect_missing_names "${_terreate_spirv_reflect_name}")
+    endif()
+  endforeach()
+  unset(_terreate_spirv_reflect_header)
+  if(_terreate_spirv_reflect_missing_names)
+    set(_terreate_spirv_reflect_too_old TRUE)
+  endif()
+endif()
+# The same Adapter also needs the SPIRV-Tools validator. SPIRV-Reflect "assumes valid SPIR-V is being
+# passed in" and crashes on truncated or mutated modules (also in its own clean-up after a failure),
+# which the Adapter must not do with hostile input, so every module is validated before SPIRV-Reflect
+# sees it. Unlike SPIRV-Reflect the validator is a large compiled library: it is an installed package
+# (find_package(SPIRV-Tools CONFIG)) that the Adapter links, like Draco and meshoptimizer, and that the
+# installed package finds again for this component only. Where it comes from, in order: the cache
+# variable TERREATE_SPIRV_TOOLS_DIR, the environment variable SPIRV_TOOLS_DIR (the project devShell sets
+# it; both name the directory that contains SPIRV-ToolsConfig.cmake), then a standard
+# find_package(SPIRV-Tools CONFIG) search (CMAKE_PREFIX_PATH, system prefixes). The first one that is
+# set decides; a set but wrong value is an error, never a fall-through to another copy.
+set(TERREATE_SPIRV_TOOLS_DIR "" CACHE PATH
+  "Directory that contains SPIRV-ToolsConfig.cmake (AdapterGraphicsSpirvReflect build input: the validator)")
+set(_terreate_spirv_tools_target "")
+if(NOT "${TERREATE_SPIRV_TOOLS_DIR}" STREQUAL "")
+  set(_terreate_spirv_tools_source "TERREATE_SPIRV_TOOLS_DIR")
+  set(_terreate_spirv_tools_dir "${TERREATE_SPIRV_TOOLS_DIR}")
+elseif(DEFINED ENV{SPIRV_TOOLS_DIR} AND NOT "$ENV{SPIRV_TOOLS_DIR}" STREQUAL "")
+  set(_terreate_spirv_tools_source "SPIRV_TOOLS_DIR")
+  set(_terreate_spirv_tools_dir "$ENV{SPIRV_TOOLS_DIR}")
+endif()
+if(DEFINED _terreate_spirv_tools_dir)
+  if(EXISTS "${_terreate_spirv_tools_dir}/SPIRV-ToolsConfig.cmake")
+    find_package(SPIRV-Tools CONFIG QUIET NO_DEFAULT_PATH PATHS "${_terreate_spirv_tools_dir}")
+  else()
+    set(_terreate_spirv_tools_invalid_source "${_terreate_spirv_tools_source}")
+  endif()
+else()
+  find_package(SPIRV-Tools CONFIG QUIET)
+endif()
+# The static library target (the package names it SPIRV-Tools-static; older packages SPIRV-Tools).
+if(TARGET SPIRV-Tools-static)
+  set(_terreate_spirv_tools_target SPIRV-Tools-static)
+elseif(TARGET SPIRV-Tools)
+  set(_terreate_spirv_tools_target SPIRV-Tools)
+endif()
+# SPIRV-Tools has no version in its package or its headers, so, like for SPIRV-Reflect, the minimum is
+# the API the Adapter uses: libspirv.h must declare the SPIR-V 1.6 universal environment (the newest
+# version Graphics' SpirvBinary accepts) and the validator options and entry point used. The version the
+# Adapter is tested with and pinned to is the one of the devShell (1.4.363.0).
+set(_terreate_spirv_tools_required_names
+  "SPV_ENV_UNIVERSAL_1_6"
+  "spvValidateWithOptions"
+  "spvValidatorOptionsSetScalarBlockLayout")
+set(_terreate_spirv_tools_missing_names "")
+set(_terreate_spirv_tools_too_old FALSE)
+if(NOT "${_terreate_spirv_tools_target}" STREQUAL "")
+  get_target_property(_terreate_spirv_tools_include_dirs ${_terreate_spirv_tools_target}
+    INTERFACE_INCLUDE_DIRECTORIES)
+  set(_terreate_spirv_tools_header_text "")
+  foreach(_terreate_spirv_tools_include_dir IN LISTS _terreate_spirv_tools_include_dirs)
+    if(EXISTS "${_terreate_spirv_tools_include_dir}/spirv-tools/libspirv.h")
+      file(READ "${_terreate_spirv_tools_include_dir}/spirv-tools/libspirv.h"
+        _terreate_spirv_tools_header_text)
+      break()
+    endif()
+  endforeach()
+  foreach(_terreate_spirv_tools_name IN LISTS _terreate_spirv_tools_required_names)
+    string(FIND "${_terreate_spirv_tools_header_text}" "${_terreate_spirv_tools_name}"
+      _terreate_spirv_tools_position)
+    if(_terreate_spirv_tools_position EQUAL -1)
+      list(APPEND _terreate_spirv_tools_missing_names "${_terreate_spirv_tools_name}")
+    endif()
+  endforeach()
+  unset(_terreate_spirv_tools_header_text)
+  if(_terreate_spirv_tools_missing_names)
+    set(_terreate_spirv_tools_too_old TRUE)
+  endif()
+endif()
+# On by default only when Graphics is on and sufficient SPIRV-Reflect sources and a sufficient
+# SPIRV-Tools were found. Asking for it without Graphics, without either, or with a too old one is a
+# configure error below, never a silent correction (the default only stays OFF).
+if(TERREATE_BUILD_GRAPHICS AND NOT "${_terreate_spirv_reflect_dir}" STREQUAL "" AND
+   NOT _terreate_spirv_reflect_too_old AND NOT "${_terreate_spirv_tools_target}" STREQUAL "" AND
+   NOT _terreate_spirv_tools_too_old)
+  set(_terreate_adapter_graphics_spirv_reflect_default ON)
+else()
+  set(_terreate_adapter_graphics_spirv_reflect_default OFF)
+  if(TERREATE_BUILD_GRAPHICS AND _terreate_spirv_reflect_too_old)
+    message(STATUS "AdapterGraphicsSpirvReflect is off by default: the SPIRV-Reflect tree lacks ${_terreate_spirv_reflect_missing_names} (needs ${TERREATE_MINIMUM_SPIRV_REFLECT_RELEASE} or newer; see TERREATE_SPIRV_REFLECT_DIR)")
+  endif()
+  if(TERREATE_BUILD_GRAPHICS AND _terreate_spirv_tools_too_old)
+    message(STATUS "AdapterGraphicsSpirvReflect is off by default: the SPIRV-Tools headers lack ${_terreate_spirv_tools_missing_names} (see TERREATE_SPIRV_TOOLS_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT
+  "Build the optional Terreate SPIR-V reflection Adapter (entry points, bindings, push constants, specialization constants, vertex inputs)"
+  ${_terreate_adapter_graphics_spirv_reflect_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -943,6 +1094,65 @@ if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
   enable_language(C)
 endif()
 
+if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+  if(NOT TERREATE_BUILD_GRAPHICS)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON requires "
+      "TERREATE_BUILD_GRAPHICS=ON; Terreate does not enable a component implicitly. "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if(DEFINED _terreate_spirv_reflect_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON needs the root of a SPIRV-Reflect source "
+      "tree (spirv_reflect.c and spirv_reflect.h), but ${_terreate_spirv_reflect_invalid_source} "
+      "does not name a directory that contains it. Fix it, or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if("${_terreate_spirv_reflect_dir}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON needs a SPIRV-Reflect source tree, which "
+      "was not given. Set TERREATE_SPIRV_REFLECT_DIR (or the environment variable "
+      "SPIRV_REFLECT_DIR) to its root (tools/fetch-deps.sh fetches the pinned one), or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if(_terreate_spirv_reflect_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON requires SPIRV-Reflect of release "
+      "${TERREATE_MINIMUM_SPIRV_REFLECT_RELEASE} or newer (its spirv_reflect.h in "
+      "${_terreate_spirv_reflect_dir} lacks ${_terreate_spirv_reflect_missing_names}): older "
+      "versions are not supported (that release is the version tested and pinned). Point "
+      "TERREATE_SPIRV_REFLECT_DIR (or SPIRV_REFLECT_DIR) at SPIRV-Reflect "
+      "${TERREATE_MINIMUM_SPIRV_REFLECT_RELEASE} or newer, or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if(DEFINED _terreate_spirv_tools_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON needs SPIRV-ToolsConfig.cmake, but "
+      "${_terreate_spirv_tools_invalid_source} does not name a directory that contains it. Fix "
+      "it, or set TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if("${_terreate_spirv_tools_target}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON needs the SPIRV-Tools validator "
+      "(find_package(SPIRV-Tools CONFIG), static library), which was not found. Set "
+      "TERREATE_SPIRV_TOOLS_DIR (or the environment variable SPIRV_TOOLS_DIR) to the directory "
+      "that contains SPIRV-ToolsConfig.cmake, add SPIRV-Tools' prefix to CMAKE_PREFIX_PATH, or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  if(_terreate_spirv_tools_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON requires a SPIRV-Tools whose libspirv.h "
+      "declares ${_terreate_spirv_tools_required_names} (SPIR-V 1.6 validation); "
+      "${_terreate_spirv_tools_target} lacks ${_terreate_spirv_tools_missing_names}: older "
+      "versions are not supported. Point TERREATE_SPIRV_TOOLS_DIR (or SPIRV_TOOLS_DIR, "
+      "CMAKE_PREFIX_PATH) at a newer SPIRV-Tools, or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF")
+  endif()
+  message(STATUS "SPIRV-Reflect: ${_terreate_spirv_reflect_dir} (>= ${TERREATE_MINIMUM_SPIRV_REFLECT_RELEASE} API); SPIRV-Tools: ${_terreate_spirv_tools_target} (${SPIRV-Tools_DIR})")
+  # The backend is a C file.
+  enable_language(C)
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -993,6 +1203,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
   add_subdirectory(adapters/asset-basisu)
+endif()
+if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+  add_subdirectory(adapters/graphics-spirv-reflect)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -1591,6 +1804,17 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "graphics\\.query_pool: query-pool=PASS"
       FAIL_REGULAR_EXPRESSION "graphics\\.query_pool.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
+    # #262: the pure functions that turn reflected metadata into the explicit builders' input,
+    # and the ShaderReflection value type. CPU-only (no Vulkan device): hand-built reflections.
+    add_executable(terreate_graphics_reflection_conversion_tests
+      tests/test_graphics_reflection_conversion.cpp)
+    target_link_libraries(terreate_graphics_reflection_conversion_tests PRIVATE Terreate::Graphics)
+    terreate_configure_target(terreate_graphics_reflection_conversion_tests)
+    add_test(NAME graphics.reflection_conversion COMMAND terreate_graphics_reflection_conversion_tests)
+    set_tests_properties(graphics.reflection_conversion PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.reflection_conversion: reflection-conversion=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.reflection_conversion: (assertion=FAIL|.*BLOCKED)")
+
     # #448: vertex layouts built from a struct (CPU and headless).
     add_executable(terreate_graphics_vertex_layout_tests tests/test_graphics_vertex_layout.cpp)
     target_link_libraries(terreate_graphics_vertex_layout_tests PRIVATE Terreate::Graphics)
@@ -1844,6 +2068,23 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         PASS_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_basisu: gltf-basisu=PASS"
         FAIL_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_basisu: (assertion=FAIL|.*BLOCKED)")
     endif()
+  endif()
+
+  # #262: the SPIR-V reflection Adapter. The fixtures are tiny SPIR-V binaries made once with
+  # glslangValidator and spirv-as (see tests/spirv_reflect_fixtures.hpp). The test is CPU-only (no
+  # Vulkan device, no file system, no display) and links the Adapter alone: the backend is compiled
+  # into the Adapter and no public header includes it.
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+    add_executable(terreate_adapter_graphics_spirv_reflect_tests
+      tests/test_adapter_graphics_spirv_reflect.cpp)
+    target_link_libraries(terreate_adapter_graphics_spirv_reflect_tests PRIVATE
+      Terreate::AdapterGraphicsSpirvReflect)
+    terreate_configure_target(terreate_adapter_graphics_spirv_reflect_tests)
+    add_test(NAME adapter.graphics_spirv_reflect
+      COMMAND terreate_adapter_graphics_spirv_reflect_tests)
+    set_tests_properties(adapter.graphics_spirv_reflect PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.graphics_spirv_reflect: spirv_reflect=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.graphics_spirv_reflect: (assertion=FAIL|.*BLOCKED)")
   endif()
 
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
@@ -2138,6 +2379,15 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_BASISU_DIR=${_terreate_basisu_dir}")
   endif()
+  if(NOT "${_terreate_spirv_reflect_dir}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_SPIRV_REFLECT_DIR=${_terreate_spirv_reflect_dir}")
+  endif()
+  if(DEFINED SPIRV-Tools_DIR AND NOT "${SPIRV-Tools_DIR}" STREQUAL "" AND
+     NOT "${_terreate_spirv_tools_target}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_SPIRV_TOOLS_DIR=${SPIRV-Tools_DIR}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -2245,6 +2495,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetBasisuTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+    export(TARGETS terreate_adapter_graphics_spirv_reflect
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterGraphicsSpirvReflectTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -2348,6 +2603,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
     install(EXPORT TerreateAdapterAssetBasisuTargets
       FILE TerreateAdapterAssetBasisuTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
+    install(EXPORT TerreateAdapterGraphicsSpirvReflectTargets
+      FILE TerreateAdapterGraphicsSpirvReflectTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

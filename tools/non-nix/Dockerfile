@@ -3,11 +3,12 @@
 # Built and used by tools/verify-non-nix.sh (build context: the tools/ directory).
 # Everything comes from Debian packages except cgltf (which Debian does not package), the
 # Vulkan headers, Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8),
-# meshoptimizer (the backend of the meshoptimizer Adapter) and Basis Universal (the source tree of
-# the Basis Universal Adapter's transcoder, which no distribution packages): tools/fetch-deps.sh
+# meshoptimizer (the backend of the meshoptimizer Adapter), Basis Universal (the source tree of
+# the Basis Universal Adapter's transcoder, which no distribution packages) and SPIRV-Reflect (the
+# source tree of the SPIR-V reflection Adapter's backend, likewise): tools/fetch-deps.sh
 # downloads the pinned archives, checks their SHA-256 and unpacks them (Draco and meshoptimizer are
-# built and installed from source; Basis Universal is only unpacked, the Adapter compiles it). There
-# is no Nix in this image.
+# built and installed from source; Basis Universal and SPIRV-Reflect are only unpacked, the
+# Adapters compile them). There is no Nix in this image.
 FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -18,13 +19,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Draco is NOT installed from Debian (libdraco-dev is 1.5.6, too old) but built by fetch-deps.sh.
 # meshoptimizer is not installed from Debian either (Debian 13 ships 0.22, which cannot decode
 # the vertex format version 1 that current encoders emit); fetch-deps.sh builds 1.2.
+# libspirv-tools-dev (SPIRV-Tools, the validator of the SPIR-V reflection Adapter) is installed from Debian.
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libspirv-tools-dev \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*
@@ -39,7 +41,7 @@ USER builder
 WORKDIR /work
 
 # cgltf, Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321), Draco 1.5.9
-# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8), meshoptimizer 1.2 and the Basis Universal
-# 2.50 source tree: pinned and hash-verified by the helper script (explicit network use, at image
+# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8), meshoptimizer 1.2, the Basis Universal
+# 2.50 source tree and the SPIRV-Reflect vulkan-sdk-1.4.363.0 source tree: pinned and hash-verified by the helper script (explicit network use, at image
 # build time; Draco and meshoptimizer are built from the verified source).
 RUN terreate-fetch-deps /opt/deps

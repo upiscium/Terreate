@@ -32,6 +32,12 @@ if [ -z "$basisu_dir" ] || [ ! -f "$basisu_dir/transcoder/basisu_transcoder.cpp"
   exit 1
 fi
 
+spirv_reflect_dir=$(find /opt/deps -maxdepth 1 -type d -name 'SPIRV-Reflect-*' | head -n 1)
+if [ -z "$spirv_reflect_dir" ] || [ ! -f "$spirv_reflect_dir/spirv_reflect.c" ]; then
+  echo "no SPIRV-Reflect source tree under /opt/deps"
+  exit 1
+fi
+
 echo "== versions"
 g++ --version | head -n 1
 cmake --version | head -n 1
@@ -45,6 +51,7 @@ draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix
 echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
 echo "meshoptimizer $(basename "$meshopt_prefix") (built by fetch-deps.sh; Debian 13's 0.22 cannot decode vertex format version 1): ${meshopt_dir:-NOT FOUND}"
 echo "Basis Universal $(sed -n 's/.*BASISD_VERSION_STRING "\(.*\)".*/\1/p' "$basisu_dir/transcoder/basisu_transcoder_internal.h") (source tree fetched by fetch-deps.sh, compiled into the Adapter; not packaged by Debian): $basisu_dir"
+echo "SPIRV-Reflect (source tree fetched by fetch-deps.sh, vulkan-sdk-1.4.363.0, compiled into the Adapter; not packaged by Debian): $spirv_reflect_dir"
 echo "mesa-vulkan-drivers (lavapipe): $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "vulkan-validationlayers: $(dpkg-query -W -f='${Version}' vulkan-validationlayers)"
 echo "cgltf: ${cgltf_dir:-NOT FOUND}"
@@ -64,7 +71,8 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DTERREATE_CGLTF_INCLUDE_DIR="$cgltf_dir" \
   -DTERREATE_DRACO_DIR="$draco_dir" \
   -DTERREATE_MESHOPT_DIR="$meshopt_dir" \
-  -DTERREATE_BASISU_DIR="$basisu_dir"
+  -DTERREATE_BASISU_DIR="$basisu_dir" \
+  -DTERREATE_SPIRV_REFLECT_DIR="$spirv_reflect_dir"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"
