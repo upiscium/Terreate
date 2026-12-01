@@ -200,10 +200,11 @@ The glTF Adapter does not depend on this Adapter. The input is treated as hostil
 combination and `count * stride` (overflow-safe) are checked against the output limit before anything is allocated.
 Like Draco, meshoptimizer is a compiled library: it is found with `find_package(meshoptimizer CONFIG)`
 (`TERREATE_MESHOPT_DIR`, the environment variable `MESHOPT_DIR` set by the devShell, or the standard search), the
-Adapter links it privately, and the installed package finds it again for this component only. On Debian 13 (whose
-0.22 cannot decode vertex format version 1) `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2. Its option,
-`TERREATE_BUILD_ADAPTER_ASSET_MESHOPT`, is on by default only when `TERREATE_BUILD_ASSET` is on and meshoptimizer is
-found; turning it on without Asset or without meshoptimizer is a configure error. Request it with
+Adapter links it privately, and the installed package finds it again for this component only. **meshoptimizer 1.2 or newer is required** (the version tested and
+pinned; older ones are not supported) and the build refuses an older one with a configure error, in the source tree and
+in the installed package. Debian 13's 0.22 is below it, so `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2.
+Its option, `TERREATE_BUILD_ADAPTER_ASSET_MESHOPT`, is on by default only when `TERREATE_BUILD_ASSET` is on and a
+sufficient meshoptimizer is found; turning it on without Asset or without meshoptimizer is a configure error. Request it with
 `find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)`, which imports Asset and Core and finds meshoptimizer.
 
 Graphics can also tell, before a Device exists, what a physical device can present

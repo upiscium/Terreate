@@ -985,3 +985,49 @@ terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_bad_environment ON
 terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_meshopt_not_found ON
   "needs meshoptimizer \\(find_package\\(meshoptimizer CONFIG\\)\\), which was not found"
   --unset=MESHOPT_DIR NO_PACKAGE_SEARCH)
+
+# Fake meshoptimizer packages that are too old (a tiny meshoptimizerConfig.cmake that defines the
+# target, and either a version file or only the MESHOPTIMIZER_VERSION define of meshoptimizer.h):
+# the Adapter requires meshoptimizer >= 1.2. The default option stays OFF with them and an explicit
+# ON is a configure error naming the found version.
+function(terreate_matrix_write_fake_meshopt name version with_version_file header_value)
+  set(_dir "${_terreate_matrix_root}/${name}")
+  file(MAKE_DIRECTORY "${_dir}")
+  file(WRITE "${_dir}/meshoptimizerConfig.cmake"
+    "if(NOT TARGET meshoptimizer::meshoptimizer)\n  add_library(meshoptimizer::meshoptimizer INTERFACE IMPORTED)\n")
+  if(NOT "${header_value}" STREQUAL "")
+    file(MAKE_DIRECTORY "${_dir}/include")
+    file(WRITE "${_dir}/include/meshoptimizer.h"
+      "#define MESHOPTIMIZER_VERSION ${header_value} /* fake */\n")
+    file(APPEND "${_dir}/meshoptimizerConfig.cmake"
+      "  set_target_properties(meshoptimizer::meshoptimizer PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES \"${_dir}/include\")\n")
+  endif()
+  file(APPEND "${_dir}/meshoptimizerConfig.cmake" "endif()\n")
+  if(with_version_file)
+    file(WRITE "${_dir}/meshoptimizerConfigVersion.cmake"
+      "set(PACKAGE_VERSION \"${version}\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+  endif()
+endfunction()
+terreate_matrix_write_fake_meshopt(fake-meshopt-1.1 1.1 TRUE "")
+terreate_matrix_write_fake_meshopt(fake-meshopt-header-0.22 0.22 FALSE 220)
+terreate_matrix_write_fake_meshopt(fake-meshopt-unversioned 1.2 FALSE "")
+terreate_matrix_case(meshopt_adapter_default_with_old_meshopt Asset ON OFF OFF
+  "${_s}" "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-1.1" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_case(meshopt_adapter_default_with_old_header_meshopt Asset ON OFF OFF
+  "${_s}" "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-header-0.22" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_old_meshopt ON
+  "requires meshoptimizer >= 1\\.2 \\(found meshoptimizer 1\\.1, .*older versions are not supported"
+  "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-1.1")
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_old_meshopt_environment ON
+  "requires meshoptimizer >= 1\\.2 \\(found meshoptimizer 1\\.1, .*older versions are not supported"
+  "MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-1.1")
+# No version file: the version comes from MESHOPTIMIZER_VERSION in meshoptimizer.h (220 is 0.22).
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_old_meshopt_header ON
+  "requires meshoptimizer >= 1\\.2 \\(found meshoptimizer 0\\.22, .*older versions are not supported"
+  "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-header-0.22")
+# Neither a version file nor a header: the version cannot be determined, which is refused too.
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_unversioned_meshopt ON
+  "requires meshoptimizer >= 1\\.2 \\(its version could not be determined"
+  "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/fake-meshopt-unversioned")

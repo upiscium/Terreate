@@ -123,10 +123,14 @@ returned unchanged. The Adapter's category `MeshoptDecodeError` (name `terreate.
   turns the default OFF; an explicit `ON` then fails with an error that names the variable. CMake holds no
   Nix-specific logic.
 - Versions: the devShell has the nixpkgs meshoptimizer (1.2 in the pinned flake lock) and `tools/fetch-deps.sh
-  meshoptimizer` builds the pinned 1.2 into a prefix you choose. The build does **not** check the version:
-  the decoders used here have a stable API, but vertex streams written with the default format version 1 are
-  decodable by 0.23 and newer only (`meshopt_encodeVertexVersion`), so Debian 13's 0.22 reports such streams as
-  malformed. See [Building without Nix](../development/non-nix-build.md).
+  meshoptimizer` builds the pinned 1.2 into a prefix you choose. **meshoptimizer 1.2 or newer is required**: 1.2 is the
+  version the Adapter is tested with and pins, and older ones are not supported. CMake enforces it at configure time,
+  in the source tree (the option is then off by default and an explicit `ON` is a configure error naming the found
+  version and the minimum) and in the installed package (a required `AdapterAssetMeshopt` fails, an optional one is
+  reported as not found). The version is the package version or, without one, `MESHOPTIMIZER_VERSION` of
+  `meshoptimizer.h`; a version that cannot be determined is refused too. Debian 13's 0.22 is below the minimum (it
+  also cannot decode vertex format version 1, `meshopt_encodeVertexVersion`: "decodable by 0.23+"); `tools/fetch-deps.sh
+  meshoptimizer` builds 1.2. See [Building without Nix](../development/non-nix-build.md).
 - A consumer writes `find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)` and links
   `Terreate::AdapterAssetMeshopt`; that imports Asset and Core and searches for meshoptimizer. With
   `OPTIONAL_COMPONENTS` a missing meshoptimizer leaves the other components usable.

@@ -246,12 +246,51 @@ endif()
 if(TARGET meshoptimizer::meshoptimizer)
   set(_terreate_meshopt_target meshoptimizer::meshoptimizer)
 endif()
-# On by default only when Asset is on and meshoptimizer was found. Asking for it without Asset or
-# without meshoptimizer is a configure error below, never a silent correction.
-if(TERREATE_BUILD_ASSET AND NOT "${_terreate_meshopt_target}" STREQUAL "")
+# The Adapter requires meshoptimizer >= 1.2, the version it is tested with and the one the devShell
+# and tools/fetch-deps.sh provide; older versions are not supported (Debian 13's 0.22 cannot even
+# decode vertex format version 1). The version is the package version (meshoptimizer_VERSION, set
+# by find_package) or, when the package has none, derived from MESHOPTIMIZER_VERSION (major * 1000
+# + minor * 10) in meshoptimizer.h; a version that cannot be determined is refused too.
+set(TERREATE_MINIMUM_MESHOPT_VERSION "1.2")
+set(_terreate_meshopt_version "")
+set(_terreate_meshopt_too_old FALSE)
+if(NOT "${_terreate_meshopt_target}" STREQUAL "")
+  if(DEFINED meshoptimizer_VERSION AND NOT "${meshoptimizer_VERSION}" STREQUAL "")
+    set(_terreate_meshopt_version "${meshoptimizer_VERSION}")
+  else()
+    get_target_property(_terreate_meshopt_include_dirs ${_terreate_meshopt_target}
+      INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_terreate_meshopt_include_dir IN LISTS _terreate_meshopt_include_dirs)
+      if(EXISTS "${_terreate_meshopt_include_dir}/meshoptimizer.h")
+        file(STRINGS "${_terreate_meshopt_include_dir}/meshoptimizer.h"
+          _terreate_meshopt_version_lines REGEX "^#define MESHOPTIMIZER_VERSION [0-9]+")
+        foreach(_terreate_meshopt_version_line IN LISTS _terreate_meshopt_version_lines)
+          if(_terreate_meshopt_version_line MATCHES "MESHOPTIMIZER_VERSION ([0-9]+)")
+            math(EXPR _terreate_meshopt_major "${CMAKE_MATCH_1} / 1000")
+            math(EXPR _terreate_meshopt_minor "(${CMAKE_MATCH_1} % 1000) / 10")
+            set(_terreate_meshopt_version "${_terreate_meshopt_major}.${_terreate_meshopt_minor}")
+          endif()
+        endforeach()
+        break()
+      endif()
+    endforeach()
+  endif()
+  if("${_terreate_meshopt_version}" STREQUAL "" OR
+     "${_terreate_meshopt_version}" VERSION_LESS "${TERREATE_MINIMUM_MESHOPT_VERSION}")
+    set(_terreate_meshopt_too_old TRUE)
+  endif()
+endif()
+# On by default only when Asset is on and a sufficient meshoptimizer was found. Asking for it
+# without Asset, without meshoptimizer or with a too old one is a configure error below, never a
+# silent correction (the default only stays OFF).
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_meshopt_target}" STREQUAL "" AND
+   NOT _terreate_meshopt_too_old)
   set(_terreate_adapter_asset_meshopt_default ON)
 else()
   set(_terreate_adapter_asset_meshopt_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_meshopt_too_old)
+    message(STATUS "AdapterAssetMeshopt is off by default: found meshoptimizer \"${_terreate_meshopt_version}\" is older than ${TERREATE_MINIMUM_MESHOPT_VERSION} (see TERREATE_MESHOPT_DIR)")
+  endif()
 endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT
   "Build the optional Terreate meshoptimizer Adapter (decodes EXT_meshopt_compression buffers)"
@@ -780,7 +819,20 @@ if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
       "meshoptimizerConfig.cmake, add meshoptimizer's prefix to CMAKE_PREFIX_PATH, or set "
       "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF")
   endif()
-  message(STATUS "meshoptimizer: ${_terreate_meshopt_target} ${meshoptimizer_VERSION} (${meshoptimizer_DIR})")
+  if(_terreate_meshopt_too_old)
+    if("${_terreate_meshopt_version}" STREQUAL "")
+      set(_terreate_meshopt_found_text "its version could not be determined")
+    else()
+      set(_terreate_meshopt_found_text "found meshoptimizer ${_terreate_meshopt_version}")
+    endif()
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON requires meshoptimizer >= ${TERREATE_MINIMUM_MESHOPT_VERSION} "
+      "(${_terreate_meshopt_found_text}, ${meshoptimizer_DIR}): older versions are not supported "
+      "(1.2 is the version tested and pinned; Debian 13's 0.22 cannot decode vertex format "
+      "version 1). Point TERREATE_MESHOPT_DIR (or MESHOPT_DIR, CMAKE_PREFIX_PATH) at meshoptimizer "
+      "${TERREATE_MINIMUM_MESHOPT_VERSION} or newer, or set TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF")
+  endif()
+  message(STATUS "meshoptimizer:${_terreate_meshopt_target} ${meshoptimizer_VERSION} (${meshoptimizer_DIR})")
 endif()
 
 # Keep C++ policy on every component target, including when Terreate is added

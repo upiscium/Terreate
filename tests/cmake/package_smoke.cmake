@@ -3295,6 +3295,41 @@ if(NOT _meshopt_required_flat MATCHES "meshoptimizer")
     "the failure of a required meshoptimizer Adapter does not name meshoptimizer\n${_meshopt_required_output}")
 endif()
 
+# The installed config also rejects a meshoptimizer that is too old: a tiny fake package with
+# version 1.1 stands in for it. A required request fails naming the found version and the minimum;
+# an optional one leaves Core usable.
+set(_meshopt_old_dir "${_terreate_package_root}/fake-meshopt-1.1")
+file(MAKE_DIRECTORY "${_meshopt_old_dir}")
+file(WRITE "${_meshopt_old_dir}/meshoptimizerConfig.cmake"
+  "if(NOT TARGET meshoptimizer::meshoptimizer)\n  add_library(meshoptimizer::meshoptimizer INTERFACE IMPORTED)\nendif()\n")
+file(WRITE "${_meshopt_old_dir}/meshoptimizerConfigVersion.cmake"
+  "set(PACKAGE_VERSION \"1.1\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+terreate_configure_consumer(meshopt-old-required "${all_components_PREFIX}" "
+set(meshoptimizer_DIR \"${_meshopt_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)
+" _meshopt_old_required_result _meshopt_old_required_output)
+if(_meshopt_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required meshoptimizer Adapter with meshoptimizer 1.1 unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _meshopt_old_required_flat "${_meshopt_old_required_output}")
+if(NOT _meshopt_old_required_flat MATCHES
+   "requires meshoptimizer >= 1\\.2 \\(found meshoptimizer 1\\.1\\).*older versions are not supported")
+  message(FATAL_ERROR
+    "the failure with meshoptimizer 1.1 does not name the version and the minimum\n${_meshopt_old_required_output}")
+endif()
+terreate_configure_consumer(meshopt-old-optional "${all_components_PREFIX}" "
+set(meshoptimizer_DIR \"${_meshopt_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetMeshopt)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetMeshopt_FOUND OR TARGET Terreate::AdapterAssetMeshopt)
+  message(FATAL_ERROR \"an optional meshoptimizer Adapter with meshoptimizer 1.1 was accepted\")
+endif()
+" _meshopt_old_optional_result _meshopt_old_optional_output)
+if(NOT _meshopt_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional meshoptimizer Adapter with meshoptimizer 1.1 failed configuration\n${_meshopt_old_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics

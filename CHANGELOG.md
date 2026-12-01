@@ -57,9 +57,11 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `out_of_memory`). The backend is meshoptimizer (MIT), a compiled library found with `find_package(meshoptimizer CONFIG)`
   (`TERREATE_MESHOPT_DIR`, the environment variable `MESHOPT_DIR` set by the devShell, or the standard search), linked
   privately and found again by the installed package for this component only; no other component receives it and no
-  meshoptimizer header is public or installed. The option is on by default only when Asset is built and meshoptimizer is
-  found. The devShell adds nixpkgs' meshoptimizer (1.2) and `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2 on
-  Debian 13, whose 0.22 cannot decode vertex format version 1 (the build does not check the version). The tests make
+  meshoptimizer header is public or installed. The option is on by default only when Asset is built and a sufficient
+  meshoptimizer is found. **meshoptimizer 1.2 or newer is required** (the version tested and pinned; older ones are not
+  supported): CMake refuses an older one at configure time, in the source tree and in the installed package. The devShell
+  adds nixpkgs' meshoptimizer (1.2) and `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2 on Debian 13, whose
+  0.22 is below the minimum. The tests make
   their fixtures with meshoptimizer's own encoder at test time: `adapter.asset_meshopt`, `adapter.asset_gltf_cgltf_meshopt`.
 - **Draco Adapter and `KHR_draco_mesh_compression`** (#475, part 2; `Terreate::AdapterAssetDraco`,
   `terreate::adapter::asset_draco`, header `<terreate/adapter/asset_draco/decoder.hpp>`, option
