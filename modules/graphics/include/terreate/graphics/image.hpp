@@ -13,7 +13,9 @@ struct ImageAllocationDescription {
   std::uint32_t memory_type_bits = 0;
 };
 
-/// Exclusive sharing, no creation flags/pNext, no implicit usage or transitions.
+/// Exclusive sharing, no pNext, no implicit usage or transitions. `flags` is an explicit
+/// allow-list: empty (default) or `eCubeCompatible` (2D, array layers a nonzero multiple of 6,
+/// square, one sample, see `createImage`); any other creation flag is `unsupported_configuration`.
 struct ImageDescription {
   vk::Format format = vk::Format::eUndefined;
   vk::Extent3D extent{0, 0, 0};
@@ -25,6 +27,9 @@ struct ImageDescription {
   vk::ImageUsageFlags usage{};
   vk::ImageLayout initial_layout = vk::ImageLayout::eUndefined;
   ImageAllocationDescription allocation{};
+  /// Creation flags, empty by default. Last member so that existing initializers keep their
+  /// meaning.
+  vk::ImageCreateFlags flags{};
 };
 
 struct ImageConfiguration {
@@ -39,6 +44,8 @@ struct ImageConfiguration {
   vk::ImageUsageFlags usage{};
   vk::ImageLayout initial_layout = vk::ImageLayout::eUndefined;
   ImageAllocationDescription allocation{};
+  /// Effective creation flags (equal to `requested.flags`).
+  vk::ImageCreateFlags flags{};
 };
 
 struct ImageAllocationObservation {

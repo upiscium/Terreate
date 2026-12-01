@@ -24,6 +24,7 @@
 #include <terreate/graphics/command_pool.hpp>
 #include <terreate/graphics/device.hpp>
 #include <terreate/graphics/format_properties.hpp>
+#include <terreate/graphics/image_view.hpp>
 #include <terreate/graphics/instance.hpp>
 #include <terreate/graphics/physical_device.hpp>
 #include <terreate/graphics/readback_batch.hpp>
@@ -67,6 +68,7 @@ int failures = 0;
 std::set<std::string> exercised_formats; // block-compressed Vulkan formats that passed
 std::set<std::string> skipped_formats;   // with the reason, for the summary
 bool tampered_once = false;
+std::size_t cube_images_viewed = 0; // uploads of six-face data whose eCube views were created
 
 bool check(bool condition, const std::string &message) {
   if (!condition) {
@@ -328,6 +330,10 @@ void tamperChecks(Gpu &gpu, const ag::CompressedImageUploadPlan &plan,
            "an interpretation that maps to another format (or none)");
   mismatch([](Plan &p) { p.image.array_layers += 1; }, "array_layers that are not layers*faces");
   mismatch([](Plan &p) { p.faces = p.faces == 1 ? 6U : 1U; }, "faces that are not the image's");
+  mismatch([](Plan &p) { p.image.flags ^= vk::ImageCreateFlagBits::eCubeCompatible; },
+           "cube compatibility that does not follow the faces");
+  mismatch([](Plan &p) { p.image.flags |= vk::ImageCreateFlagBits::eMutableFormat; },
+           "a creation flag the plan never sets");
   mismatch([](Plan &p) { p.image.mip_levels += 1; }, "another mip count");
   mismatch([](Plan &p) { p.image.mip_levels = 40; }, "more mips than the extent has");
   mismatch([](Plan &p) { p.image.initial_layout = vk::ImageLayout::eTransferDstOptimal; },
@@ -425,6 +431,47 @@ void tamperChecks(Gpu &gpu, const ag::CompressedImageUploadPlan &plan,
 
 enum class Outcome : std::uint8_t { passed, skipped, failed };
 
+// The plan and the created image carry the cube flag exactly when the data has six faces, and the
+// views follow: eCube of each cube of six layers (and eCubeArray of all of them when the device
+// enabled imageCubeArray) for six faces; a cube view is refused before the native call for one
+// face. The validation layer must stay silent (checked at the end of the test).
+void cubeViewChecks(Gpu &gpu, const ag::CompressedImageUploadPlan &plan,
+                    const graphics::Image &image, const std::string &label) {
+  const bool cube = plan.faces == 6;
+  const auto *configuration = image.configuration();
+  check(plan.image.flags == (cube ? vk::ImageCreateFlags{vk::ImageCreateFlagBits::eCubeCompatible}
+                                  : vk::ImageCreateFlags{}) &&
+            configuration != nullptr && configuration->flags == plan.image.flags,
+        label + ": the plan and the image state eCubeCompatible exactly for six faces");
+  graphics::ImageViewDescription view;
+  view.format = plan.format;
+  view.view_type = vk::ImageViewType::eCube;
+  view.subresource_range =
+      vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, plan.image.mip_levels, 0, 6};
+  if (!cube) {
+    check(hasError(graphics::createImageView(gpu.device, image, view),
+                   graphics::ImageViewError::unsupported_configuration) ||
+              plan.image.array_layers < 6,
+          label + ": a cube view of a one-face image is refused by name");
+    return;
+  }
+  for (std::uint32_t index = 0; index < plan.layers; ++index) {
+    view.subresource_range.baseArrayLayer = 6 * index;
+    const auto made = graphics::createImageView(gpu.device, image, view);
+    check(made && made->configuration() != nullptr &&
+              made->configuration()->effective.view_type == vk::ImageViewType::eCube &&
+              made->correlatedWith(image),
+          label + ": an eCube view of cube " + std::to_string(index));
+  }
+  if (gpu.device.plan()->enabledFeatures10().imageCubeArray) {
+    view.view_type = vk::ImageViewType::eCubeArray;
+    view.subresource_range.baseArrayLayer = 0;
+    view.subresource_range.layerCount = plan.image.array_layers;
+    check(bool(graphics::createImageView(gpu.device, image, view)),
+          label + ": an eCubeArray view of every cube");
+  }
+}
+
 // Plan, create, upload, transition (or not), submit, wait, read back and compare.
 Outcome uploadAndCompare(Gpu &gpu, const asset::CompressedImageData &data,
                          ag::LayoutTransition transition, const std::string &label) {
@@ -474,6 +521,9 @@ Outcome uploadAndCompare(Gpu &gpu, const asset::CompressedImageData &data,
     tampered_once = true;
     tamperChecks(gpu, *plan, data, *image, label);
   }
+  cubeViewChecks(gpu, *plan, *image, label);
+  if (data.faces == 6)
+    ++cube_images_viewed;
 
   auto staging = graphics::prepareUploadBatch(gpu.allocator,
                                               graphics::UploadBatchDescription{.images = *items});
@@ -655,8 +705,9 @@ int exercise(Gpu &gpu, ValidationRecorder &recorder) {
   std::string skipped;
   for (const auto &name : skipped_formats)
     skipped += (skipped.empty() ? "" : ",") + name;
-  std::printf("%s: exercised=%s\n%s: skipped=%s\n", test_name, exercised.c_str(), test_name,
-              skipped.c_str());
+  std::printf("%s: exercised=%s\n%s: skipped=%s\n%s: cube-views=%zu uploads of six-face data\n",
+              test_name, exercised.c_str(), test_name, skipped.c_str(), test_name,
+              cube_images_viewed);
   if (exercised_formats.empty())
     return skip("the device supports no block-compressed format for sampled images and transfers");
   std::printf("%s: compressed=PASS validation-layer=PASS\n", test_name);
@@ -694,6 +745,7 @@ int gpuTest() {
     queue_request.required_flags = vk::QueueFlagBits::eGraphics;
     request.queue_requests = {queue_request};
     request.required_features_13.synchronization2 = VK_TRUE;
+    request.optional_features.imageCubeArray = VK_TRUE; // for the eCubeArray view, when present
     const auto device_plan = graphics::resolveDevice(candidate, request);
     if (!device_plan)
       continue;

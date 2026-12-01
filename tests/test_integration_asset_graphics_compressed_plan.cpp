@@ -266,8 +266,18 @@ void facesAndLayers() {
     }
   }
   check(mapped, "array layer layer*6+face holds face `face` of layer `layer`, in data order");
-  // No creation flags exist on graphics::ImageDescription, so a cube image is a plain 2D array.
-  check(plan->image.dimensions == vk::ImageType::e2D, "faces are plain array layers of a 2D image");
+  check(plan->image.dimensions == vk::ImageType::e2D, "faces are array layers of a 2D image");
+  // Six faces make the image cube-compatible (the plan states it); one face never does.
+  check(plan->image.flags == vk::ImageCreateFlagBits::eCubeCompatible,
+        "six faces set eCubeCompatible in the plan");
+  const auto single = ag::planCompressedImageUpload(
+      makeData(CompressedFormat::bc7_rgba, ColorInterpretation::linear, {8, 8, 3, 2, 1}));
+  check(single && !single->image.flags, "one face leaves the creation flags empty");
+  const auto one_cube = ag::planCompressedImageUpload(
+      makeData(CompressedFormat::bc7_rgba, ColorInterpretation::linear, {8, 8, 1, 1, 6}));
+  check(one_cube && one_cube->image.flags == vk::ImageCreateFlagBits::eCubeCompatible &&
+            one_cube->image.array_layers == 6,
+        "a cube map is six layers and cube-compatible");
 }
 
 void descriptionFields() {

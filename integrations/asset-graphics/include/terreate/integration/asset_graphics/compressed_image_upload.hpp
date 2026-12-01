@@ -41,12 +41,13 @@
 /// array layer `layer * faces + face` holds face `face` of layer `layer`: layers are consecutive
 /// groups of `faces` array layers, and inside a group the faces keep the order of the data (for a
 /// cube map: +X, -X, +Y, -Y, +Z, -Z, which is also the face order of a Vulkan cube map and the
-/// layer order of a cube-map-array view). `graphics::ImageDescription` has no creation flags, so
-/// the image is **not** created with `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`: the six faces are
-/// plain array layers, a view of type `e2DArray` (or `e2D` of one layer) works, and a view of type
-/// `eCube` or `eCubeArray` does not until the image is created with that flag (an extension of the
-/// Graphics image API, or a native image). Creating views is the application's choice and is not
-/// done here.
+/// layer order of a cube-map-array view). When the data has **six faces** the plan sets
+/// `graphics::ImageDescription::flags` to `vk::ImageCreateFlagBits::eCubeCompatible` automatically
+/// (and to nothing otherwise; the application cannot choose, because six faces are a cube and one
+/// face never is), so `graphics::createImageView` accepts an `eCube` view of six layers and, with
+/// the `imageCubeArray` feature enabled, an `eCubeArray` view of a multiple of six layers;
+/// `e2DArray` and `e2D` views work either way. Creating views is the application's choice and is
+/// not done here.
 ///
 /// The application keeps the timing, the queue, the barriers (the plan states the layout the copy
 /// needs; record the transitions with `graphics::imageBarrier`) and the retirement. The convenience
@@ -110,7 +111,8 @@ struct CompressedImageUploadPlan {
   std::uint32_t faces = 1;
   /// The image `createImage` will create: format, extent, `mip_levels`, `array_layers`, 2D, one
   /// sample, optimal tiling, usage (always `eTransferDst | eSampled` plus the extra usage),
-  /// undefined initial layout and the allocation. No creation flags (see the faces note above).
+  /// undefined initial layout and the allocation. `flags` is `eCubeCompatible` when `faces == 6`
+  /// and empty otherwise (see the faces note above).
   graphics::ImageDescription image;
   /// The layout the copy requires: `eTransferDstOptimal`. Before `graphics::recordUploadBatch` the
   /// application must move every subresource from `eUndefined` to this layout with

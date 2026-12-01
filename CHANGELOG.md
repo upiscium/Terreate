@@ -8,6 +8,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Cube-compatible images** (follow-up of #325; `graphics::ImageDescription::flags`, `ImageConfiguration::flags`): an
+  explicit, backward-compatible `vk::ImageCreateFlags flags{}` (last member, default empty). The allow-list has one entry,
+  `eCubeCompatible`; any other bit is `ImageError::unsupported_configuration`. With the flag, 2D, a nonzero multiple of six
+  array layers, a square extent and one sample are checked before the native call (`ImageError::invalid_description`), and
+  the flags reach the format capability query and `VkImageCreateInfo`. `createImageView` now accepts `eCube` (exactly six
+  layers) and `eCubeArray` (a multiple of six layers, the `imageCubeArray` feature enabled) for such images; a cube view of
+  an image without the flag, a wrong layer count or a missing feature is a named `ImageViewError` before
+  `vkCreateImageView`. `planCompressedImageUpload` sets `eCubeCompatible` automatically when the data has six faces (stated
+  in `CompressedImageUploadPlan::image.flags`; a plan edited away from this is `plan_mismatch`). Tests: CPU validation cases and
+  real cube images and views in `graphics.image`; the compressed GPU test creates `eCube` (and `eCubeArray` where the feature
+  exists) views of uploaded cube data with the validation layer silent.
 - **glTF `KHR_texture_basisu`** (#325 step 4, part of #476; `ModelData::compressed_images`, `TextureData::compressed_image`): the cgltf
   Adapter reads a texture whose source is a KTX2 file. It only **parses** the container (`asset::parseKtx2`) and keeps the result;
   it never transcodes, depends neither on the Basis Universal Adapter nor on Basis Universal, and so accepts the extension in
@@ -34,7 +45,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `size_overflow`, `unsupported_option`, `plan_mismatch`, `no_transition`, `format_unsupported`); an invalid image is the
   `asset::CompressedImageError` unchanged. No mip generation (every level in the data is uploaded as it is) and no option for
   it. Faces are plain array layers: array layer `layer * faces + face`; `graphics::ImageDescription` has no creation flags, so
-  the image is not cube-compatible (a view of type `e2DArray` works, `eCube` needs the creation flag, not added here). The
+  the image of six-face data is cube-compatible (see the entry above). The
   convenience layer (`submitImageUpload`, `uploadImageBlocking`) is not extended. Tests `integration.asset_graphics.compressed_plan`
   (CPU) and `integration.asset_graphics.compressed` (GPU, byte-for-byte readback, hand-made blocks and, where the Basis
   Universal Adapter is built, transcoded fixtures; a format the device cannot use is SKIP with the reason).

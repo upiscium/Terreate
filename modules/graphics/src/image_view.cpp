@@ -109,7 +109,7 @@ auto createImageView(const Device &device, const Image &image,
       !component(description.components.a))
     return failure(ImageViewError::invalid_description,
                    "invalid format, components or subresource range");
-  // Image has no MUTABLE_FORMAT, CUBE_COMPATIBLE or 2D_ARRAY_COMPATIBLE flags.
+  // Image has no MUTABLE_FORMAT or 2D_ARRAY_COMPATIBLE flags; CUBE_COMPATIBLE is the only one.
   if (description.format != parent.format)
     return failure(ImageViewError::unsupported_configuration, "Image format is not mutable");
   if (static_cast<unsigned>(parent.format) > static_cast<unsigned>(vk::Format::eAstc12x12SrgbBlock))
@@ -148,6 +148,26 @@ auto createImageView(const Device &device, const Image &image,
   case vk::ImageViewType::e3D:
     compatible_type = parent.dimensions == vk::ImageType::e3D;
     break;
+  case vk::ImageViewType::eCube:
+  case vk::ImageViewType::eCubeArray: {
+    // Cube views need an Image created with eCubeCompatible (2D, square, layers a multiple of
+    // six). eCube covers exactly six layers; eCubeArray a nonzero multiple of six and the
+    // enabled imageCubeArray feature. All of it is checked here, before the native call.
+    const bool array = description.view_type == vk::ImageViewType::eCubeArray;
+    if (!(parent.flags & vk::ImageCreateFlagBits::eCubeCompatible) ||
+        parent.dimensions != vk::ImageType::e2D)
+      return failure(ImageViewError::unsupported_configuration,
+                     "cube view requires an Image created with eCubeCompatible");
+    if (array ? (range.layerCount % 6 != 0) : (range.layerCount != 6))
+      return failure(ImageViewError::invalid_description,
+                     array ? "cube array view requires a layer count that is a multiple of six"
+                           : "cube view requires exactly six layers");
+    if (array && !device.plan()->enabledFeatures10().imageCubeArray)
+      return failure(ImageViewError::unsupported_configuration,
+                     "cube array view requires the imageCubeArray feature");
+    compatible_type = true;
+    break;
+  }
   default:
     break;
   }

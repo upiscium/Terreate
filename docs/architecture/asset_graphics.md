@@ -594,7 +594,7 @@ data; use the explicit steps.
 | --- | --- |
 | `format` | the Vulkan format (mapping below) |
 | `source_format`, `interpretation`, `layers`, `faces` | what the data was: kept so that the plan can be checked against the data and against edits |
-| `image` | the `graphics::ImageDescription`: extent, `mip_levels`, `array_layers` = `layers * faces`, 2D, one sample, optimal tiling, usage, `eUndefined` initial layout, allocation |
+| `image` | the `graphics::ImageDescription`: extent, `mip_levels`, `array_layers` = `layers * faces`, 2D, one sample, optimal tiling, usage, `eUndefined` initial layout, allocation, `flags` (`eCubeCompatible` when `faces == 6`, else empty) |
 | `copy_layout` | `eTransferDstOptimal`, as for `ImageData` |
 | `subresources` | one entry per (mip, layer, face), array-layer-major: the byte offset and count inside `CompressedImageData::data` (the image's whole blocks, tightly packed) and the `VkBufferImageCopy2` region |
 | `layout_transition`, `final_layout`, `transition_barriers` | the opt-in transition, exactly as for the `ImageData` upload |
@@ -619,10 +619,13 @@ data; use the explicit steps.
 - **Faces and layers.** The image is a plain 2D image with `layers * faces` array layers; array layer `layer * faces + face`
   holds face `face` of layer `layer`. For a cube map the faces are in the order of the data (+X, -X, +Y, -Y, +Z, -Z, the
   KTX2 and the Vulkan order); a cube map array of `n` cubes has `6n` array layers, cube `i` at layers `6i..6i+5`.
-  `graphics::ImageDescription` has no creation flags, so **the image is not created with
-  `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`**: a view of type `e2DArray` works, a view of type `eCube` or `eCubeArray` does
-  not until the image is created with that flag (an extension of the Graphics image API, not done here, or a native image).
-  Creating views is the application's choice.
+  **When the data has six faces the plan sets `image.flags` to `vk::ImageCreateFlagBits::eCubeCompatible`
+  automatically** (`graphics::ImageDescription::flags`, see [image.md](image.md)); with one face the flags stay empty, and
+  the application cannot choose, because six faces are a cube and one face never is. `layers * 6` array layers and a square
+  extent (checked by `asset::validate`) satisfy the Vulkan requirements. So `graphics::createImageView` accepts an `eCube`
+  view of exactly six layers (`baseArrayLayer` = 6 times the cube index) and, with the `imageCubeArray` device feature enabled, an
+  `eCubeArray` view of a multiple of six layers; `e2DArray` and `e2D` views keep working. A plan whose flags were edited
+  away from this rule is `plan_mismatch`. Creating views is the application's choice.
 - **Device support** is not checked by the plan. `checkCompressedFormatSupport(plan, properties)`, with `properties` from
   `graphics::queryFormatProperties(instance, candidate, plan.format)`, is the equivalent of `checkMipBlitSupport`: CPU only,
   `CompressedImageUploadError::format_unsupported` unless `eSampledImage` and `eTransferDst` are supported with optimal

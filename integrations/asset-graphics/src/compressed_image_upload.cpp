@@ -169,6 +169,10 @@ std::string planProblem(const CompressedImageUploadPlan &plan) {
     return "array_layers is not layers times faces";
   if (image.mip_levels > asset::maxMipLevels({image.extent.width, image.extent.height, 1}))
     return "mip_levels is above the full mip chain of the extent";
+  if (image.flags != (plan.faces == 6
+                          ? vk::ImageCreateFlags{vk::ImageCreateFlagBits::eCubeCompatible}
+                          : vk::ImageCreateFlags{}))
+    return "the image flags are not eCubeCompatible exactly when the data has six faces";
   if (image.initial_layout != vk::ImageLayout::eUndefined)
     return "the image does not start in eUndefined";
   if (image.samples != vk::SampleCountFlagBits::e1)
@@ -224,6 +228,7 @@ bool configurationMatches(const graphics::Image &destination,
          configuration->mip_levels == plan.image.mip_levels &&
          configuration->array_layers == plan.image.array_layers &&
          configuration->samples == vk::SampleCountFlagBits::e1 &&
+         configuration->flags == plan.image.flags &&
          hasUsage(configuration->usage, vk::ImageUsageFlagBits::eTransferDst);
 }
 
@@ -277,6 +282,10 @@ auto planCompressedImageUpload(const asset::CompressedImageData &image,
                      description.extra_usage;
   plan.image.initial_layout = vk::ImageLayout::eUndefined;
   plan.image.allocation = description.allocation;
+  // Six faces (a cube map, or cubes of a cube map array) make the image cube-compatible, so an
+  // eCube / eCubeArray view of it can be created; one face leaves the flags empty.
+  plan.image.flags =
+      image.faces == 6 ? vk::ImageCreateFlagBits::eCubeCompatible : vk::ImageCreateFlags{};
 
   plan.layout_transition = description.layout_transition;
   plan.final_layout = plan.copy_layout;
