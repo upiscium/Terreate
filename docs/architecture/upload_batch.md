@@ -2,7 +2,7 @@
 
 This module provides Phase A Buffer Upload and a **bounded Phase B** Image
 Upload path. The Image path deliberately supports only 2D single-sample Images of
-the uncompressed single-plane color formats listed below, with explicitly described
+the uncompressed single-plane and the listed block-compressed color formats (#325), with explicitly described
 subresources/pitch. Neither path is a transfer
 scheduler, background uploader or alternative queue-submission system.
 The application owns and triggers every operation:
@@ -123,10 +123,12 @@ usually be nonzero for mixed Buffer/Image batches), snaps the native
 region/layout/borrowed Image handle and copies the CPU bytes. These
 values are available through PreparedUploadBatch::images().
 
-The bounded convenience path accepts only these uncompressed single-plane color
-formats: R8, R8G8 and R8G8B8A8 (UNORM and SRGB), R16, R16G16 and R16G16B16A16
-(UNORM), and R32, R32G32 and R32G32B32A32 (SFLOAT). The texel size is the
-Vulkan-Hpp format-trait block size (1, 2, 4, 8 or 16 bytes), not a constant.
+The bounded convenience path accepts only these color formats: the uncompressed
+single-plane formats R8, R8G8 and R8G8B8A8 (UNORM and SRGB), R16, R16G16 and
+R16G16B16A16 (UNORM), and R32, R32G32 and R32G32B32A32 (SFLOAT), and, since #325,
+the block-compressed formats listed under "Block-compressed formats" below. The
+texel size (the block size for a compressed format) is the Vulkan-Hpp format-trait
+block size (1, 2, 4, 8 or 16 bytes), not a constant.
 It accepts VK_IMAGE_TYPE_2D, VK_SAMPLE_COUNT_1_BIT, COLOR aspect, depth 1, and
 exactly **one layer per operation**; a caller may explicitly upload
 separate mip levels or distinct nonoverlapping regions. All regions of
@@ -135,8 +137,8 @@ conflicting layouts are rejected before native recording because there is
 no place to insert a per-region transition. The image
 must be TRANSFER_DST capable and use the same VMA Allocator as the
 staging Buffer. The Image's parent logical Device is checked again
-at record time. Unsupported formats, samples, 3D, compressed/
-multiplanar/depth/stencil or overlapping writes to the same image
+at record time. Unsupported formats (any compressed format that is not in the
+allow-list below included), samples, 3D, multiplanar/depth/stencil or overlapping writes to the same image
 mip/layer are rejected rather than processed under false assumptions.
 
 The native bufferRowLength and bufferImageHeight fields are in
@@ -145,7 +147,7 @@ Either may be zero (tight packing) or must meet the corresponding
 region extent. For one 2D layer, the highest byte accessed in
 the staging region ends at:
 
-    (((imageExtent.height - 1) * effectiveRowLength) + imageExtent.width) * texelSize
+    (((imageExtent.height - 1) * effectiveRowLength) + imageExtent.width) * texelSize   (uncompressed; blocks for compressed, see below)
 
 where effectiveRowLength = bufferRowLength or imageExtent.width if zero.
 The byte span must have **exactly** that length, including inter-row
@@ -154,11 +156,43 @@ and combined batch offsets are overflow-checked; the row stride
 obeys Vulkan's signed-31-bit row-size limit. Each requested native
 region has bufferOffset 0 because the batch owns its stage offsets.
 
-The effective staging offset of an Image item is a multiple of the texel size and of 4 (the larger of the two,
+The effective staging offset of an Image item is a multiple of the texel size (the block size when compressed) and of 4 (the larger of the two,
 since every size is a power of two), so a one-byte-texel image of odd size is followed by padding in the staging
 Buffer before the next Image item; the padding is never read, and the staging size ends at the last item's last
 byte. Buffer items keep the 4-byte offset and size rule. The CPU byte count must equal the footprint (texels
 times the texel size) exactly.
+
+### Block-compressed formats (#325)
+
+The allow-list also names these block-compressed color formats, all with 4x4 blocks: BC1 RGB, BC3, BC7, ETC2 RGB8 and ETC2
+RGBA8 (each UNORM and SRGB), ASTC 4x4 (UNORM and SRGB), BC4 UNORM and BC5 UNORM. The list is explicit (the same
+`src/upload_batch.cpp` table style as above): BC1 with alpha, BC2, BC6H, signed BC4/BC5, EAC, ETC2 punch-through alpha, the
+other ASTC block sizes, ASTC HDR and PVRTC stay `unsupported_image`. The block size and the block extent come from the
+Vulkan-Hpp format traits; an uncompressed format is a block of one texel, so one code path serves both.
+
+For a block format every size is counted in **blocks**:
+
+- `bufferRowLength` and `bufferImageHeight` are still in **texels** (Vulkan), but must be multiples of the block width and
+  height (or zero) and at least the region extent; otherwise `invalid_image_region`.
+- The region's `imageOffset` is a multiple of the block extent on each axis, and `imageExtent` is a multiple of it too,
+  **unless the region reaches the end of the mip level** on that axis (`offset + extent == level size`); a 5x3 level is one
+  region of 5x3 texels, 2x1 blocks. A level smaller than a block (2x1, 1x1) is one block. Otherwise `invalid_image_region`.
+  Overlap between regions is still checked in texel coordinates.
+- The footprint is `((block rows - 1) * blocks per row + blocks in the last row) * block size` bytes, with
+  `block rows = ceil(extent.height / block height)`, `blocks in the last row = ceil(extent.width / block width)` and
+  `blocks per row = ceil(effective row length / block width)` (the effective row length is `bufferRowLength`, or the extent
+  width when zero). The byte span must have exactly that length (`invalid_image_footprint`). For an uncompressed format this is
+  the formula above (a block is a texel). All products are overflow-checked, and the row in bytes (blocks per row times the block
+  size) must fit signed 31 bits (VUID 09108).
+- The effective staging offset is a multiple of the block size and of 4 (`max(block size, 4)`, as every size is a power of two);
+  the request's `bufferOffset` must still be zero.
+
+Whether the device can use a block format as a transfer destination (and for sampling) is the application's to ask
+(`queryFormatProperties`). `graphics.image_upload_formats` checks the footprint cases, the alignment rules and a real
+three-level round trip (one level with a padded row) for each listed block format the device supports and prints
+`compressed-format=... SKIP reason=...` for the others; it never counts a skipped format as passed.
+
+### Layouts, recording and ownership
 
 The application records oldLayout -> copy_layout transitions explicitly
 through #264 recordBarriers *before* recordUploadBatch, with true
@@ -178,7 +212,7 @@ substitute for native Vulkan escape hatches.
 
 The formats are an explicit list in `src/upload_batch.cpp`, not a trait predicate, so a format enters the upload
 only deliberately. Packed (for example A2B10G10R10), integer (UINT/SINT), half-float, BGRA and three-component
-formats are not in the list and stay `unsupported_image`, as do compressed, multi-planar, depth/stencil and 3D
+formats are not in the list and stay `unsupported_image`, as do the compressed formats not named under "Block-compressed formats", multi-planar, depth/stencil and 3D
 images. Whether the device can use a listed format for transfers (and, for the Asset-Graphics Integration,
 sampling) is the application's to ask (`queryFormatProperties`); `graphics.image_upload_formats` skips, with a
 printed reason, any listed format the device cannot create or use for optimal-tiling transfers and reports

@@ -2041,6 +2041,42 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.mip_blit: mip_blit=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #325 step 3: a block-compressed CompressedImageData is uploaded through the explicit steps.
+    # The plan test is CPU only; the GPU test follows the conventions of the mip blit test above
+    # (validation layer required and silent, a format the device cannot use is SKIP with its
+    # reason, never PASS). When the Basis Universal Adapter is built, the GPU test also uploads
+    # real transcoder output made from the fixtures of tests/basisu_fixtures.hpp.
+    add_executable(terreate_integration_asset_graphics_compressed_plan_tests
+      tests/test_integration_asset_graphics_compressed_plan.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_compressed_plan_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_compressed_plan_tests)
+    add_test(NAME integration.asset_graphics.compressed_plan
+      COMMAND terreate_integration_asset_graphics_compressed_plan_tests)
+    set_tests_properties(integration.asset_graphics.compressed_plan PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.compressed_plan: plan=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    add_executable(terreate_integration_asset_graphics_compressed_tests
+      tests/test_integration_asset_graphics_compressed.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_compressed_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    if(TARGET Terreate::AdapterAssetBasisu)
+      target_link_libraries(terreate_integration_asset_graphics_compressed_tests PRIVATE
+        Terreate::AdapterAssetBasisu)
+      target_compile_definitions(terreate_integration_asset_graphics_compressed_tests PRIVATE
+        TERREATE_TEST_WITH_BASISU)
+    endif()
+    terreate_configure_target(terreate_integration_asset_graphics_compressed_tests)
+    add_test(NAME integration.asset_graphics.compressed
+      COMMAND terreate_integration_asset_graphics_compressed_tests)
+    set_tests_properties(integration.asset_graphics.compressed PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.compressed: compressed=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.compressed: compressed=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
   endif()
 
   # Both CMake-driven tests start child configures; hand them the Vulkan-Hpp, stb and cgltf

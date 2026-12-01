@@ -5,7 +5,7 @@
 chooses (`asset::CompressedImageData`). Its header is `<terreate/adapter/asset_basisu/transcoder.hpp>`. The backend is
 the transcoder of [Basis Universal](https://github.com/BinomialLLC/basis_universal) (Apache-2.0), a private
 implementation detail. It is step 2 of the compressed texture work of #325 (step 1 is the KTX2 parser of Asset;
-Integration upload and glTF `KHR_texture_basisu` come later, #476).
+Integration upload is step 3 (`planCompressedImageUpload` in the [Asset-Graphics Integration](asset_graphics.md), part 3); glTF `KHR_texture_basisu` comes later, #476).
 
 ## The two stages and who decides what
 
@@ -26,7 +26,7 @@ function that touches it.
 
 | Type | Role |
 | --- | --- |
-| `asset::CompressedFormat` | the GPU block formats: `rgba8` (uncompressed, 1x1 "block" of 4 bytes), `bc1_rgb`, `bc3_rgba`, `bc4_r`, `bc5_rg`, `bc7_rgba`, `etc2_rgb`, `etc2_rgba`, `astc_4x4_rgba`. `blockWidth`, `blockHeight`, `bytesPerBlock`, `componentCount`, `hasAlpha`, `interpretationAllowed` are `constexpr`; `imageByteSize` is overflow-safe. No Vulkan type: a later step maps them to `vk::Format`. |
+| `asset::CompressedFormat` | the GPU block formats: `rgba8` (uncompressed, 1x1 "block" of 4 bytes), `bc1_rgb`, `bc3_rgba`, `bc4_r`, `bc5_rg`, `bc7_rgba`, `etc2_rgb`, `etc2_rgba`, `astc_4x4_rgba`. `blockWidth`, `blockHeight`, `bytesPerBlock`, `componentCount`, `hasAlpha`, `interpretationAllowed` are `constexpr`; `imageByteSize` is overflow-safe. No Vulkan type: the Asset-Graphics Integration maps them to `vk::Format` (`planCompressedImageUpload`). |
 | `asset::CompressedImageData` | the result: format, color interpretation, alpha mode, extent (depth 1), layers, faces, one `CompressedImageLevel` (offset, length) per mip level into one owning byte vector. A level holds layers * faces images in KTX2 order (layer by layer, face by face), each a tight grid of whole blocks, rows top-first. `imageBytes(level, layer, face)` finds one. `validate` checks every level's length equals what the format, the level extent, the layers and the faces imply. |
 | `asset::TranscodeRequest`, `asset::TranscodeLimits` | the target, the optional interpretation override, `discard_alpha`, and the limits |
 
@@ -188,8 +188,9 @@ auto top = image->imageBytes(0, 0, 0);   // level 0, layer 0, face 0: blocks, re
 
 ## What is not covered
 
-- Uploading the result (the Asset-Graphics Integration, a compressed-format upload plan, `CompressedFormat` to `vk::Format`)
-  and glTF `KHR_texture_basisu` are later steps (#325 steps 3 and 4, #476).
+- Uploading the result is step 3 of #325 and lives in the [Asset-Graphics Integration](asset_graphics.md) (part 3:
+  `planCompressedImageUpload` maps `CompressedFormat` to `vk::Format`, with the sRGB variants, and uploads every level as it
+  is; there is no GPU mip generation for blocks). glTF `KHR_texture_basisu` is a later step (#325 step 4, #476).
 - The Zstandard/BasisLZ global data of ETC1S is not metered against a limit (it is bounded by constants of the format).
 - The tests compare `rgba8` output with the source pixels within a tolerance (the codecs are lossy) and decode BC1 and BC4
   against it; BC3, BC7, ETC2 and ASTC output is checked for size, layout and, for BC3 and ETC2 RGBA, equality of their

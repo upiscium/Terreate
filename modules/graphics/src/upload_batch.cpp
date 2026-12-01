@@ -49,7 +49,8 @@ public:
     case UploadError::protected_recording:
       return "protected command recording is unsupported";
     case UploadError::unsupported_image:
-      return "Image upload requires an uncompressed single-plane color format, 2D, sample-count 1";
+      return "Image upload requires an allow-listed uncompressed or block-compressed color format, "
+             "2D, sample-count 1";
     case UploadError::unsupported_layout:
       return "copy requires explicit TRANSFER_DST_OPTIMAL or GENERAL layout";
     case UploadError::invalid_image_region:
@@ -78,27 +79,57 @@ bool overlaps(vk::DeviceSize a, vk::DeviceSize a_size, vk::DeviceSize b, vk::Dev
 }
 // The uncompressed single-plane color formats the image upload accepts: the 8-bit unorm and sRGB
 // formats, the 16-bit unorm formats and the 32-bit float formats with one, two or four components.
-// Everything else (compressed, multi-planar, depth/stencil, packed, integer) is refused.
 constexpr std::array supported_image_formats{
     vk::Format::eR8Unorm,   vk::Format::eR8Srgb,        vk::Format::eR8G8Unorm,
     vk::Format::eR8G8Srgb,  vk::Format::eR8G8B8A8Unorm, vk::Format::eR8G8B8A8Srgb,
     vk::Format::eR16Unorm,  vk::Format::eR16G16Unorm,   vk::Format::eR16G16B16A16Unorm,
     vk::Format::eR32Sfloat, vk::Format::eR32G32Sfloat,  vk::Format::eR32G32B32A32Sfloat,
 };
-// Bytes per texel from the Vulkan-Hpp format traits; 0 for an unsupported format.
-[[nodiscard]] std::uint32_t texelSize(vk::Format format) {
+// The block-compressed color formats the image upload accepts (all with 4x4 blocks): BC1 (RGB),
+// BC3, BC4 (unorm), BC5 (unorm) and BC7, ETC2 RGB8 and RGBA8, ASTC 4x4 LDR; the sRGB variants where
+// the format has them. Every other compressed format (BC2, BC6H, EAC, signed BC4/BC5, the other
+// ASTC block sizes, PVRTC, ...) stays refused until it is named here. Everything else
+// (multi-planar, depth/stencil, packed, integer) is refused too.
+constexpr std::array supported_compressed_formats{
+    vk::Format::eBc1RgbUnormBlock,       vk::Format::eBc1RgbSrgbBlock,
+    vk::Format::eBc3UnormBlock,          vk::Format::eBc3SrgbBlock,
+    vk::Format::eBc4UnormBlock,          vk::Format::eBc5UnormBlock,
+    vk::Format::eBc7UnormBlock,          vk::Format::eBc7SrgbBlock,
+    vk::Format::eEtc2R8G8B8UnormBlock,   vk::Format::eEtc2R8G8B8SrgbBlock,
+    vk::Format::eEtc2R8G8B8A8UnormBlock, vk::Format::eEtc2R8G8B8A8SrgbBlock,
+    vk::Format::eAstc4x4UnormBlock,      vk::Format::eAstc4x4SrgbBlock,
+};
+// The texel block of a format: one texel for an uncompressed format, a block of texels for a
+// compressed one. All zero for an unsupported format.
+struct BlockInfo {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t bytes = 0;
+};
+// From the Vulkan-Hpp format traits, for the formats of the two allow-lists only.
+[[nodiscard]] BlockInfo blockInfo(vk::Format format) {
   for (const auto supported : supported_image_formats)
     if (supported == format)
-      return vk::blockSize(format);
-  return 0;
+      return {1U, 1U, vk::blockSize(format)};
+  for (const auto supported : supported_compressed_formats)
+    if (supported == format) {
+      const auto extent = vk::blockExtent(format);
+      return {extent[0], extent[1], vk::blockSize(format)};
+    }
+  return {};
 }
-// Staging offsets of an image copy are a multiple of the texel size and of 4. All sizes are
-// powers of two, so the common multiple is the larger of the two.
-[[nodiscard]] std::uint32_t stagingAlignment(std::uint32_t texel_size) {
-  return texel_size > 4 ? texel_size : 4;
+// ceil(size / block) without overflow (block is not 0).
+[[nodiscard]] std::uint64_t blocksFor(std::uint64_t size, std::uint32_t block) {
+  return size / block + (size % block != 0 ? 1U : 0U);
+}
+// Staging offsets of an image copy are a multiple of the block size (the texel size when
+// uncompressed) and of 4. All sizes are powers of two, so the common multiple is the larger.
+[[nodiscard]] std::uint32_t stagingAlignment(std::uint32_t block_bytes) {
+  return block_bytes > 4 ? block_bytes : 4;
 }
 [[nodiscard]] bool supportedImage(const ImageConfiguration &configuration) {
-  return texelSize(configuration.format) != 0 && configuration.dimensions == vk::ImageType::e2D &&
+  return blockInfo(configuration.format).bytes != 0 &&
+         configuration.dimensions == vk::ImageType::e2D &&
          configuration.samples == vk::SampleCountFlagBits::e1;
 }
 [[nodiscard]] bool supportedLayout(vk::ImageLayout layout) {
@@ -108,10 +139,23 @@ constexpr std::array supported_image_formats{
   const auto shifted = dimension >> (level < 32 ? level : 31);
   return shifted != 0 ? shifted : 1U;
 }
+// Along one axis a region starts on a block boundary and is a whole number of blocks long, unless
+// it reaches the end of the mip level (Vulkan: the offset is a multiple of the block extent and
+// the extent is one too, or offset + extent is the level size). Trivially true for 1-texel blocks.
+struct AxisRegion {
+  std::uint64_t offset = 0;
+  std::uint64_t extent = 0;
+  std::uint64_t level_size = 0;
+};
+[[nodiscard]] bool blockAlignedAxis(const AxisRegion &axis, std::uint32_t block) {
+  return axis.offset % block == 0 &&
+         (axis.extent % block == 0 || axis.offset + axis.extent == axis.level_size);
+}
 [[nodiscard]] bool validImageRegion(const ImageConfiguration &configuration,
                                     const VkBufferImageCopy2 &region) {
-  if (region.sType != VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2 || region.pNext ||
-      (region.bufferOffset % stagingAlignment(texelSize(configuration.format))) != 0 ||
+  const auto block = blockInfo(configuration.format);
+  if (region.sType != VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2 || region.pNext || block.bytes == 0 ||
+      (region.bufferOffset % stagingAlignment(block.bytes)) != 0 ||
       region.imageSubresource.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
       region.imageSubresource.layerCount != 1 ||
       region.imageSubresource.mipLevel >= configuration.mip_levels ||
@@ -123,35 +167,47 @@ constexpr std::array supported_image_formats{
   if ((region.bufferRowLength && region.bufferRowLength < region.imageExtent.width) ||
       (region.bufferImageHeight && region.bufferImageHeight < region.imageExtent.height))
     return false;
+  // The buffer pitches are whole blocks (always true for an uncompressed format).
+  if (region.bufferRowLength % block.width != 0 || region.bufferImageHeight % block.height != 0)
+    return false;
   const auto row_texels =
       region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width;
-  // VUID 09108: row texels times the texel size must fit in signed 31 bits.
-  if (static_cast<std::uint64_t>(row_texels) * texelSize(configuration.format) >
+  // VUID 09108: the row in bytes (blocks per row times the block size) must fit in signed 31 bits.
+  if (blocksFor(row_texels, block.width) * block.bytes >
       static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
     return false;
-  return static_cast<std::uint64_t>(region.imageOffset.x) + region.imageExtent.width <=
-             mipDimension(configuration.extent.width, region.imageSubresource.mipLevel) &&
-         static_cast<std::uint64_t>(region.imageOffset.y) + region.imageExtent.height <=
-             mipDimension(configuration.extent.height, region.imageSubresource.mipLevel);
+  const std::uint64_t level_width =
+      mipDimension(configuration.extent.width, region.imageSubresource.mipLevel);
+  const std::uint64_t level_height =
+      mipDimension(configuration.extent.height, region.imageSubresource.mipLevel);
+  const AxisRegion x{static_cast<std::uint64_t>(region.imageOffset.x), region.imageExtent.width,
+                     level_width};
+  const AxisRegion y{static_cast<std::uint64_t>(region.imageOffset.y), region.imageExtent.height,
+                     level_height};
+  return x.offset + x.extent <= level_width && y.offset + y.extent <= level_height &&
+         blockAlignedAxis(x, block.width) && blockAlignedAxis(y, block.height);
 }
 [[nodiscard]] std::optional<vk::DeviceSize> imageFootprint(const ImageConfiguration &configuration,
                                                            const VkBufferImageCopy2 &region) {
-  // Exactly one 2D single-plane layer: last row ends after imageExtent.width texels.
-  // bufferImageHeight controls slice/layer strides, neither of which occurs
-  // in this bounded MVI; any nonzero height has already been validated.
-  const std::uint64_t row_texels =
-      region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width;
-  const std::uint64_t rows = static_cast<std::uint64_t>(region.imageExtent.height) - 1;
-  const std::uint64_t last_width = region.imageExtent.width;
+  // Exactly one 2D single-plane layer: the last row ends after the blocks that cover
+  // imageExtent.width texels. bufferImageHeight controls slice/layer strides, neither of which
+  // occurs in this bounded MVI; any nonzero height has already been validated.
+  const auto block = blockInfo(configuration.format);
+  if (block.bytes == 0)
+    return std::nullopt;
+  const std::uint64_t row_blocks = blocksFor(
+      region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width, block.width);
+  const std::uint64_t rows = blocksFor(region.imageExtent.height, block.height) - 1;
+  const std::uint64_t last_blocks = blocksFor(region.imageExtent.width, block.width);
   const auto limit = std::numeric_limits<vk::DeviceSize>::max();
-  if (rows != 0 && row_texels > (limit - last_width) / rows)
+  if (rows != 0 && row_blocks > (limit - last_blocks) / rows)
     return std::nullopt;
-  const auto texels = rows * row_texels + last_width;
-  const std::uint64_t texel_size = texelSize(configuration.format);
-  if (texel_size == 0 || texels > limit / texel_size ||
-      texels > std::numeric_limits<std::size_t>::max() / texel_size)
+  const auto blocks = rows * row_blocks + last_blocks;
+  const std::uint64_t block_bytes = block.bytes;
+  if (blocks > limit / block_bytes ||
+      blocks > std::numeric_limits<std::size_t>::max() / block_bytes)
     return std::nullopt;
-  return static_cast<vk::DeviceSize>(texels * texel_size);
+  return static_cast<vk::DeviceSize>(blocks * block_bytes);
 }
 [[nodiscard]] bool sameImageSubresource(const PreparedImageUpload &a,
                                         const PreparedImageUpload &b) {
@@ -270,7 +326,7 @@ prepareUploadBatch(const Allocator &allocator, const UploadBatchDescription &des
       // The staging offset respects the texel size and the 4-byte rule; the padding before it
       // belongs to the staging Buffer but is never read.
       if (!withinStaging(staging_bytes, write.bytes.size(), offset,
-                         stagingAlignment(texelSize(configuration.format))))
+                         stagingAlignment(blockInfo(configuration.format).bytes)))
         return fail(UploadError::invalid_range, "prepareUploadBatch");
       auto effective = write.region;
       effective.bufferOffset = offset;
