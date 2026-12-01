@@ -1,9 +1,3 @@
-meshopt_prefix=$(find /opt/deps -maxdepth 1 -type d -name 'meshoptimizer-[0-9]*.[0-9]*' | head -n 1)
-meshopt_dir=$(dirname "$(find "$meshopt_prefix" -name meshoptimizerConfig.cmake | head -n 1)")
-if [ -z "$meshopt_prefix" ] || [ "$meshopt_dir" = . ]; then
-  echo "no installed meshoptimizer under /opt/deps"
-  exit 1
-fi
 #!/bin/sh
 # Runs INSIDE the verification container (see tools/verify-non-nix.sh): configure,
 # build and run CTest on the Terreate source tree in /work/src, then print a summary.
@@ -24,6 +18,12 @@ draco_prefix=$(find /opt/deps -maxdepth 1 -type d -name 'draco-[0-9]*.[0-9]*.[0-
 draco_dir=$(dirname "$(find "$draco_prefix" -name draco-config.cmake | head -n 1)")
 if [ -z "$draco_prefix" ] || [ "$draco_dir" = . ]; then
   echo "no installed Draco under /opt/deps"
+  exit 1
+fi
+meshopt_prefix=$(find /opt/deps -maxdepth 1 -type d -name 'meshoptimizer-[0-9]*.[0-9]*' | head -n 1)
+meshopt_dir=$(dirname "$(find "$meshopt_prefix" -name meshoptimizerConfig.cmake | head -n 1)")
+if [ -z "$meshopt_prefix" ] || [ "$meshopt_dir" = . ]; then
+  echo "no installed meshoptimizer under /opt/deps"
   exit 1
 fi
 basisu_dir=$(find /opt/deps -maxdepth 1 -type d -name 'basis_universal-*' | head -n 1)
