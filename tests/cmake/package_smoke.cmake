@@ -12,16 +12,17 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR and TERREATE_TEST_DRACO_DIR. They may come from CMake
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR and TERREATE_TEST_MESHOPT_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE and DRACO_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR and MESHOPT_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
-    "DRACO_DIR;TERREATE_TEST_DRACO_DIR")
+    "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
+    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -58,6 +59,15 @@ function(terreate_append_draco_hint command_variable)
   set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
 endfunction()
 
+# The same for meshoptimizer (#476): a hint as `meshoptimizer_DIR` when the build was given a
+# directory, otherwise the package search finds it.
+function(terreate_append_meshopt_hint command_variable)
+  if(DEFINED TERREATE_TEST_MESHOPT_DIR AND NOT "${TERREATE_TEST_MESHOPT_DIR}" STREQUAL "")
+    list(APPEND ${command_variable} "-Dmeshoptimizer_DIR:PATH=${TERREATE_TEST_MESHOPT_DIR}")
+  endif()
+  set(${command_variable} "${${command_variable}}" PARENT_SCOPE)
+endfunction()
+
 function(terreate_assert_install_boundary prefix name)
   foreach(_public_header IN ITEMS
       "include/terreate/core/error.hpp"
@@ -79,7 +89,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -163,6 +173,13 @@ function(terreate_package_configure_and_install name platform graphics)
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=ON)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF)
+  endif()
+  # The meshoptimizer Adapter (#476) too; meshoptimizer comes from the project devShell
+  # (MESHOPT_DIR) and, like Draco, is a compiled library the installed package finds again.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF)
   endif()
 
   execute_process(
@@ -248,6 +265,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_draco/decoder.hpp")
       message(FATAL_ERROR "${name} install is missing the public Draco Adapter decoder header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_meshopt/decoder.hpp")
+      message(FATAL_ERROR "${name} install is missing the public meshoptimizer Adapter decoder header")
+    endif()
   elseif(EXISTS "${_prefix}/include/terreate/adapter")
     message(FATAL_ERROR "${name} install has Adapter headers without Asset")
   endif()
@@ -274,11 +294,20 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_installed_draco_files)
     message(FATAL_ERROR "${name} install contains Draco files: ${_installed_draco_files}")
   endif()
+  # meshoptimizer (#476) likewise: a compiled library, not installed by Terreate, and no public
+  # header includes it.
+  file(GLOB_RECURSE _installed_meshopt_files "${_prefix}/*libmeshoptimizer*" "${_prefix}/*/meshoptimizer.h")
+  if(_installed_meshopt_files)
+    message(FATAL_ERROR "${name} install contains meshoptimizer files: ${_installed_meshopt_files}")
+  endif()
   file(GLOB_RECURSE _installed_headers "${_prefix}/include/*.hpp")
   foreach(_installed_header IN LISTS _installed_headers)
     file(READ "${_installed_header}" _installed_header_contents)
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
+    endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]meshoptimizer")
+      message(FATAL_ERROR "${name} public header includes a meshoptimizer header: ${_installed_header}")
     endif()
   endforeach()
   file(GLOB_RECURSE _installed_cmake_files "${_prefix}/*.cmake")
@@ -296,6 +325,11 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "DRACO_DIR|TERREATE_DRACO|draco-config|draco-[0-9]|/draco/")
       message(FATAL_ERROR
         "${name} package file refers to the build's Draco: ${_installed_cmake_file}")
+    endif()
+    # The same for meshoptimizer: the target name is fine, the build's paths are not.
+    if("${_installed_cmake_contents}" MATCHES "MESHOPT_DIR|TERREATE_MESHOPT|meshoptimizerConfig|meshoptimizer-[0-9]|lib/cmake/meshoptimizer")
+      message(FATAL_ERROR
+        "${name} package file refers to the build's meshoptimizer: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -350,6 +384,7 @@ set_target_properties(package_consumer PROPERTIES
     "${CMAKE_COMMAND}" -S "${_consumer}" -B "${_build}"
     "-DCMAKE_PREFIX_PATH:PATH=${prefix}")
   terreate_append_draco_hint(_configure_command)
+  terreate_append_meshopt_hint(_configure_command)
   terreate_append_generator_and_compiler(_configure_command)
   execute_process(
     COMMAND ${_configure_command}
@@ -2213,6 +2248,178 @@ foreach(_draco_prefix_name IN ITEMS asset_only all_components)
     "${_draco_gltf_source}" "package\\.adapter_asset_draco_gltf: decode=PASS")
 endforeach()
 
+# The installed meshoptimizer Adapter (#476): a consumer that links only the Adapter decodes an
+# embedded meshopt vertex stream (made with meshoptimizer's own encoder) and refuses hostile ones,
+# and a second consumer wraps the Adapter's function as the glTF Adapter's meshopt decoder and
+# decodes a tiny GLB whose only copy of the positions is the compressed one. meshoptimizer is a
+# compiled library: the consumer finds it again through the package (find_dependency). No Vulkan,
+# no GLFW.
+set(_meshopt_source [=[
+#include <terreate/adapter/asset_meshopt/decoder.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#if defined(MESHOPTIMIZER_VERSION)
+#error "the Adapter's header must not expose meshoptimizer"
+#endif
+
+namespace asset = terreate::asset;
+namespace mo = terreate::adapter::asset_meshopt;
+
+int main() {
+  // Three float3 vertices (0,0,0) (1,0,0) (0,1,0), encoded by meshopt_encodeVertexBuffer.
+  const std::array<unsigned char, 37> compressed = {
+      0xA1, 0xFA, 0xEA, 0xAA, 0x00, 0x00, 0xFF, 0x00, 0x7F, 0x7E, 0x00, 0x00, 0x7F, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00};
+  std::vector<std::byte> bytes(compressed.size());
+  std::memcpy(bytes.data(), compressed.data(), bytes.size());
+  asset::MeshoptBufferRequest request;
+  request.input = asset::DecodeInput{bytes, asset::makeSourceIdentity("positions.bin")};
+  request.mode = asset::MeshoptMode::attributes;
+  request.count = 3;
+  request.stride = 12;
+  const auto decoded = mo::decodeMeshoptBuffer(request);
+  if (!decoded || decoded->bytes.size() != 36)
+    return 1;
+  float positions[9] = {};
+  std::memcpy(positions, decoded->bytes.data(), sizeof positions);
+  const float expected[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  for (int i = 0; i < 9; ++i) {
+    if (positions[i] != expected[i])
+      return 2;
+  }
+  // Truncated data and a wrong stride are refused by name.
+  const std::vector<std::byte> truncated(bytes.begin(), bytes.begin() + 20);
+  request.input.bytes = truncated;
+  const auto cut = mo::decodeMeshoptBuffer(request);
+  if (cut || cut.error().code().category() != mo::meshopt_decode_error_category())
+    return 3;
+  request.input.bytes = bytes;
+  request.stride = 6;
+  const auto stride = mo::decodeMeshoptBuffer(request);
+  if (stride || stride.error().code() != mo::make_error_code(mo::MeshoptDecodeError::malformed_meshopt))
+    return 4;
+  // A declared size far beyond the output limit is refused before anything is allocated.
+  request.stride = 12;
+  request.count = 1ULL << 40;
+  const auto huge = mo::decodeMeshoptBuffer(request);
+  if (huge || huge.error().code() != mo::make_error_code(mo::MeshoptDecodeError::limit_exceeded))
+    return 5;
+  std::puts("package.adapter_asset_meshopt: decode=PASS");
+  return 0;
+}
+]=])
+set(_meshopt_gltf_source [=[
+#include <terreate/adapter/asset_gltf_cgltf/decoder.hpp>
+#include <terreate/adapter/asset_meshopt/decoder.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace asset = terreate::asset;
+namespace gltf = terreate::adapter::asset_gltf_cgltf;
+namespace mo = terreate::adapter::asset_meshopt;
+
+namespace {
+// The documented wrapping: the meshoptimizer Adapter's function is the glTF Adapter's meshopt
+// decoder.
+struct MeshoptDecoder {
+  auto operator()(const asset::MeshoptBufferRequest &request) const
+      -> terreate::Result<asset::MeshoptBufferResult> {
+    return mo::decodeMeshoptBuffer(request);
+  }
+};
+
+void putLe32(std::vector<std::byte> &out, std::uint32_t value) {
+  for (unsigned shift = 0; shift < 32; shift += 8)
+    out.push_back(static_cast<std::byte>((value >> shift) & 0xFFU));
+}
+} // namespace
+
+int main() {
+  const std::array<unsigned char, 37> compressed = {
+      0xA1, 0xFA, 0xEA, 0xAA, 0x00, 0x00, 0xFF, 0x00, 0x7F, 0x7E, 0x00, 0x00, 0x7F, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00};
+  // The BIN chunk: 36 zero bytes (the fallback copy of the positions) and the compressed data.
+  std::vector<std::byte> bin(36, std::byte{0});
+  for (const unsigned char b : compressed)
+    bin.push_back(static_cast<std::byte>(b));
+  while (bin.size() % 4 != 0)
+    bin.push_back(std::byte{0});
+  std::string json =
+      R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_meshopt_compression"],)"
+      R"("extensionsRequired":["EXT_meshopt_compression"],"scene":0,"scenes":[{"nodes":[0]}],)"
+      R"("nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
+      R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
+      R"("bufferViews":[{"buffer":0,"byteLength":36,"byteStride":12,"extensions":)"
+      R"({"EXT_meshopt_compression":{"buffer":0,"byteOffset":36,"byteLength":37,"byteStride":12,)"
+      R"("mode":"ATTRIBUTES","count":3,"filter":"NONE"}}}],)"
+      R"("buffers":[{"byteLength":)" + std::to_string(bin.size()) + "}]}";
+  while (json.size() % 4 != 0)
+    json.push_back(' ');
+  std::vector<std::byte> glb;
+  putLe32(glb, 0x46546C67U);
+  putLe32(glb, 2);
+  putLe32(glb, static_cast<std::uint32_t>(12 + 8 + json.size() + 8 + bin.size()));
+  putLe32(glb, static_cast<std::uint32_t>(json.size()));
+  putLe32(glb, 0x4E4F534AU);
+  for (const char c : json)
+    glb.push_back(static_cast<std::byte>(c));
+  putLe32(glb, static_cast<std::uint32_t>(bin.size()));
+  putLe32(glb, 0x004E4942U);
+  glb.insert(glb.end(), bin.begin(), bin.end());
+
+  const asset::DecodeInput input{glb, asset::makeSourceIdentity("triangle.glb")};
+  MeshoptDecoder wrapper;
+  const auto result =
+      gltf::decodeGltf(input, {}, {}, {}, {}, gltf::MeshoptDecoderView::bind(wrapper));
+  if (!result || !asset::validate(result->model) || result->model.meshes.size() != 1 ||
+      result->model.meshes[0].vertexCount() != 3)
+    return 1;
+  const asset::AttributeStream *position = result->model.meshes[0].positions();
+  if (position == nullptr || position->data.size() != 36)
+    return 2;
+  float values[9] = {};
+  std::memcpy(values, position->data.data(), sizeof values);
+  const float expected[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  for (int i = 0; i < 9; ++i) {
+    if (values[i] != expected[i])
+      return 3; // the fallback zeros would give 0 everywhere
+  }
+  for (const auto &feature : result->model.unsupported) {
+    if (feature.name == "EXT_meshopt_compression")
+      return 4;
+  }
+  // Without the decoder the required extension is refused.
+  const auto refused = gltf::decodeGltf(input);
+  if (refused || refused.error().code() !=
+                     gltf::make_error_code(gltf::GltfDecodeError::unsupported_required_extension))
+    return 5;
+  std::puts("package.adapter_asset_meshopt_gltf: decode=PASS");
+  return 0;
+}
+]=])
+foreach(_meshopt_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(meshopt_${_meshopt_prefix_name}_runtime
+    "${${_meshopt_prefix_name}_PREFIX}" AdapterAssetMeshopt "${_meshopt_source}"
+    "package\\.adapter_asset_meshopt: decode=PASS")
+  terreate_build_consumer(meshopt_gltf_${_meshopt_prefix_name}_runtime
+    "${${_meshopt_prefix_name}_PREFIX}" "AdapterAssetGltfCgltf;AdapterAssetMeshopt"
+    "${_meshopt_gltf_source}" "package\\.adapter_asset_meshopt_gltf: decode=PASS")
+endforeach()
+
 terreate_package_configure_and_install(graphics_only OFF ON)
 terreate_build_consumer(graphics_only_runtime "${graphics_only_PREFIX}" Graphics
   "${_graphics_consumer_source}")
@@ -2422,6 +2629,7 @@ function(terreate_configure_consumer name prefix body result_variable output_var
     "-DTERREATE_TEST_PREFIX:PATH=${prefix}"
     "-DTERREATE_TEST_SOURCE_DIR:PATH=${_terreate_source_dir}")
   terreate_append_draco_hint(_command)
+  terreate_append_meshopt_hint(_command)
   terreate_append_generator_and_compiler(_command)
   execute_process(
     COMMAND ${_command}
@@ -2452,7 +2660,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "graphics_only;AdapterAssetGltfCgltf;ADAPTER_ASSET_GLTF_CGLTF"
                                 "core_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
                                 "platform_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
-                                "graphics_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO")
+                                "graphics_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
+                                "core_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
+                                "platform_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
+                                "graphics_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -2509,7 +2720,7 @@ endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco)
+                                          AdapterAssetDraco AdapterAssetMeshopt)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -2591,6 +2802,10 @@ endif()
 # Only the Draco Adapter request searches for Draco (#475).
 if(TARGET draco::draco OR TARGET draco::draco_static)
   message(FATAL_ERROR "an Asset request imported Draco")
+endif()
+# And only the meshoptimizer Adapter request searches for meshoptimizer (#476).
+if(TARGET meshoptimizer::meshoptimizer)
+  message(FATAL_ERROR "an Asset request imported meshoptimizer")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
                              Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
@@ -2976,15 +3191,119 @@ if(NOT _draco_old_optional_result EQUAL 0)
     "an optional Draco Adapter with Draco 1.5.7 failed configuration\n${_draco_old_optional_output}")
 endif()
 
+# 10. The meshoptimizer Adapter (#476) receives Asset (and Core through it) and meshoptimizer,
+#     which the package finds for this request only: no Vulkan, no GLFW, no Graphics, no
+#     Platform, no Integration, no other Adapter (the Draco Adapter included), and no
+#     meshoptimizer include directory in its usage requirements (the header is private).
+foreach(_meshopt_isolation_prefix_name IN ITEMS asset_only all_components)
+  terreate_configure_consumer("meshopt-isolation-${_meshopt_isolation_prefix_name}"
+    "${${_meshopt_isolation_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetMeshopt)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a meshoptimizer Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+if(NOT TARGET meshoptimizer::meshoptimizer)
+  message(FATAL_ERROR "a meshoptimizer Adapter request did not find meshoptimizer")
+endif()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco draco::draco draco::draco_static
+                             glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a meshoptimizer Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetMeshopt INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" MATCHES "^Terreate::Asset;\\$<LINK_ONLY:meshoptimizer::meshoptimizer>$")
+  message(FATAL_ERROR
+    "the meshoptimizer Adapter must link Asset and a link-only meshoptimizer: ${_links}")
+endif()
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetMeshopt ${_property})
+  if("${_value}" MATCHES "meshoptimizer|MESHOPTIMIZER")
+    message(FATAL_ERROR "meshoptimizer leaked into the Adapter's ${_property}: ${_value}")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_meshopt/decoder.hpp>\nint main() { return terreate::adapter::asset_meshopt::decodeMeshoptBuffer({}) ? 1 : 0; }\n")
+add_executable(meshopt_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(meshopt_isolation PRIVATE Terreate::AdapterAssetMeshopt)
+set_target_properties(meshopt_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _meshopt_isolation_result _meshopt_isolation_output)
+  if(NOT _meshopt_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_meshopt_isolation_prefix_name} meshoptimizer Adapter consumer needed more than Asset and meshoptimizer\n"
+      "${_meshopt_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/meshopt-isolation-${_meshopt_isolation_prefix_name}-build"
+    RESULT_VARIABLE _meshopt_isolation_build_result
+    OUTPUT_VARIABLE _meshopt_isolation_build_output
+    ERROR_VARIABLE _meshopt_isolation_build_error)
+  if(NOT _meshopt_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_meshopt_isolation_prefix_name} meshoptimizer Adapter consumer failed to build\n"
+      "${_meshopt_isolation_build_output}\n${_meshopt_isolation_build_error}")
+  endif()
+endforeach()
+# A request for every component except the meshoptimizer Adapter never searches for meshoptimizer.
+terreate_configure_consumer(no-meshopt-without-the-adapter "${all_components_PREFIX}" [=[
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco)
+if(TARGET meshoptimizer::meshoptimizer OR TARGET Terreate::AdapterAssetMeshopt)
+  message(FATAL_ERROR "a request without the meshoptimizer Adapter reached meshoptimizer")
+endif()
+]=] _no_meshopt_result _no_meshopt_output)
+if(NOT _no_meshopt_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the meshoptimizer Adapter reached meshoptimizer\n${_no_meshopt_output}")
+endif()
+# The optional request: with meshoptimizer unfindable, an optional meshoptimizer Adapter leaves
+# Core usable.
+terreate_configure_consumer(meshopt-optional "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_meshoptimizer TRUE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetMeshopt)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetMeshopt_FOUND OR TARGET Terreate::AdapterAssetMeshopt)
+  message(FATAL_ERROR "an optional meshoptimizer Adapter without meshoptimizer changed Core resolution")
+endif()
+]=] _meshopt_optional_result _meshopt_optional_output)
+if(NOT _meshopt_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional meshoptimizer Adapter without meshoptimizer failed configuration\n${_meshopt_optional_output}")
+endif()
+# The required request names meshoptimizer in the failure.
+terreate_configure_consumer(meshopt-required-missing "${all_components_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_meshoptimizer TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetMeshopt)
+]=] _meshopt_required_result _meshopt_required_output)
+if(_meshopt_required_result EQUAL 0)
+  message(FATAL_ERROR "a required meshoptimizer Adapter without meshoptimizer unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _meshopt_required_flat "${_meshopt_required_output}")
+if(NOT _meshopt_required_flat MATCHES "meshoptimizer")
+  message(FATAL_ERROR
+    "the failure of a required meshoptimizer Adapter does not name meshoptimizer\n${_meshopt_required_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco)
+                                          AdapterAssetDraco AdapterAssetMeshopt)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
-  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco")
+  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt")
     message(FATAL_ERROR "${_target} links the Adapter: ${_links}")
   endif()
 endforeach()
@@ -2999,6 +3318,20 @@ endforeach()
 get_target_property(_draco_links Terreate::AdapterAssetDraco INTERFACE_LINK_LIBRARIES)
 if(NOT "${_draco_links}" MATCHES "^Terreate::Asset;\\$<LINK_ONLY:draco::draco(_static)?>$")
   message(FATAL_ERROR "the Draco Adapter must link Asset and a link-only Draco: ${_draco_links}")
+endif()
+# The same for meshoptimizer: only its Adapter links it, as a link-only requirement beside Asset.
+foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetDraco)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "[Mm]eshopt")
+    message(FATAL_ERROR "${_target} links meshoptimizer: ${_links}")
+  endif()
+endforeach()
+get_target_property(_meshopt_links Terreate::AdapterAssetMeshopt INTERFACE_LINK_LIBRARIES)
+if(NOT "${_meshopt_links}" MATCHES
+   "^Terreate::Asset;\\$<LINK_ONLY:meshoptimizer::meshoptimizer>$")
+  message(FATAL_ERROR
+    "the meshoptimizer Adapter must link Asset and a link-only meshoptimizer: ${_meshopt_links}")
 endif()
 foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)

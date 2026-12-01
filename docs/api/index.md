@@ -1,3 +1,4 @@
+| meshoptimizer Adapter | `Terreate::AdapterAssetMeshopt` | `terreate::adapter::asset_meshopt` | [meshoptimizer Adapter](asset_meshopt.md) |
 # API reference
 
 The reference is generated from the public headers by Doxygen. Every component's public namespace has a page
@@ -16,6 +17,7 @@ asset_graphics
 asset_image_stb
 asset_gltf_cgltf
 asset_draco
+asset_meshopt
 ```
 
 ## Components

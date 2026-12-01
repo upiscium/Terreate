@@ -45,6 +45,13 @@ constexpr std::size_t report_cap = 64;
 constexpr std::size_t extension_name_cap = 256;
 // The one extension the Adapter implements, and only while a Draco decoder is bound.
 constexpr std::string_view draco_extension_name = "KHR_draco_mesh_compression";
+// EXT_meshopt_compression (#476) and its KHR spelling: implemented only while a meshopt decoder is
+// bound; they are the same extension for the Adapter.
+constexpr std::string_view meshopt_extension_name = "EXT_meshopt_compression";
+constexpr std::string_view meshopt_khr_extension_name = "KHR_meshopt_compression";
+constexpr bool isMeshoptExtension(std::string_view name) noexcept {
+  return name == meshopt_extension_name || name == meshopt_khr_extension_name;
+}
 // The material extensions the Adapter applies (#476): they are read into `MaterialData`, so they
 // are neither reported as unsupported nor refused when required.
 constexpr std::string_view texture_transform_extension_name = "KHR_texture_transform";
@@ -84,7 +91,8 @@ public:
       return "the glTF version is not 2.x";
     case GltfDecodeError::unsupported_required_extension:
       return "the glTF requires an extension this adapter does not implement (or "
-             "KHR_draco_mesh_compression without a bound Draco decoder)";
+             "KHR_draco_mesh_compression without a bound Draco decoder, or "
+             "EXT_meshopt_compression without a bound meshopt decoder)";
     case GltfDecodeError::missing_resolver:
       return "the glTF refers to an external resource and no resolver is bound";
     case GltfDecodeError::missing_image_decoder:
@@ -105,6 +113,10 @@ public:
       return "the Draco decoder threw an exception";
     case GltfDecodeError::draco_mismatch:
       return "a Draco-compressed primitive does not agree with its decoded mesh";
+    case GltfDecodeError::meshopt_decoder_failed:
+      return "the meshopt decoder threw an exception";
+    case GltfDecodeError::meshopt_mismatch:
+      return "a meshopt-compressed buffer view does not agree with its decoded bytes";
     }
     return "unknown glTF decode error";
   }
@@ -735,9 +747,9 @@ class Decoder {
 public:
   Decoder(const asset::DecodeInput &input, asset::ResourceResolverView resolver,
           ImageDecoderView image_decoder, const GltfDecodeOptions &options,
-          DracoDecoderView draco_decoder)
+          DracoDecoderView draco_decoder, MeshoptDecoderView meshopt_decoder)
       : input_(input), resolver_(resolver), image_decoder_(image_decoder),
-        draco_decoder_(draco_decoder), options_(options),
+        draco_decoder_(draco_decoder), meshopt_decoder_(meshopt_decoder), options_(options),
         session_(resolver, options.limits, input.source, options.references),
         reporter_(input.source.name) {}
 
@@ -787,6 +799,8 @@ private:
                     const std::string &path) -> terreate::Result<std::optional<SparseData>>;
   auto viewBytes(const cgltf_buffer_view *view, const std::string &path) -> terreate::Result<Bytes>;
   auto bufferBytes(std::size_t index, const std::string &path) -> terreate::Result<Bytes>;
+  auto meshoptBytes(const cgltf_buffer_view &view, const std::string &path)
+      -> terreate::Result<Bytes>;
   auto charge(std::uint64_t bytes, const std::string &path) -> terreate::Result<void>;
 
   // Resources.
@@ -802,6 +816,7 @@ private:
   asset::ResourceResolverView resolver_;
   ImageDecoderView image_decoder_;
   DracoDecoderView draco_decoder_;
+  MeshoptDecoderView meshopt_decoder_;
   const GltfDecodeOptions &options_;
   asset::ResolveSession session_;
   Reporter reporter_;
@@ -811,6 +826,9 @@ private:
   asset::ModelData model_{};
   GltfSourceInfo native_{};
   std::map<std::size_t, BufferSlot> buffers_;
+  // The decoded bytes of the meshopt-compressed buffer views, by buffer view index (each view is
+  // decoded once). A map keeps the vectors, and so the spans handed out, in place.
+  std::map<std::size_t, std::vector<std::byte>> meshopt_views_;
   std::vector<std::optional<std::size_t>> model_mesh_of_;
   std::vector<ImageUse> image_use_;
   std::uint64_t decoded_bytes_ = 0;
@@ -888,13 +906,14 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
       std::ranges::find(native_.extensions_used, std::string{mesh_quantization_extension_name}) !=
       native_.extensions_used.end();
 
-  // A required extension that the Adapter implements is accepted: only Draco, and only while a
-  // Draco decoder is bound.
+  // A required extension that the Adapter implements is accepted: Draco and meshopt only while the
+  // decoder for them is bound, the applied extensions always.
   std::string names;
   std::size_t refused = 0;
   for (std::size_t i = 0; i < gltf_->extensions_required_count; ++i) {
     const std::string name = text(gltf_->extensions_required[i]);
-    if ((name == draco_extension_name && draco_decoder_) || appliedExtension(name))
+    if ((name == draco_extension_name && draco_decoder_) ||
+        (isMeshoptExtension(name) && meshopt_decoder_) || appliedExtension(name))
       continue;
     if (++refused <= 8) {
       if (!names.empty())
@@ -910,6 +929,9 @@ auto Decoder::checkHeader() -> terreate::Result<void> {
                     "; this adapter implements no such extension" +
                     (names.find(draco_extension_name) != std::string::npos
                          ? " (KHR_draco_mesh_compression needs a bound Draco decoder)"
+                         : "") +
+                    (names.find("meshopt_compression") != std::string::npos
+                         ? " (EXT_meshopt_compression needs a bound meshopt decoder)"
                          : ""));
   }
   return {};
@@ -1070,8 +1092,9 @@ void Decoder::reportExtensions() {
   for (const std::string &name : native_.extensions_used)
     extension_names_.try_emplace(name, "extensionsUsed");
   for (const auto &[name, where] : extension_names_) {
-    if ((name == draco_extension_name && draco_decoder_) || appliedExtension(name))
-      continue; // implemented (Draco while a decoder is bound, the material extensions always)
+    if ((name == draco_extension_name && draco_decoder_) ||
+        (isMeshoptExtension(name) && meshopt_decoder_) || appliedExtension(name))
+      continue; // implemented (Draco and meshopt while a decoder is bound, the others always)
     reporter_.unsupported(
         Finding{"extension", name, "the extension is not implemented (" + where + ")", where});
   }
@@ -1122,7 +1145,7 @@ void Decoder::reportUnsupportedFeatures() {
                                   std::to_string(d.variants_count) + " variant(s) are not kept",
                                   "/extensions/KHR_materials_variants"});
   for (std::size_t i = 0; i < d.buffer_views_count; ++i) {
-    if (d.buffer_views[i].has_meshopt_compression)
+    if (d.buffer_views[i].has_meshopt_compression && !meshopt_decoder_)
       reporter_.unsupported(
           Finding{"compression", "EXT_meshopt_compression",
                   indexPath("bufferViews", i) + " is meshopt-compressed; its fallback data is read",
@@ -1221,8 +1244,129 @@ auto Decoder::bufferBytes(std::size_t index, const std::string &path) -> terreat
   return buffers_.emplace(index, std::move(slot)).first->second.bytes;
 }
 
+// The decoded bytes of a meshopt-compressed buffer view, which stand in for the view's own data
+// (its fallback buffer is never loaded). The compressed range is checked against its buffer and
+// the decoded size (`count * byteStride`) against the view's byteLength and the decoded size budget
+// before the decoder is called; the view is decoded once and cached.
+auto Decoder::meshoptBytes(const cgltf_buffer_view &view, const std::string &path)
+    -> terreate::Result<Bytes> {
+  const auto view_index = static_cast<std::size_t>(&view - gltf_->buffer_views);
+  if (const auto found = meshopt_views_.find(view_index); found != meshopt_views_.end())
+    return Bytes{found->second};
+  const cgltf_meshopt_compression &extension = view.meshopt_compression;
+  const std::string where =
+      indexPath("bufferViews", view_index) + ".extensions." +
+      std::string{extension.is_khr ? meshopt_khr_extension_name : meshopt_extension_name};
+  if (extension.buffer == nullptr)
+    return fail(GltfDecodeError::meshopt_mismatch, where + " has no buffer (used by " + path + ")");
+
+  asset::MeshoptBufferRequest request;
+  switch (extension.mode) {
+  case cgltf_meshopt_compression_mode_attributes:
+    request.mode = asset::MeshoptMode::attributes;
+    break;
+  case cgltf_meshopt_compression_mode_triangles:
+    request.mode = asset::MeshoptMode::triangles;
+    break;
+  case cgltf_meshopt_compression_mode_indices:
+    request.mode = asset::MeshoptMode::indices;
+    break;
+  default:
+    return fail(GltfDecodeError::meshopt_mismatch, where + " has an unknown mode");
+  }
+  switch (extension.filter) {
+  case cgltf_meshopt_compression_filter_none:
+    request.filter = asset::MeshoptFilter::none;
+    break;
+  case cgltf_meshopt_compression_filter_octahedral:
+    request.filter = asset::MeshoptFilter::octahedral;
+    break;
+  case cgltf_meshopt_compression_filter_quaternion:
+    request.filter = asset::MeshoptFilter::quaternion;
+    break;
+  case cgltf_meshopt_compression_filter_exponential:
+    request.filter = asset::MeshoptFilter::exponential;
+    break;
+  case cgltf_meshopt_compression_filter_color:
+    request.filter = asset::MeshoptFilter::color;
+    break;
+  default:
+    return fail(GltfDecodeError::meshopt_mismatch, where + " has an unknown filter");
+  }
+
+  const auto decoded_size = checkedMul(extension.count, extension.stride);
+  if (!decoded_size || extension.stride > std::numeric_limits<std::uint32_t>::max() ||
+      *decoded_size != view.size)
+    return fail(GltfDecodeError::meshopt_mismatch,
+                where + ": count " + std::to_string(extension.count) + " times byteStride " +
+                    std::to_string(extension.stride) + " is not the byteLength " +
+                    std::to_string(view.size) + " of the buffer view");
+
+  if (view.stride != 0 && view.stride != extension.stride)
+    return fail(GltfDecodeError::meshopt_mismatch,
+                where + ": byteStride " + std::to_string(extension.stride) +
+                    " differs from the byteStride " + std::to_string(view.stride) +
+                    " of the buffer view");
+
+  const auto buffer_index = static_cast<std::size_t>(extension.buffer - gltf_->buffers);
+  auto buffer = bufferBytes(buffer_index, where + ".buffer");
+  if (!buffer)
+    return std::unexpected(std::move(buffer.error()));
+  const auto end = checkedAdd(extension.offset, extension.size);
+  if (!end || *end > buffer->size())
+    return fail(GltfDecodeError::meshopt_mismatch,
+                where + ": the compressed range (offset " + std::to_string(extension.offset) +
+                    ", length " + std::to_string(extension.size) + ") does not fit its buffer of " +
+                    std::to_string(buffer->size()) + " bytes");
+
+  const std::uint64_t remaining =
+      options_.max_decoded_bytes > decoded_bytes_ ? options_.max_decoded_bytes - decoded_bytes_ : 0;
+  if (auto charged = charge(*decoded_size, where); !charged)
+    return std::unexpected(std::move(charged.error()));
+
+  request.input.bytes = buffer->subspan(static_cast<std::size_t>(extension.offset),
+                                        static_cast<std::size_t>(extension.size));
+  request.input.source = asset::SourceIdentity{
+      input_.source.name + "#" + indexPath("bufferViews", view_index), input_.source.base};
+  request.count = extension.count;
+  request.stride = static_cast<std::uint32_t>(extension.stride);
+  request.limits = options_.limits;
+  request.max_output_bytes = remaining;
+
+  terreate::Result<asset::MeshoptBufferResult> result =
+      std::unexpected(terreate::Error{make_error_code(GltfDecodeError::meshopt_decoder_failed)});
+  try {
+    result = meshopt_decoder_.decode(request);
+  } catch (const std::bad_alloc &) {
+    throw;
+  } catch (const std::exception &error) {
+    return fail(GltfDecodeError::meshopt_decoder_failed,
+                where + ": the meshopt decoder threw: " + error.what());
+  } catch (...) {
+    return fail(GltfDecodeError::meshopt_decoder_failed,
+                where + ": the meshopt decoder threw a non-standard exception");
+  }
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  if (result->bytes.size() != *decoded_size)
+    return fail(GltfDecodeError::meshopt_mismatch,
+                where + ": the meshopt decoder returned " + std::to_string(result->bytes.size()) +
+                    " bytes, expected " + std::to_string(*decoded_size));
+  reporter_.note(
+      Note{asset::DecodeSeverity::info, "gltf.meshopt.decoded",
+           indexPath("bufferViews", view_index) + " was decoded from " +
+               std::string{extension.is_khr ? meshopt_khr_extension_name : meshopt_extension_name} +
+               ": " + std::to_string(extension.count) + " element(s) of " +
+               std::to_string(extension.stride) + " byte(s)",
+           indexPath("bufferViews", view_index)});
+  const auto stored = meshopt_views_.emplace(view_index, std::move(result->bytes)).first;
+  return Bytes{stored->second};
+}
+
 auto Decoder::viewBytes(const cgltf_buffer_view *view, const std::string &path)
     -> terreate::Result<Bytes> {
+  if (view != nullptr && view->has_meshopt_compression && meshopt_decoder_)
+    return meshoptBytes(*view, path);
   if (view == nullptr || view->buffer == nullptr)
     return fail(GltfDecodeError::invalid_accessor, path + ": the buffer view is missing");
   const auto buffer_index = static_cast<std::size_t>(view->buffer - gltf_->buffers);
@@ -1253,7 +1397,12 @@ auto Decoder::locate(const cgltf_accessor &accessor, std::size_t element_size,
   auto view = viewBytes(accessor.buffer_view, path);
   if (!view)
     return std::unexpected(std::move(view.error()));
-  const std::uint64_t byte_stride = accessor.buffer_view->stride;
+  std::uint64_t byte_stride = accessor.buffer_view->stride;
+  // The decoded bytes of a meshopt ATTRIBUTES view are laid out with the extension's byteStride,
+  // whether or not the view repeats it.
+  if (byte_stride == 0 && accessor.buffer_view->has_meshopt_compression && meshopt_decoder_ &&
+      accessor.buffer_view->meshopt_compression.mode == cgltf_meshopt_compression_mode_attributes)
+    byte_stride = accessor.buffer_view->meshopt_compression.stride;
   if (byte_stride != 0 && byte_stride < element_size)
     return fail(GltfDecodeError::invalid_accessor,
                 path + ": the byteStride " + std::to_string(byte_stride) +
@@ -2352,9 +2501,10 @@ auto make_error_code(GltfDecodeError error) noexcept -> std::error_code {
 
 auto decodeGltf(const asset::DecodeInput &input, asset::ResourceResolverView resolver,
                 ImageDecoderView image_decoder, const GltfDecodeOptions &options,
-                DracoDecoderView draco_decoder) -> terreate::Result<GltfDecodeResult> {
+                DracoDecoderView draco_decoder, MeshoptDecoderView meshopt_decoder)
+    -> terreate::Result<GltfDecodeResult> {
   try {
-    Decoder decoder{input, resolver, image_decoder, options, draco_decoder};
+    Decoder decoder{input, resolver, image_decoder, options, draco_decoder, meshopt_decoder};
     return decoder.run();
   } catch (const std::bad_alloc &) {
     return std::unexpected(terreate::Error{make_error_code(GltfDecodeError::out_of_memory)});

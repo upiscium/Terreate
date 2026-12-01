@@ -216,6 +216,46 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_DRACO
   "Build the optional Terreate Draco Adapter (decodes Draco-compressed meshes to Asset MeshData)"
   ${_terreate_adapter_asset_draco_default})
+# The meshoptimizer Adapter (#476) decodes meshopt-compressed buffers (glTF EXT_meshopt_compression).
+# Like Draco it is a compiled library: it is linked privately into the Adapter's static library
+# and the installed package needs it again when the Adapter is requested (see
+# TerreateConfig.cmake.in). Where it comes from, in order: the cache variable
+# TERREATE_MESHOPT_DIR, the environment variable MESHOPT_DIR (the project devShell sets it; both
+# name the directory that contains meshoptimizerConfig.cmake), then a standard
+# find_package(meshoptimizer CONFIG) search (CMAKE_PREFIX_PATH, system prefixes). The first one
+# that is set decides: a set but wrong value is an error, never a fall-through to another copy.
+set(TERREATE_MESHOPT_DIR "" CACHE PATH
+  "Directory that contains meshoptimizerConfig.cmake (AdapterAssetMeshopt build input)")
+set(_terreate_meshopt_target "")
+if(NOT "${TERREATE_MESHOPT_DIR}" STREQUAL "")
+  set(_terreate_meshopt_source "TERREATE_MESHOPT_DIR")
+  set(_terreate_meshopt_dir "${TERREATE_MESHOPT_DIR}")
+elseif(DEFINED ENV{MESHOPT_DIR} AND NOT "$ENV{MESHOPT_DIR}" STREQUAL "")
+  set(_terreate_meshopt_source "MESHOPT_DIR")
+  set(_terreate_meshopt_dir "$ENV{MESHOPT_DIR}")
+endif()
+if(DEFINED _terreate_meshopt_dir)
+  if(EXISTS "${_terreate_meshopt_dir}/meshoptimizerConfig.cmake")
+    find_package(meshoptimizer CONFIG QUIET NO_DEFAULT_PATH PATHS "${_terreate_meshopt_dir}")
+  else()
+    set(_terreate_meshopt_invalid_source "${_terreate_meshopt_source}")
+  endif()
+else()
+  find_package(meshoptimizer CONFIG QUIET)
+endif()
+if(TARGET meshoptimizer::meshoptimizer)
+  set(_terreate_meshopt_target meshoptimizer::meshoptimizer)
+endif()
+# On by default only when Asset is on and meshoptimizer was found. Asking for it without Asset or
+# without meshoptimizer is a configure error below, never a silent correction.
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_meshopt_target}" STREQUAL "")
+  set(_terreate_adapter_asset_meshopt_default ON)
+else()
+  set(_terreate_adapter_asset_meshopt_default OFF)
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT
+  "Build the optional Terreate meshoptimizer Adapter (decodes EXT_meshopt_compression buffers)"
+  ${_terreate_adapter_asset_meshopt_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -719,6 +759,30 @@ if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
   message(STATUS "Draco: ${_terreate_draco_target} ${_terreate_draco_version} (${draco_DIR})")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON requires "
+      "TERREATE_BUILD_ASSET=ON; Terreate does not enable a component implicitly. "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF")
+  endif()
+  if(DEFINED _terreate_meshopt_invalid_source)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON needs meshoptimizerConfig.cmake, but "
+      "${_terreate_meshopt_invalid_source} does not name a directory that contains it. "
+      "Fix it, or set TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF")
+  endif()
+  if("${_terreate_meshopt_target}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON needs meshoptimizer "
+      "(find_package(meshoptimizer CONFIG)), which was not found. Set TERREATE_MESHOPT_DIR "
+      "(or the environment variable MESHOPT_DIR) to the directory that contains "
+      "meshoptimizerConfig.cmake, add meshoptimizer's prefix to CMAKE_PREFIX_PATH, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF")
+  endif()
+  message(STATUS "meshoptimizer: ${_terreate_meshopt_target} ${meshoptimizer_VERSION} (${meshoptimizer_DIR})")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -763,6 +827,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
   add_subdirectory(adapters/asset-draco)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
+  add_subdirectory(adapters/asset-meshopt)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -1582,6 +1649,34 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     endif()
   endif()
 
+  # #476: the meshoptimizer Adapter decodes meshopt-compressed buffers from memory; the second test
+  # links it with the glTF Adapter and wraps its function as the meshopt decode callable. The
+  # fixtures are encoded at test time with meshoptimizer's own encoder (the tests link
+  # meshoptimizer privately, like the Adapter). CPU-only: no file system, no display.
+  if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
+    add_executable(terreate_adapter_asset_meshopt_tests
+      tests/test_adapter_asset_meshopt.cpp)
+    target_link_libraries(terreate_adapter_asset_meshopt_tests PRIVATE
+      Terreate::AdapterAssetMeshopt ${_terreate_meshopt_target})
+    terreate_configure_target(terreate_adapter_asset_meshopt_tests)
+    add_test(NAME adapter.asset_meshopt COMMAND terreate_adapter_asset_meshopt_tests)
+    set_tests_properties(adapter.asset_meshopt PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_meshopt: meshopt=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_meshopt: (assertion=FAIL|.*BLOCKED)")
+    if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
+      add_executable(terreate_adapter_asset_gltf_cgltf_meshopt_tests
+        tests/test_adapter_asset_gltf_cgltf_meshopt.cpp)
+      target_link_libraries(terreate_adapter_asset_gltf_cgltf_meshopt_tests PRIVATE
+        Terreate::AdapterAssetGltfCgltf Terreate::AdapterAssetMeshopt ${_terreate_meshopt_target})
+      terreate_configure_target(terreate_adapter_asset_gltf_cgltf_meshopt_tests)
+      add_test(NAME adapter.asset_gltf_cgltf_meshopt
+        COMMAND terreate_adapter_asset_gltf_cgltf_meshopt_tests)
+      set_tests_properties(adapter.asset_gltf_cgltf_meshopt PROPERTIES
+        PASS_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_meshopt: gltf-meshopt=PASS"
+        FAIL_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_meshopt: (assertion=FAIL|.*BLOCKED)")
+    endif()
+  endif()
+
   # #279 part 1: a MeshData becomes Graphics buffers and upload items. `plan` is
   # CPU only; the GPU test needs the validation layer and a device, and fails
   # (never passes) without the layer. No linker or platform mechanism is used.
@@ -1774,6 +1869,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_DRACO_DIR=${draco_DIR}")
   endif()
+  if(DEFINED meshoptimizer_DIR AND NOT "${meshoptimizer_DIR}" STREQUAL "" AND NOT "${_terreate_meshopt_target}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_MESHOPT_DIR=${meshoptimizer_DIR}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -1871,6 +1970,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetDracoTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
+    export(TARGETS terreate_adapter_asset_meshopt
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetMeshoptTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -1962,6 +2066,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_DRACO)
     install(EXPORT TerreateAdapterAssetDracoTargets
       FILE TerreateAdapterAssetDracoTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_MESHOPT)
+    install(EXPORT TerreateAdapterAssetMeshoptTargets
+      FILE TerreateAdapterAssetMeshoptTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

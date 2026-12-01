@@ -54,7 +54,8 @@ Not needed by the build: the shader tools of the Nix shell (Slang, shaderc, glsl
 
 An installed Terreate is checked by `cmake/TerreateConfig.cmake.in`: it runs `find_package(Vulkan)`,
 `find_package(VulkanMemoryAllocator CONFIG)`, `find_package(glfw3 3.4 CONFIG)` and (only for
-`AdapterAssetDraco`) `find_package(draco CONFIG)` for the components requested,
+`AdapterAssetDraco`) `find_package(draco CONFIG)` and (only for `AdapterAssetMeshopt`)
+`find_package(meshoptimizer CONFIG)` for the components requested,
 and compiles a small probe against the `Vulkan::Vulkan` include directories to check that they hold Vulkan-Hpp
 complete and new enough for Terreate's public headers. It does not read `TERREATE_VULKAN_HEADERS_INCLUDE_DIR`
 or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides such headers (see the note about
@@ -63,20 +64,23 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 ## Quick path on Debian 13
 
 ```sh
-# Packages (root). Everything except cgltf, the Vulkan-Hpp headers and Draco comes from Debian
-# (Debian's libdraco-dev is 1.5.6; the Draco Adapter needs 1.5.8 or newer, so do not install it).
+# Packages (root). Everything except cgltf, the Vulkan-Hpp headers, Draco and meshoptimizer comes from
+# Debian (Debian's libdraco-dev is 1.5.6; the Draco Adapter needs 1.5.8 or newer, so do not install it;
+# Debian 13's meshoptimizer package is 0.22, which cannot decode vertex format version 1, so do not install it).
 apt-get install --no-install-recommends \
   build-essential cmake ninja-build pkg-config git ca-certificates curl \
   libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
-# cgltf, Vulkan-Headers 1.4.350 and Draco 1.5.9: explicit download, pinned commit, SHA-256 checked before use
-# (Draco is built from the verified source into $HOME/terreate-deps/draco-1.5.9; it needs cmake and g++).
+# cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9 and meshoptimizer 1.2: explicit download, pinned commit, SHA-256
+# checked before use (Draco and meshoptimizer are built from the verified source into
+# $HOME/terreate-deps/draco-1.5.9 and $HOME/terreate-deps/meshoptimizer-1.2; they need cmake and g++).
 tools/fetch-deps.sh "$HOME/terreate-deps"
 # It prints the exact lines to use, for example:
 #   export CGLTF_INCLUDE="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00"
 #   export VULKAN_HEADERS_INCLUDE="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include"
 #   export DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco"
+#   export MESHOPT_DIR="$HOME/terreate-deps/meshoptimizer-1.2/lib64/cmake/meshoptimizer"   # lib or lib64
 #   (or the -D spellings below)
 ```
 
@@ -94,7 +98,8 @@ cmake -S . -B build -G Ninja \
   -DTERREATE_BUILD_DOCS=OFF \
   -DTERREATE_VULKAN_HEADERS_INCLUDE_DIR="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77/include" \
   -DTERREATE_CGLTF_INCLUDE_DIR="$HOME/terreate-deps/cgltf-85cd62382dfea638278962690cf515023f33ed00" \
-  -DTERREATE_DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco"
+  -DTERREATE_DRACO_DIR="$HOME/terreate-deps/draco-1.5.9/share/cmake/draco" \
+  -DTERREATE_MESHOPT_DIR="$HOME/terreate-deps/meshoptimizer-1.2/lib64/cmake/meshoptimizer"
 cmake --build build -j "$(nproc)"
 export VULKAN_SDK="$HOME/terreate-deps/Vulkan-Headers-8864cdc896bbc2a9b6eb36b3218fc9ef57908d77"   # for cmake.package_smoke, see the notes
 ctest --test-dir build --output-on-failure -j "$(nproc)"      # with a display: xvfb-run -a ctest ...
@@ -117,11 +122,19 @@ Notes:
   (the exact line is printed; the directory is `lib/cmake/draco` or `share/cmake/draco` depending on the install),
   or `export DRACO_DIR=...`, or through `CMAKE_PREFIX_PATH`. The first source that is set decides, so a wrong
   `TERREATE_DRACO_DIR` is an error, never a fall-through to the system's old Draco.
+- meshoptimizer works like Draco, without a version check: the Adapter turns itself off by default when it is not found
+  and an explicit `ON` without it is a configure error that names the variable. Debian 13's 0.22 would be found and
+  accepted, but it cannot decode vertex streams of format version 1 (the default of current encoders), which the
+  decoder then reports as malformed; run `tools/fetch-deps.sh <dir> meshoptimizer` and give the printed prefix
+  (`-DTERREATE_MESHOPT_DIR=<dir>/meshoptimizer-1.2/lib64/cmake/meshoptimizer` or `lib/cmake/...`, the exact line is
+  printed), or `export MESHOPT_DIR=...`. The tests also use meshoptimizer's encoder, so the library must be the one the
+  tests link.
 - If a directory is also the compiler's own system include directory (`/usr/include` for Vulkan-Hpp on a
   distribution whose headers are new enough), pass it the same way: `-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=/usr/include`.
 - Package and matrix tests (`cmake.package_smoke`, `cmake.component_matrix`) start their own configures; they
-  receive the Vulkan-Hpp, stb, cgltf and Draco directories from the parent configure, so the cache variables are
-  enough for those four; the package test hands the Draco directory to its consumers as `draco_DIR`. (Your own
+  receive the Vulkan-Hpp, stb, cgltf, Draco and meshoptimizer directories from the parent configure, so the cache
+  variables are enough for those five; the package test hands the Draco and meshoptimizer directories to its
+  consumers as `draco_DIR` and `meshoptimizer_DIR`. (Your own
   consumer of the installed package finds Draco through `CMAKE_PREFIX_PATH`, `draco_DIR` or the system, like GLFW.)
 - An **installed** Terreate, and the external consumer that `cmake.package_smoke` builds, find Vulkan through
   `find_package(Vulkan)`, not through the Terreate variable. If the Vulkan headers that `FindVulkan` sees first
@@ -153,7 +166,7 @@ Without a display the window tests (`platform.native_*`, `integration.native_pla
 
 | Script | What it does |
 | --- | --- |
-| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers] [draco]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350; Draco 1.5.9, which it also builds and installs as a static decoder library into `<dir>/draco-1.5.9` with CMake) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
+| `tools/fetch-deps.sh <dir> [cgltf] [vulkan-headers] [draco] [meshoptimizer]` | POSIX sh. The only place that uses the network, and only when you run it. Downloads the pinned archives (cgltf at the flake.lock revision; Vulkan-Headers v1.4.350; Draco 1.5.9, which it also builds and installs as a static decoder library into `<dir>/draco-1.5.9` with CMake; meshoptimizer 1.2, built and installed as a static library into `<dir>/meshoptimizer-1.2`) from GitHub, checks their SHA-256 against the value in the script, and only then unpacks them below `<dir>`. A mismatch unpacks nothing and exits non-zero. It prints the `export` and `-D` lines to use. It writes nothing outside `<dir>` and runs again without downloading what is already there. To move a pin, change the revision and the SHA-256 in the script |
 | `tools/verify-non-nix.sh [--no-xvfb] [--build-type T] [--ccache-dir D] [--tmpfs-size S] [--log F]` | Builds the Debian 13 image, copies the working tree into a container, configures, builds, runs CTest as a non-root user and prints a summary: passed, skipped, failed and BLOCKED counts, and each skipped test with the reason it prints. Uses `docker` (or `podman`) and honours an already set `DOCKER_HOST`; if no container tool is usable it says so and exits with status 2 without building. `--tmpfs-size 12g` keeps the build tree in memory on a host with little disk |
 | `tools/non-nix/Dockerfile` | The image: Debian 13, the apt packages above, a non-root `builder` user, and `tools/fetch-deps.sh` for the rest. No Nix |
 | `tools/non-nix/build-and-test.sh` | Runs inside the container: prints versions, configures, builds, runs CTest and prints the summary. It is what the verification section below records |

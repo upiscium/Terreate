@@ -35,6 +35,32 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   queue with graphics capability, and the convenience layer refuses it. New errors: `TransferCommandError::invalid_filter`,
   `ImageUploadError::no_mip_blit`, `ImageUploadError::blit_unsupported`. Tests `graphics.blit_image` and
   `integration.asset_graphics.mip_blit`.
+- **meshoptimizer Adapter and `EXT_meshopt_compression`** (#476; `Terreate::AdapterAssetMeshopt`,
+  `terreate::adapter::asset_meshopt`, header `<terreate/adapter/asset_meshopt/decoder.hpp>`, option
+  `TERREATE_BUILD_ADAPTER_ASSET_MESHOPT`, `find_package` component `AdapterAssetMeshopt`): a separate Adapter that decodes
+  one meshopt-compressed buffer (`decodeMeshoptBuffer(request)`: modes ATTRIBUTES, TRIANGLES and INDICES, filters
+  NONE, OCTAHEDRAL, QUATERNION, EXPONENTIAL and COLOR) and an application-provided meshopt decode callable in the glTF
+  adapter (`MeshoptDecoderView`, bound as the last argument of `decodeGltf`, after the Draco decoder; the Draco decoder
+  stays where it was, so existing calls compile). The request and result are Asset types
+  (`asset::MeshoptBufferRequest`, `asset::MeshoptBufferResult`, `asset::MeshoptMode`, `asset::MeshoptFilter`, in
+  `<terreate/asset/compressed_mesh.hpp>`), so the two Adapters do not depend on each other; the wrapping is a one-line
+  callable (documented and run by a test that links both). With a bound decoder every buffer view that carries the
+  extension (either spelling) is decoded once, the accessors read the decoded bytes instead of the fallback copy (which is
+  not read, so a fallback buffer without data is fine), the compressed range, `count * byteStride` and the strides are
+  checked against the view before the decoder is called, and the decoded size is charged to
+  `GltfDecodeOptions::max_decoded_bytes` first (`GltfDecodeError::meshopt_mismatch` and `meshopt_decoder_failed`,
+  new). The extension counts as implemented, in `extensionsUsed` and `extensionsRequired`, only while a decoder is bound;
+  without one nothing changes: the fallback data is read, the views are reported as `compression` and the extension as
+  unsupported, and a file that requires it is refused naming it. The input is treated as hostile: the size, the mode,
+  filter, stride and count combination and `count * stride` (overflow-safe) against `max_output_bytes` are checked before
+  anything is allocated (`MeshoptDecodeError`: `malformed_meshopt`, `unsupported_meshopt`, `limit_exceeded`,
+  `out_of_memory`). The backend is meshoptimizer (MIT), a compiled library found with `find_package(meshoptimizer CONFIG)`
+  (`TERREATE_MESHOPT_DIR`, the environment variable `MESHOPT_DIR` set by the devShell, or the standard search), linked
+  privately and found again by the installed package for this component only; no other component receives it and no
+  meshoptimizer header is public or installed. The option is on by default only when Asset is built and meshoptimizer is
+  found. The devShell adds nixpkgs' meshoptimizer (1.2) and `tools/fetch-deps.sh meshoptimizer` builds the pinned 1.2 on
+  Debian 13, whose 0.22 cannot decode vertex format version 1 (the build does not check the version). The tests make
+  their fixtures with meshoptimizer's own encoder at test time: `adapter.asset_meshopt`, `adapter.asset_gltf_cgltf_meshopt`.
 - **Draco Adapter and `KHR_draco_mesh_compression`** (#475, part 2; `Terreate::AdapterAssetDraco`,
   `terreate::adapter::asset_draco`, header `<terreate/adapter/asset_draco/decoder.hpp>`, option
   `TERREATE_BUILD_ADAPTER_ASSET_DRACO`, `find_package` component `AdapterAssetDraco`): a separate Adapter that

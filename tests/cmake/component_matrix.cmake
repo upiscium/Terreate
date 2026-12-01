@@ -12,16 +12,17 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR and TERREATE_TEST_DRACO_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR and TERREATE_TEST_MESHOPT_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE and DRACO_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR and MESHOPT_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
-    "DRACO_DIR;TERREATE_TEST_DRACO_DIR")
+    "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
+    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -47,7 +48,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # case passes the option explicitly), and `ARGV10` = DEFAULT_OPTION leaves the Adapter's
 # option unset so that its own default decides. `ARGV11` and `ARGV12` do the same for the cgltf
 # Adapter (#278): its expected presence (default: present when Asset is built) and
-# DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475).
+# DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475). `ARGV15` and
+# `ARGV16` do the same for the meshoptimizer Adapter (#476).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -97,6 +99,14 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV13}" STREQUAL "")
     set(_expect_draco "${ARGV13}")
   endif()
+  if("${_asset}" STREQUAL "ON")
+    set(_expect_meshopt ON)
+  else()
+    set(_expect_meshopt OFF)
+  endif()
+  if(NOT "${ARGV15}" STREQUAL "")
+    set(_expect_meshopt "${ARGV15}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -123,6 +133,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_ASSET_IMAGE_STB=${_expect_adapter}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_DRACO=${_expect_draco}"
+    "-DTERREATE_EXPECT_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -135,6 +146,9 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV14}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_DRACO=${_expect_draco}")
+  endif()
+  if(NOT "${ARGV16}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command "-DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -873,3 +887,101 @@ terreate_matrix_expect_draco_adapter_error(draco_adapter_old_draco_header ON
 terreate_matrix_expect_draco_adapter_error(draco_adapter_unversioned_draco ON
   "requires Draco >= 1\\.5\\.8 \\(its version could not be determined"
   "-DTERREATE_DRACO_DIR=${_terreate_matrix_root}/fake-draco-unversioned")
+
+# The meshoptimizer Adapter (#476): the build input is the meshoptimizer of the project devShell
+# (MESHOPT_DIR, the directory of meshoptimizerConfig.cmake; the matrix never fetches anything).
+# Like Draco it is a compiled library, so the cases also check that the Adapter links it
+# privately and that no other component sees it.
+if(NOT DEFINED ENV{MESHOPT_DIR} OR "$ENV{MESHOPT_DIR}" STREQUAL "" OR
+   NOT EXISTS "$ENV{MESHOPT_DIR}/meshoptimizerConfig.cmake")
+  message(FATAL_ERROR
+    "the meshoptimizer Adapter cases require meshoptimizer's package directory (MESHOPT_DIR)")
+endif()
+terreate_matrix_case(adapter_asset_meshopt AdapterAssetMeshopt ON OFF OFF)
+terreate_matrix_case(adapter_asset_meshopt_with_graphics AdapterAssetMeshopt ON ON ON)
+# The meshoptimizer expectation is ARGV15 and its DEFAULT_OPTION ARGV16 (see the Draco cases above
+# for the leading positions).
+terreate_matrix_case(meshopt_adapter_off Asset ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(meshopt_adapter_without_gltf_adapter AdapterAssetMeshopt ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(gltf_adapter_without_meshopt_adapter AdapterAssetGltfCgltf ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF)
+terreate_matrix_case(meshopt_adapter_default_on AdapterAssetMeshopt ON OFF OFF
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" ON DEFAULT_OPTION)
+terreate_matrix_case(meshopt_adapter_default_without_meshopt Asset ON OFF OFF
+  "${_s}" "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/no-such-meshopt" "${_s}" "${_s}" "${_s}"
+  "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+terreate_matrix_case(meshopt_adapter_default_without_asset Core ON OFF OFF
+  "${_s}" "${_s}" OFF "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" "${_s}" OFF DEFAULT_OPTION)
+
+# The options and the diagnostics of an unsatisfiable meshoptimizer Adapter request name
+# meshoptimizer.
+function(terreate_matrix_expect_meshopt_adapter_error name asset expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME), -D definitions, or
+  # the marker NO_PACKAGE_SEARCH, which disables find_package(meshoptimizer).
+  set(_environment)
+  set(_disable_search)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _disable_search "${_extra}")
+    elseif("${_extra}" STREQUAL "NO_PACKAGE_SEARCH")
+      list(APPEND _disable_search -DCMAKE_DISABLE_FIND_PACKAGE_meshoptimizer=ON)
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=${asset}
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON
+    ${_disable_search})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable meshoptimizer Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_without_asset OFF
+  "TERREATE_BUILD_ADAPTER_ASSET_MESHOPT=ON requires TERREATE_BUILD_ASSET=ON")
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_without_meshopt ON
+  "needs meshoptimizerConfig.cmake, but TERREATE_MESHOPT_DIR does not name a directory that contains it"
+  "-DTERREATE_MESHOPT_DIR=${_terreate_matrix_root}/no-such-meshopt")
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_bad_environment ON
+  "needs meshoptimizerConfig.cmake, but MESHOPT_DIR does not name a directory that contains it"
+  "MESHOPT_DIR=${_terreate_matrix_root}/no-such-meshopt")
+# With neither variable set only a standard find_package search (a system prefix,
+# CMAKE_PREFIX_PATH) can satisfy it.
+terreate_matrix_expect_meshopt_adapter_error(meshopt_adapter_meshopt_not_found ON
+  "needs meshoptimizer \\(find_package\\(meshoptimizer CONFIG\\)\\), which was not found"
+  --unset=MESHOPT_DIR NO_PACKAGE_SEARCH)

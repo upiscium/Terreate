@@ -4,7 +4,7 @@
 # for the pinned archives below, and an archive is used only after its SHA-256 matches.
 # CMake never downloads anything.
 #
-# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco]
+# Usage: tools/fetch-deps.sh <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer]
 #
 # With no dependency name, every dependency below is fetched.
 #
@@ -19,9 +19,16 @@
 #                   unbounded orientation count in the texture-coordinate prediction decoder:
 #                   about 190 hostile bytes make them allocate up to 256 MiB and loop for seconds)
 #                   and Debian 13 ships libdraco-dev 1.5.6. Pinned to the 1.5.9 tag.
+#   meshoptimizer   meshoptimizer 1.2, built and installed (static library, Release) into
+#                   <destination-directory>/meshoptimizer-1.2 with CMake and a C++ compiler; the
+#                   backend of AdapterAssetMeshopt (EXT_meshopt_compression). Its encoder is part of
+#                   the same library, which the tests use to make their fixtures. Debian 13 ships
+#                   0.22, which cannot decode the vertex format version 1 that current encoders
+#                   emit (meshopt_encodeVertexVersion: "decodable by 0.23+"). Pinned to the v1.2
+#                   tag (the version of the Nix shell).
 #
 # The script writes only below <destination-directory> and prints the lines to use
-# afterwards. It needs curl or wget, tar, and sha256sum (or shasum); draco also needs cmake and a C++
+# afterwards. It needs curl or wget, tar, and sha256sum (or shasum); draco and meshoptimizer also need cmake and a C++
 # compiler (ninja is used when present, make otherwise).
 set -eu
 
@@ -40,8 +47,14 @@ DRACO_REV=554628821c3448319d7d4ae48db170b8c63e1aaf
 DRACO_URL="https://github.com/google/draco/archive/${DRACO_REV}.tar.gz"
 DRACO_SHA256=a0805527f2c2f983e409a2b353d115606d30084177252f61241d4d5239213900
 
+# meshoptimizer 1.2 is this commit (tag v1.2). The archive is the GitHub source archive of that commit.
+MESHOPT_VERSION=1.2
+MESHOPT_REV=9d9890c73011d75920af614485296d1e03e95448
+MESHOPT_URL="https://github.com/zeux/meshoptimizer/archive/${MESHOPT_REV}.tar.gz"
+MESHOPT_SHA256=f002af938e3ba99a6ae50c0036dbbb17f3e433ce8b071d8597590d2d5649bda2
+
 usage() {
-  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco]" >&2
+  echo "usage: $0 <destination-directory> [cgltf] [vulkan-headers] [draco] [meshoptimizer]" >&2
   echo "  downloads the pinned archives, verifies their SHA-256 and unpacks them below" >&2
   echo "  <destination-directory>; with no name, fetches all of them" >&2
 }
@@ -62,11 +75,11 @@ esac
 dest=$1
 shift
 if [ "$#" -eq 0 ]; then
-  set -- cgltf vulkan-headers draco
+  set -- cgltf vulkan-headers draco meshoptimizer
 fi
 for name in "$@"; do
   case "$name" in
-    cgltf|vulkan-headers|draco) ;;
+    cgltf|vulkan-headers|draco|meshoptimizer) ;;
     *) usage; die "unknown dependency: $name" ;;
   esac
 done
@@ -172,6 +185,42 @@ export VULKAN_HEADERS_INCLUDE=\"$dest/$top/include\"
 # Draco ${DRACO_VERSION} (the Draco Adapter needs >= 1.5.8; Debian 13's libdraco-dev is older)
 export DRACO_DIR=\"$draco_dir\"
 #   or: cmake ... -DTERREATE_DRACO_DIR=\"$draco_dir\"
+#   or: cmake ... -DCMAKE_PREFIX_PATH=\"$prefix\"
+"
+      ;;
+    meshoptimizer)
+      top=meshoptimizer-${MESHOPT_REV}
+      prefix=$dest/meshoptimizer-${MESHOPT_VERSION}
+      meshopt_config=$(find "$prefix" -name meshoptimizerConfig.cmake 2>/dev/null | head -n 1)
+      if [ -z "$meshopt_config" ]; then
+        fetch_archive meshoptimizer "$MESHOPT_URL" "$MESHOPT_SHA256" "$top" CMakeLists.txt
+        command -v cmake >/dev/null 2>&1 || die "meshoptimizer is built from source: need cmake"
+        # The library only: no demo, no gltfpack. The static library is position independent so
+        # that position independent executables (the default of Debian's GCC) can link it.
+        meshopt_generator=
+        if command -v ninja >/dev/null 2>&1; then meshopt_generator="-G Ninja"; fi
+        echo "fetch-deps: building meshoptimizer ${MESHOPT_VERSION} into $prefix" >&2
+        # shellcheck disable=SC2086
+        cmake -S "$dest/$top" -B "$work/meshopt-build" $meshopt_generator \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$prefix" \
+          -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+          -DMESHOPT_BUILD_SHARED_LIBS=OFF -DMESHOPT_BUILD_DEMO=OFF \
+          -DMESHOPT_BUILD_GLTFPACK=OFF -DMESHOPT_INSTALL=ON >&2 ||
+          die "configuring meshoptimizer failed"
+        cmake --build "$work/meshopt-build" >&2 || die "building meshoptimizer failed"
+        cmake --install "$work/meshopt-build" >&2 || die "installing meshoptimizer failed"
+        meshopt_config=$(find "$prefix" -name meshoptimizerConfig.cmake | head -n 1)
+        [ -n "$meshopt_config" ] || die "the meshoptimizer install has no meshoptimizerConfig.cmake"
+        echo "fetch-deps: meshoptimizer ${MESHOPT_VERSION} installed in $prefix" >&2
+      else
+        echo "fetch-deps: meshoptimizer ${MESHOPT_VERSION} already present at $prefix (not built again)" >&2
+      fi
+      meshopt_dir=$(dirname "$meshopt_config")
+      use_lines="${use_lines}
+# meshoptimizer ${MESHOPT_VERSION} (the backend of the meshoptimizer Adapter; Debian 13 ships 0.22, which cannot decode the vertex format version 1 that current encoders emit)
+export MESHOPT_DIR=\"$meshopt_dir\"
+#   or: cmake ... -DTERREATE_MESHOPT_DIR=\"$meshopt_dir\"
 #   or: cmake ... -DCMAKE_PREFIX_PATH=\"$prefix\"
 "
       ;;
