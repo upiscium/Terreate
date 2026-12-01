@@ -8,6 +8,32 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Compressed image upload** (#325, step 3; `<terreate/integration/asset_graphics/compressed_image_upload.hpp>` in
+  `Terreate::IntegrationAssetGraphics`; `KHR_texture_basisu` of #476 builds on it): a block-compressed
+  `asset::CompressedImageData` goes to the GPU through the explicit steps of the `ImageData` upload, and nothing records,
+  submits or waits: `planCompressedImageUpload` (CPU only: the Vulkan format from `asset::CompressedFormat` and the color
+  interpretation, with the sRGB variant for `srgb` and the UNORM one for `linear` and `normal_map`; an interpretation a format
+  cannot express is refused by name and never changed; one region per (mip, layer, face) with the byte offset and count, the
+  level extent in texels and a block-multiple `bufferRowLength`; the opt-in `LayoutTransition::shader_read_only`),
+  `createImage` (an overload for the plan), `compressedImageUploadItems`, `recordCompressedImageUploadTransition` and the CPU
+  check `checkCompressedFormatSupport` (the equivalent of `checkMipBlitSupport`: `format_unsupported` unless `eSampledImage` and
+  `eTransferDst` are supported with optimal tiling). Errors: `CompressedImageUploadError` (`no_vulkan_format`,
+  `size_overflow`, `unsupported_option`, `plan_mismatch`, `no_transition`, `format_unsupported`); an invalid image is the
+  `asset::CompressedImageError` unchanged. No mip generation (every level in the data is uploaded as it is) and no option for
+  it. Faces are plain array layers: array layer `layer * faces + face`; `graphics::ImageDescription` has no creation flags, so
+  the image is not cube-compatible (a view of type `e2DArray` works, `eCube` needs the creation flag, not added here). The
+  convenience layer (`submitImageUpload`, `uploadImageBlocking`) is not extended. Tests `integration.asset_graphics.compressed_plan`
+  (CPU) and `integration.asset_graphics.compressed` (GPU, byte-for-byte readback, hand-made blocks and, where the Basis
+  Universal Adapter is built, transcoded fixtures; a format the device cannot use is SKIP with the reason).
+- **Graphics upload batch: block-compressed formats** (#325, step 3; `prepareUploadBatch` / `recordUploadBatch`): the image
+  upload accepts, from an explicit allow-list, BC1 RGB, BC3, BC7, ETC2 RGB8 and RGBA8 (UNORM and SRGB), ASTC 4x4 (UNORM and
+  SRGB), BC4 UNORM and BC5 UNORM. The footprint is counted in blocks (`ceil(extent / block extent)` per axis times the block
+  size), `bufferRowLength` and `bufferImageHeight` must be multiples of the block extent, a region's offset and extent are
+  whole blocks unless it reaches the end of the mip level, and the staging offset is a multiple of the block size and of 4;
+  all arithmetic is overflow-checked, and the existing `UploadError` values report invalid regions and footprints (nothing was
+  added to the enum). Other compressed formats stay `unsupported_image`. Uncompressed behavior is unchanged. Tested in
+  `graphics.image_upload_formats` (per format the device supports; the others print SKIP with the reason).
+
 - **Basis Universal Adapter and compressed image types** (#325, step 2; `Terreate::AdapterAssetBasisu`,
   `terreate::adapter::asset_basisu`, header `<terreate/adapter/asset_basisu/transcoder.hpp>`, option
   `TERREATE_BUILD_ADAPTER_ASSET_BASISU`, `find_package` component `AdapterAssetBasisu`): a separate Adapter that transcodes

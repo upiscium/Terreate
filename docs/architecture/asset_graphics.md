@@ -6,7 +6,8 @@
 
 This page describes part 1 of #279 (meshes) first; part 2, uploading an `ImageData` as an `Image`
 (`<terreate/integration/asset_graphics/image_upload.hpp>`), is described in its own section after the mesh
-sections, in the same three explicit steps.
+sections, in the same three explicit steps; part 3, uploading a block-compressed `CompressedImageData`
+(`<terreate/integration/asset_graphics/compressed_image_upload.hpp>`, #325), follows the images.
 
 ## Responsibility and non-goals
 
@@ -570,6 +571,130 @@ creates the image with the format you pick, and you build one `graphics::ImageUp
 with a `VkBufferImageCopy2` (zero `bufferOffset`, the row length in texels) and `image.bytes(mip, layer)`.
 The plan is that code made observable. Beyond the Integration, `graphics::prepareUploadBatch` accepts the
 twelve formats listed in [the upload batch](upload_batch.md); the one-call convenience for meshes (#463) is described above; the one-call convenience for images is the last section of this page.
+
+## Part 3: uploading a CompressedImageData (#325, step 3)
+
+Header: `<terreate/integration/asset_graphics/compressed_image_upload.hpp>`. A block-compressed
+`asset::CompressedImageData` (for example the result of the [Basis Universal Adapter](asset_basisu.md)) goes to the GPU in the
+same explicit steps as an `ImageData`, and nothing in them records, submits or waits:
+
+1. `planCompressedImageUpload(data, description)` describes the conversion on the CPU and creates nothing.
+2. `createImage(allocator, plan)` creates the `graphics::Image` the plan describes (an overload for `CompressedImageUploadPlan`;
+   no data, no layout transition, **no `ImageView` and no `Sampler`**).
+3. `compressedImageUploadItems(plan, data, destination)` returns the `graphics::ImageUploadItem` values for
+   `graphics::prepareUploadBatch`: one per (mip, layer, face).
+
+Optional: `checkCompressedFormatSupport(plan, properties)` and `recordCompressedImageUploadTransition(...)`. The
+convenience layer of the previous sections (`submitImageUpload`, `uploadImageBlocking`) is **not** extended to compressed
+data; use the explicit steps.
+
+### What the plan says (`CompressedImageUploadPlan`)
+
+| Field | Meaning |
+| --- | --- |
+| `format` | the Vulkan format (mapping below) |
+| `source_format`, `interpretation`, `layers`, `faces` | what the data was: kept so that the plan can be checked against the data and against edits |
+| `image` | the `graphics::ImageDescription`: extent, `mip_levels`, `array_layers` = `layers * faces`, 2D, one sample, optimal tiling, usage, `eUndefined` initial layout, allocation |
+| `copy_layout` | `eTransferDstOptimal`, as for `ImageData` |
+| `subresources` | one entry per (mip, layer, face), array-layer-major: the byte offset and count inside `CompressedImageData::data` (the image's whole blocks, tightly packed) and the `VkBufferImageCopy2` region |
+| `layout_transition`, `final_layout`, `transition_barriers` | the opt-in transition, exactly as for the `ImageData` upload |
+
+- **Mapping** (`asset::CompressedFormat` and `ColorInterpretation`): `srgb` gives the SRGB format, `linear` and
+  `normal_map` the UNORM one. `rgba8` gives `R8G8B8A8_SRGB` / `R8G8B8A8_UNORM` like the uncompressed upload; `bc1_rgb`
+  `BC1_RGB_{SRGB,UNORM}_BLOCK`; `bc3_rgba` `BC3_*`; `bc7_rgba` `BC7_*`; `etc2_rgb` `ETC2_R8G8B8_*`; `etc2_rgba`
+  `ETC2_R8G8B8A8_*`; `astc_4x4_rgba` `ASTC_4x4_*`; `bc4_r` and `bc5_rg` only `BC4_UNORM_BLOCK` / `BC5_UNORM_BLOCK`. An
+  interpretation a format cannot express (`srgb` for `bc4_r` and `bc5_rg`, which have no sRGB variant on any GPU API;
+  `normal_map` for a one-channel format) is **never changed silently**: `asset::validate` refuses it by name
+  (`CompressedImageError::interpretation_not_allowed`, returned unchanged), and `CompressedImageUploadError::no_vulkan_format`
+  is the second line of defense for a format value that is not defined. The alpha mode is not part of the plan.
+- **No mip generation.** Block data cannot be box-filtered on the CPU or blitted on the GPU, so all levels in the data are
+  uploaded as they are (generate the levels before transcoding, or store them in the file). The description has no option
+  for it.
+- **Regions.** Each region covers one image: color aspect, that mip and array layer, the extent of the level **in texels**
+  (a 5x3 level has extent 5x3, not 8x4: it reaches the edge of the level, where Vulkan allows an extent that is not a
+  multiple of the block), `bufferRowLength` = blocks per row times the block width (always a multiple of the block extent, in
+  texels, and at least the extent), `bufferImageHeight` 0, `bufferOffset` 0 (`prepareUploadBatch` picks a staging offset that
+  is a multiple of the block size and of 4). The item's bytes are exactly `ceil(w / 4) * ceil(h / 4) * block size` bytes: a level
+  smaller than a block (2x1, 1x1) is one block.
+- **Faces and layers.** The image is a plain 2D image with `layers * faces` array layers; array layer `layer * faces + face`
+  holds face `face` of layer `layer`. For a cube map the faces are in the order of the data (+X, -X, +Y, -Y, +Z, -Z, the
+  KTX2 and the Vulkan order); a cube map array of `n` cubes has `6n` array layers, cube `i` at layers `6i..6i+5`.
+  `graphics::ImageDescription` has no creation flags, so **the image is not created with
+  `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`**: a view of type `e2DArray` works, a view of type `eCube` or `eCubeArray` does
+  not until the image is created with that flag (an extension of the Graphics image API, not done here, or a native image).
+  Creating views is the application's choice.
+- **Device support** is not checked by the plan. `checkCompressedFormatSupport(plan, properties)`, with `properties` from
+  `graphics::queryFormatProperties(instance, candidate, plan.format)`, is the equivalent of `checkMipBlitSupport`: CPU only,
+  `CompressedImageUploadError::format_unsupported` unless `eSampledImage` and `eTransferDst` are supported with optimal
+  tiling (add `eTransferSrc` yourself if you read the image back). Many GPUs support only some families (typically BC on
+  desktop GPUs, ETC2 and ASTC on mobile GPUs): choose the transcode target with `graphics::firstSupportedFormat` before the
+  transcode.
+- **Hostile data.** `asset::validate` runs first (its error is returned unchanged); sizes are overflow-safe and a row above
+  2^31 - 1 bytes is `size_overflow`. The Graphics side checks every region again (see [the upload batch](upload_batch.md)).
+
+### Errors
+
+The category is `terreate.integration.asset_graphics.compressed_image_upload` (`CompressedImageUploadError`).
+
+| `CompressedImageUploadError` | Meaning |
+| --- | --- |
+| `no_vulkan_format` | the format and interpretation have no Vulkan format (an undefined format value; `asset::validate` refuses the known bad combinations first) |
+| `size_overflow` | a row exceeds 2^31 - 1 bytes, or `layers * faces` does not fit 32 bits |
+| `unsupported_option` | an undefined `layout_transition`, or empty `consumer_stages` with a transition |
+| `plan_mismatch` | the plan is not self-consistent (format, extent, layers, faces, usage, layout, transition, every region and byte count are recomputed), or the data or the `Image` is not the plan's |
+| `no_transition` | `recordCompressedImageUploadTransition` was given a plan made without a transition |
+| `format_unsupported` | `checkCompressedFormatSupport`: the device cannot sample and copy into the format with optimal tiling |
+
+### Example
+
+```cpp
+#include <terreate/adapter/asset_basisu/transcoder.hpp>
+#include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
+
+namespace ag = terreate::integration::asset_graphics;
+namespace graphics = terreate::graphics;
+
+// `data` is an asset::CompressedImageData, e.g. from transcodeKtx2 with a target the device supports.
+ag::CompressedImageUploadDescription description;
+description.layout_transition = ag::LayoutTransition::shader_read_only;
+auto plan = terreate::unwrap(ag::planCompressedImageUpload(data, description));
+
+// Optional: ask the device (the plan never does).
+auto properties = terreate::unwrap(graphics::queryFormatProperties(instance, candidate, plan.format));
+if (!ag::checkCompressedFormatSupport(plan, properties)) { /* choose another target */ }
+
+auto texture = terreate::unwrap(ag::createImage(allocator, plan));
+auto items = terreate::unwrap(ag::compressedImageUploadItems(plan, data, texture));  // borrows `data`
+auto batch = terreate::unwrap(
+    graphics::prepareUploadBatch(allocator, graphics::UploadBatchDescription{.images = items}));
+
+// The application records, submits and waits:
+//   recordImageBarrier(device, cmd, texture, {undefined -> plan.copy_layout, all mips and array layers});
+//   recordUploadBatch(device, cmd, batch);
+//   recordCompressedImageUploadTransition(device, cmd, plan, texture);   // the opt-in barrier
+//   submitFenced(...); fence.wait(...); RetirementQueue::retire(batch, receipts) ... collect()
+```
+
+The lifetime rule is the one of the `ImageData` upload: the items borrow `data.data` and `destination`; keep the data alive
+and unchanged until `prepareUploadBatch` has returned, and the image alive and in place through every GPU use.
+
+### The lower-level equivalent
+
+Without this Integration: pick the Vulkan format for the block format, create the image with `graphics::createImage`
+(`mip_levels`, `array_layers` = `layers * faces`, usage `eTransferDst | eSampled`), and build one `graphics::ImageUploadItem`
+per (mip, layer, face) with a `VkBufferImageCopy2`: zero `bufferOffset`, `bufferRowLength` = blocks per row times 4,
+`bufferImageHeight` 0, the level extent in texels, array layer `layer * faces + face`, and the image's bytes
+(`data.imageBytes(mip, layer, face)`). The transition is the barrier of
+`recordCompressedImageUploadTransition` written with `graphics::imageBarrier`; the support check is
+`properties.supports(vk::ImageTiling::eOptimal, eSampledImage | eTransferDst)`.
+
+`integration.asset_graphics.compressed_plan` checks the mapping table (sRGB and linear), the offsets, regions and edge cases
+(5x3, levels smaller than a block, cube arrays), every error and the support check on the CPU.
+`integration.asset_graphics.compressed` runs against a real device with the validation layer required and silent: for every
+format and interpretation the device supports it uploads hand-made blocks (and, where the Basis Universal Adapter is built,
+real transcoder output of the test fixtures), reads every (mip, layer, face) back and compares byte for byte, and checks
+that every edited plan is refused as `plan_mismatch`. A format the device cannot use is reported as
+`format=... SKIP reason=...`; if no block-compressed format at all could be exercised the test is `compressed=SKIP`.
 
 ## Image convenience and its lower-level equivalent (#463, images)
 
