@@ -877,6 +877,12 @@ bool fromFixtures(Gpu &gpu) {
          transcoded(gpu, "uastc_array2_8x8", fx::uastc_array2_8x8, true, false,
                     ag::LayoutTransition::shader_read_only) &&
          transcoded(gpu, "uastc_cube_8x8", fx::uastc_cube_8x8, false, false,
+                    ag::LayoutTransition::shader_read_only) &&
+         transcoded(gpu, "etc1s_cube_8x8", fx::etc1s_cube_8x8, false, false,
+                    ag::LayoutTransition::shader_read_only) &&
+         transcoded(gpu, "uastc_cubearray2_8x8", fx::uastc_cubearray2_8x8, false, false,
+                    ag::LayoutTransition::none) &&
+         transcoded(gpu, "uastc_rgb_10x6_raw", fx::uastc_rgb_10x6_raw, false, false,
                     ag::LayoutTransition::shader_read_only);
 }
 #endif

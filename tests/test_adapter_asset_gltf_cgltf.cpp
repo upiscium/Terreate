@@ -2426,6 +2426,15 @@ void textureBasisu() {
   webp.set("extensionsRequired", R"(["EXT_texture_webp"])");
   failedWith(decodeText(webp.str()), GltfDecodeError::unsupported_required_extension,
              "a required EXT_texture_webp is refused");
+  // The same for MSFT_texture_dds (a follow-up of #494 listed it as untested).
+  Doc dds =
+      basisuDoc(R"([{"extensions":{"MSFT_texture_dds":{"source":0}}}])", "[" + ktxImage(ktx) + "]");
+  dds.set("extensionsUsed", R"(["MSFT_texture_dds"])");
+  failedWith(decodeText(dds.str()), GltfDecodeError::invalid_resource,
+             "a texture with only a DDS source is not supported");
+  dds.set("extensionsRequired", R"(["MSFT_texture_dds"])");
+  failedWith(decodeText(dds.str()), GltfDecodeError::unsupported_required_extension,
+             "a required MSFT_texture_dds is refused");
   // A KTX2 source that is also a plain source.
   failedWith(
       decodeText(basisuDoc(R"([{"source":0,"extensions":{"KHR_texture_basisu":{"source":0}}}])",

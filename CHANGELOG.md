@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **More Basis Universal fixtures and checks** (follow-up of #325; tests only): three new real `basisu` files in
+  `tests/basisu_fixtures.hpp`, made by `tests/tools/make_basisu_fixtures.sh` with the `basisu` tool built from the pinned Basis
+  Universal 2.50 source (the script reproduces the existing fixtures byte for byte): an ETC1S cube map, a UASTC cube map
+  **array** (two cubes, layers and faces together; twelve pairwise distinct pictures, a source-variant formula extended by a
+  channel-rotation bit) and a UASTC file without Zstandard with four levels (10x6). `adapter.asset_basisu` now runs them through
+  every target, the validate/level/layer/face/size checks, the rgba8 comparison with the source within the stated tolerance (a
+  separate, documented bound for the ETC1S cube map), a check that each (layer, face) is closest to its own picture, and a check
+  that the file with and without Zstandard transcodes to identical blocks. `adapter.asset_gltf_cgltf` also refuses a required
+  `MSFT_texture_dds` and a texture whose only source it is. BC7/ETC2/ASTC output is still not compared at pixel level (no decoder
+  in the tests).
 - **Compressed image upload convenience** (follow-up of #325; `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>`):
   `submitCompressedImageUpload` (non-blocking: plan, support check, `createImage`, staging, the Undefined-to-copy barrier, the
   upload batch, the optional transition, end, `submitFenced`; returns plan, image, staging owner and receipt) and

@@ -23,7 +23,8 @@ cd "$work"
 # Pixel (x, y), integer division:
 #   r = x * 255 / (w - 1)         g = y * 255 / (h - 1)
 #   b = 64 + (x + y) * 127 / (w + h - 2)         a = 255 - (x + y) * 191 / (w + h - 2)
-# Variant bit 0 inverts r (255 - r), bit 1 inverts g, bit 2 inverts b; a is never inverted.
+# Variant bit 0 inverts r (255 - r), bit 1 inverts g, bit 2 inverts b (a is never inverted); then
+# bit 3 rotates the channels (r, g, b) -> (g, b, r), which makes variants 8..15 distinct from 0..7.
 image_text() {
   awk -v W="$1" -v H="$2" -v C="$3" -v V="$4" 'BEGIN {
     print W "," H "," C
@@ -33,6 +34,7 @@ image_text() {
       if (int(V / 1) % 2 == 1) r = 255 - r
       if (int(V / 2) % 2 == 1) g = 255 - g
       if (int(V / 4) % 2 == 1) b = 255 - b
+      if (int(V / 8) % 2 == 1) { t = r; r = g; g = b; b = t }
       if (C == 4) print r "," g "," b "," a; else print r "," g "," b
     }
   }' > "$5.txt"
@@ -45,7 +47,7 @@ image_text 8 8 4 0 rgba8_v0.png
 image_text 8 8 4 1 rgba8_v1.png
 image_text 16 16 4 1 rgba16_v1.png
 image_text 10 6 3 0 rgb10x6.png
-for v in 0 1 2 3 4 5; do image_text 8 8 3 "$v" "cube$v.png"; done
+for v in 0 1 2 3 4 5 8 9 10 11 12 13; do image_text 8 8 3 "$v" "cube$v.png"; done
 
 run() { "$basisu" "$@" -ktx2 -no_multithreading > /dev/null; }
 
@@ -60,6 +62,11 @@ run rgba8_v0.png -uastc -uastc_level 4 -ktx2_no_zstandard -srgb -output_file uas
 run rgba8_v0.png rgba8_v1.png -uastc -uastc_level 4 -tex_type 2darray -srgb -output_file uastc_array2_8x8.ktx2
 run cube0.png cube1.png cube2.png cube3.png cube4.png cube5.png -uastc -uastc_level 4 -tex_type cubemap \
   -mipmap -linear -output_file uastc_cube_8x8.ktx2
+run cube0.png cube1.png cube2.png cube3.png cube4.png cube5.png -tex_type cubemap -srgb -quality 100 -effort 10 \
+  -mipmap -output_file etc1s_cube_8x8.ktx2
+run cube0.png cube1.png cube2.png cube3.png cube4.png cube5.png cube8.png cube9.png cube10.png cube11.png cube12.png cube13.png \
+  -uastc -uastc_level 4 -tex_type cubemap -mipmap -linear -output_file uastc_cubearray2_8x8.ktx2
+run rgb10x6.png -uastc -uastc_level 4 -ktx2_no_zstandard -mipmap -linear -output_file uastc_rgb_10x6_raw.ktx2
 
 cat <<'HEADER'
 #ifndef TERREATE_TESTS_BASISU_FIXTURES_HPP
@@ -78,7 +85,8 @@ cat <<'HEADER'
 // division:
 //   r = x * 255 / (w - 1)    g = y * 255 / (h - 1)
 //   b = 64 + (x + y) * 127 / (w + h - 2)    a = 255 - (x + y) * 191 / (w + h - 2)
-// A variant v (0..7) inverts r (bit 0), g (bit 1) and/or b (bit 2); a is never inverted.
+// A variant v (0..15) inverts r (bit 0), g (bit 1) and/or b (bit 2), a is never inverted; then bit 3
+// rotates the channels (r, g, b) -> (g, b, r), so the variants 8..15 differ from 0..7.
 // tests/test_adapter_asset_basisu.cpp computes the same pixels to compare transcoded output.
 //
 // Every command is `basisu <inputs> <options> -ktx2 -no_multithreading` (so the output does not
@@ -96,10 +104,22 @@ cat <<'HEADER'
 //   uastc_array2_8x8:   rgba 8x8 v0, v1; -tex_type 2darray -srgb UASTC + Zstandard, 2 layers
 //   uastc_cube_8x8:     rgb 8x8 v0..v5 (the faces X+ X- Y+ Y- Z+ Z-); -tex_type cubemap
 //                       -mipmap -linear                          UASTC + Zstandard, 6 faces, 4 levels
+//   etc1s_cube_8x8:     rgb 8x8 v0..v5 (the faces X+ X- Y+ Y- Z+ Z-); -tex_type cubemap -srgb
+//                       -mipmap                                  ETC1S, 6 faces, 4 levels, sRGB
+//   uastc_cubearray2_8x8: rgb 8x8 v0..v5 then v8..v13 (cube 0: X+ X- Y+ Y- Z+ Z-; cube 1 the same
+//                       faces with variants 8..13); -tex_type cubemap -mipmap -linear
+//                                                                 UASTC + Zstandard, 2 cubes (12
+//                                                                 images), 4 levels: layers and
+//                                                                 faces together. The 12 variants
+//                                                                 are pairwise distinct, so a swap
+//                                                                 of any two faces or layers shows.
+//   uastc_rgb_10x6_raw: rgb 10x6 v0; -ktx2_no_zstandard -mipmap -linear
+//                                                                 UASTC, no supercompression, 4
+//                                                                 levels, not a multiple of the
+//                                                                 block size
 //
-// Not covered by a fixture: a cube map array (layers and faces together), ETC1S cube maps, 3D
-// textures (refused by name), HDR and XUASTC files (refused by name), UASTC without Zstandard
-// at more than one level.
+// Not covered by a fixture: 3D textures (refused by name), HDR and XUASTC files (refused by
+// name), an ETC1S cube map array.
 
 #include <array>
 #include <cstdint>
@@ -126,5 +146,8 @@ emit uastc_rgba_8x8 uastc_rgba_8x8.ktx2
 emit uastc_rgba_8x8_raw uastc_rgba_8x8_raw.ktx2
 emit uastc_array2_8x8 uastc_array2_8x8.ktx2
 emit uastc_cube_8x8 uastc_cube_8x8.ktx2
+emit etc1s_cube_8x8 etc1s_cube_8x8.ktx2
+emit uastc_cubearray2_8x8 uastc_cubearray2_8x8.ktx2
+emit uastc_rgb_10x6_raw uastc_rgb_10x6_raw.ktx2
 
 printf '} // namespace basisu_fixtures\n\n#endif // TERREATE_TESTS_BASISU_FIXTURES_HPP\n'
