@@ -1,3 +1,4 @@
+| read the `KHR_texture_basisu` textures of a glTF (the KTX2 files are parsed into `ModelData::compressed_images`, not transcoded), then transcode and upload them explicitly | [cgltf Adapter](architecture/asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
 # Getting started
 
 This page tells you what to read and do first. It takes you from an empty directory to a program that

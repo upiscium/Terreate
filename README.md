@@ -163,7 +163,7 @@ errors and diagnostics (see [cgltf Adapter](docs/architecture/asset_gltf_cgltf.m
 images go through the application's resolver, glTF images are decoded by a callable the application passes
 (the stb_image Adapter's `decodeImage` can be wrapped as it), and animations, skins, morph targets, cameras,
 lights and extensions are listed as unsupported, never dropped silently; a file that requires an extension
-is refused. It reads no file and creates no GPU resource; cgltf is a private build input (a pinned flake
+is refused (except the applied extensions, among them `KHR_texture_basisu`: the KTX2 sources of its textures are parsed, not transcoded, into `ModelData::compressed_images`, so it needs no decoder; the application transcodes them with the Basis Universal Adapter, see [the path from glTF to the GPU](docs/architecture/asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter)). It reads no file and creates no GPU resource; cgltf is a private build input (a pinned flake
 input, `CGLTF_INCLUDE` in the devShell), so a consumer needs nothing but Asset. Its option,
 `TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF`, is on by default only when `TERREATE_BUILD_ASSET` is on and
 `cgltf.h` is found (`TERREATE_CGLTF_INCLUDE_DIR`, the environment variable `CGLTF_INCLUDE`, or a standard

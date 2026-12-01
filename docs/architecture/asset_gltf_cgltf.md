@@ -28,11 +28,13 @@ Non-goals:
   application-provided callable (`DracoDecoderView`); the Adapter depends neither on the
   [Draco Adapter](asset_draco.md) nor on libdraco (see
   [Composing with the Draco Adapter](#composing-with-the-draco-adapter)).
+- **No Basis Universal transcoder.** A `KHR_texture_basisu` source is only parsed (`asset::parseKtx2`) and kept; the application transcodes it with the [Basis Universal Adapter](asset_basisu.md). This Adapter depends neither on that Adapter nor on Basis Universal (see
+  [Composing with the Basis Universal Adapter](#composing-with-the-basis-universal-adapter)).
 - **No meshopt codec.** A buffer view compressed with `EXT_meshopt_compression` is decoded by an
   application-provided callable (`MeshoptDecoderView`); the Adapter depends neither on the
   [meshoptimizer Adapter](asset_meshopt.md) nor on meshoptimizer (see
   [Composing with the meshoptimizer Adapter](#composing-with-the-meshoptimizer-adapter)).
-- No animation, skinning, morph targets, cameras, extensions other than Draco and meshopt (each only with a decoder bound) and the five applied ones,
+- No animation, skinning, morph targets, cameras, extensions other than Draco and meshopt (each only with a decoder bound) and the six applied ones,
   tangent or normal generation, unit or handedness conversion, or material variants. All of these are *reported*, never silently dropped (see
   [What is supported](#what-is-supported)).
 - No hidden loader, cache, thread or global state. The call decodes on the calling thread and returns.
@@ -63,7 +65,8 @@ component links the Adapter. Asset never depends on the Adapter.
 | materials: `pbrMetallicRoughness` factors and textures, normal, occlusion and emissive textures and factors, `alphaMode`, `alphaCutoff`, `doubleSided` | `MaterialData` with `TextureRef` (texture index, `texCoord` and an optional `TextureTransform`) |
 | `KHR_lights_punctual` (#476) | `ModelData::lights` (`LightData`: type, color, intensity, optional range, spot cone angles) and `ModelNode::light`; see [Asset](asset.md#lights). Applied: the light is not reported, and the extension may be required. A negative intensity, a color component above 1, a range that is not above 0 or spot cone angles outside 0 <= inner < outer <= pi/2 are errors (`ModelDataError::invalid_light_value`), never clamped. cgltf stores an absent `range` as 0, so a `range` of 0 in the file is read as no limit |
 | `KHR_texture_transform` on a texture view the Adapter reads (base color, metallic-roughness, normal, occlusion, emissive), `KHR_materials_emissive_strength`, `KHR_materials_unlit` (#476) | `TextureRef::transform` (an own `texCoord` of the extension replaces `TextureRef::texcoord`), `MaterialData::emissive_strength`, `MaterialData::unlit`; see [Asset](asset.md#materials). They are applied: not reported as unsupported, and accepted when listed in `extensionsRequired`. A negative emissive strength, a non-finite transform value or a negative transform `texCoord` is an error, never clamped |
-| textures, samplers, images | `TextureData`, `SamplerData`, `ImageData` (through the image decoder), all in file order |
+| `KHR_texture_basisu` on a texture (#325, #476) | the KTX2 file of the extension's `source` is loaded like any image resource (a `uri` through the resolver or a data URI, or a `bufferView`), charged against `max_decoded_bytes`, and **parsed, not transcoded** (`asset::parseKtx2`) into `ModelData::compressed_images`; `TextureData::compressed_image` names it. Applied: not reported as unsupported, and accepted when listed in `extensionsRequired` **without any decoder** (the Adapter only parses). See [KHR_texture_basisu](#khr_texture_basisu) and [Composing with the Basis Universal Adapter](#composing-with-the-basis-universal-adapter) |
+| textures, samplers, images | `TextureData`, `SamplerData`, `ImageData` (through the image decoder), all in file order; the `ImageData` index of a texture is its position among the decoded images (the glTF image index unless a KTX2 source or a skipped fallback comes before it) |
 | asset header | `GltfSourceInfo` and `ModelData::custom` (`gltf.container`, `gltf.version`, `gltf.min_version`, `gltf.generator`, `gltf.copyright`) |
 
 Everything else the file contains goes to `ModelData::unsupported` **and** to a `warning` diagnostic with
@@ -79,14 +82,15 @@ the code `gltf.unsupported.<kind>` (never silently dropped):
 | `mesh` | a mesh none of whose primitives could be kept | no `ModelMesh` is made; the nodes that placed it have no mesh |
 | `compression` | `KHR_draco_mesh_compression` **without a bound Draco decoder**, or in a mode other than TRIANGLES (the primitive is skipped; the extension gives no rule for how decoded faces form a strip and does not allow a fan); `EXT_meshopt_compression` on a buffer view **without a bound meshopt decoder** (the view's fallback data is read) | |
 | `material-extension` | each material extension that cgltf recognizes and the Adapter does not apply (`KHR_materials_clearcoat`, `..._pbrSpecularGlossiness`, `..._sheen`, ...); a `KHR_texture_transform` inside one of them is not applied either | the core fields are kept |
+| `image-fallback` | a PNG/JPEG image that is only the fallback of `KHR_texture_basisu` textures, **when no image decoder is bound** | the image is not decoded; the textures keep their compressed image only |
 | `mesh-gpu-instancing`, `material-variants` | `EXT_mesh_gpu_instancing`, `KHR_materials_variants` | the mesh is placed once, the variants are not kept |
-| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound, `EXT_meshopt_compression` and `KHR_meshopt_compression` while a meshopt decoder is bound, and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_lights_punctual`) | |
+| `extension` | every name in `extensionsUsed` and every extension name found on an object, except `KHR_draco_mesh_compression` while a Draco decoder is bound, `EXT_meshopt_compression` and `KHR_meshopt_compression` while a meshopt decoder is bound, and the applied extensions (`KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_lights_punctual`, `KHR_texture_basisu`); `EXT_texture_webp` and other texture-source extensions stay reported | |
 | `extras` | the objects that carry `extras`, counted per kind of object | the extras themselves are not kept |
 
 A file that lists an extension in `extensionsRequired` is **refused** with
 `GltfDecodeError::unsupported_required_extension` (decoding would produce something other than the author
 meant); the exceptions are `KHR_draco_mesh_compression`, which is accepted as required **only while a Draco
-decoder is bound** (without one it is refused, naming the extension), `EXT_meshopt_compression` and `KHR_meshopt_compression`, accepted as required **only while a meshopt decoder is bound** (the same rule), and the five applied extensions (the three material extensions, `KHR_mesh_quantization` and `KHR_lights_punctual`), which may be required without a decoder. A document whose `asset.version` is not
+decoder is bound** (without one it is refused, naming the extension), `EXT_meshopt_compression` and `KHR_meshopt_compression`, accepted as required **only while a meshopt decoder is bound** (the same rule), and the six applied extensions (the three material extensions, `KHR_mesh_quantization`, `KHR_lights_punctual` and `KHR_texture_basisu`), which may be required without a decoder. Other texture-source extensions (such as `EXT_texture_webp`) are refused when required. A document whose `asset.version` is not
 2.x, or whose `minVersion` is above 2.0, is `unsupported_version`.
 
 At most 64 items of one diagnostic code and 64 unsupported entries of one kind are listed individually;
@@ -95,8 +99,8 @@ and a hostile file cannot make the report unbounded.
 
 ## Mapping rules
 
-1. **Scene, node, mesh and primitive map 1:1** onto `ModelData::scenes`, `nodes`, `model_meshes` and
-   `primitives`. The indices of nodes, scenes, materials, textures, samplers and images are the glTF
+   `primitives`. The indices of nodes, scenes, materials, textures and samplers are the glTF
+   indices (the indices of images are those of `ModelData::images`, see rule 8). No node is invented per primitive; two nodes that name one mesh share one `ModelMesh`
    indices. No node is invented per primitive; two nodes that name one mesh share one `ModelMesh`
    (instancing). Only `model_meshes` and `primitives` can have fewer entries than the file (skipped
    primitives and meshes, see above), so their indices are the order of the kept ones.
@@ -141,7 +145,7 @@ and a hostile file cannot make the report unbounded.
    (`nearest_mipmap_linear` is nearest filter, linear mip mode). An undefined filter is the `SamplerData`
    default (linear; linear mip mode for minification). `wrapS` and `wrapT` 10497, 33648 and 33071 map to
    repeat, mirrored repeat and clamp to edge. Any other value is `invalid_resource`.
-8. **Images and their color interpretation.** Every glTF image is decoded, in file order, through the
+8. **Images and their color interpretation.** Every glTF image is decoded, in file order (except a `KHR_texture_basisu` source, which is parsed instead, and a fallback-only image while no image decoder is bound, see [KHR_texture_basisu](#khr_texture_basisu); the remaining images are numbered consecutively), through the
    image decoder, with an `ImageDecodeRequest` that carries the bytes, the identity, the declared media
    type, the limits and the **color interpretation chosen from how materials use the image**: `srgb` for
    a base color or emissive texture, `normal_map` for a normal texture, `linear` for a metallic-roughness
@@ -150,7 +154,7 @@ and a hostile file cannot make the report unbounded.
    interpretation of its first use (materials in file order; base color, metallic-roughness, normal,
    occlusion, emissive), and the warning `gltf.image.interpretation_conflict` says so. If the callable
    returns another interpretation than it was asked for, the result is kept as it is and the warning
-   `gltf.image.interpretation_mismatch` says so. A texture without an image source is `invalid_resource`.
+   `gltf.image.interpretation_mismatch` says so. A texture without an image source is `invalid_resource` (a texture whose only source is an extension the Adapter does not apply, such as `EXT_texture_webp`, is the same error; `KHR_texture_basisu` is applied, see below).
 9. **External resources.** A buffer or image URI that is not a `data:` URI is requested through the resolver
    with `ResourceKind::buffer` or `image` (the declared `byteLength` is the `declared_size`): the
    `asset::ResolveSession` normalizes it against the source's base directory (`..` may not escape the
@@ -178,7 +182,7 @@ The input may be hostile. The order is fixed and every step rejects before the n
    cgltf skips unknown values recursively and a text nested a million levels would overflow the stack;
 4. the parse: cgltf allocates through a budget of 16 MiB plus 64 bytes per byte of JSON, so a short text
    that describes millions of objects fails as `out_of_memory` instead of exhausting memory;
-5. the version and `extensionsRequired` (Draco and meshopt only with the decoder bound; the five applied extensions always);
+5. the version and `extensionsRequired` (Draco and meshopt only with the decoder bound; the six applied extensions always);
 6. the counts of nodes, meshes and primitives (`DecodeError::count_exceeded`) and the hierarchy (depth
    against `max_hierarchy_depth`, `DecodeError::hierarchy_too_deep`; a cycle is `malformed_gltf`),
    both iterative, so a chain of any depth is safe;
@@ -238,7 +242,7 @@ diagnostics, the provenance and `GltfSourceInfo`:
 | --- | --- | --- |
 | `limits` | `asset::defaultDecodeLimits()` | input size, node, mesh and primitive counts, hierarchy depth, external resource count and sizes, image dimensions and pixels |
 | `references` | no scheme allowed | how URIs are validated before the resolver sees them; adding `https` is the application's explicit act |
-| `max_decoded_bytes` | 1 GiB | decoded vertex streams, indices and images, checked before each allocation |
+| `max_decoded_bytes` | 1 GiB | decoded vertex streams, indices, images and the bytes of KTX2 sources, checked before each allocation |
 | `embedded_data_uris` | `true` | `data:` URIs of buffers and images are decoded by the Adapter |
 | `compressed_mesh_limits` | `asset::CompressedMeshLimits{}` | vertices, indices, attributes and estimated bytes of one Draco primitive, handed to the Draco decoder in the request |
 
@@ -263,7 +267,7 @@ be decoded.
 
 Diagnostics (`asset::DecodeDiagnostic`) are stable codes with the source name and a path inside the file.
 Decisions are `info` (`gltf.container`, `gltf.data_uri`, `gltf.attribute.normalized_converted`,
-`gltf.index.widened`, `gltf.image.interpretation_defaulted`, `gltf.glb.trailing_bytes`); `warning` marks a
+`gltf.index.widened`, `gltf.image.interpretation_defaulted`, `gltf.compressed_image`, `gltf.glb.trailing_bytes`); `warning` marks a
 feature that was not applied (`gltf.unsupported.<kind>`), an interpretation conflict or mismatch and bounds
 that could not be computed.
 
@@ -393,6 +397,83 @@ Only mode TRIANGLES is decoded: the extension also allows TRIANGLE_STRIP but doe
 faces form a strip, so such a primitive is skipped and reported (nothing is guessed). With no decoder bound a
 Draco primitive is skipped and reported, the extension is listed as unsupported, and a file that *requires*
 the extension is refused.
+
+## KHR_texture_basisu
+
+A glTF texture may name a KTX2 file as its source: `"extensions": {"KHR_texture_basisu": {"source": n}}`, next to
+(or instead of) the core `source`, which is then the PNG/JPEG fallback. The Adapter reads it like this (#325, #476):
+
+- **Parse only.** The image `n` is loaded like any image resource (its `uri` through the resolver or as a data URI, or its
+  `bufferView`), its size is charged against `max_decoded_bytes`, and `asset::parseKtx2(input, options.limits)` reads
+  the container into `ModelData::compressed_images`. Nothing is transcoded and the image decoder is never called for it.
+  `TextureData::compressed_image` names the entry; one entry exists per glTF image, in the order of first use by a
+  texture, so textures that share a KTX2 file share the entry. An error from `parseKtx2` (`malformed_input`, the limit
+  errors `dimension_exceeded`, `pixel_count_exceeded`, `input_too_large`, ...) is returned unchanged, like an
+  image decoder's error.
+- **No decoder is needed**, so the extension is accepted in `extensionsRequired` always, and is not reported as unsupported.
+  Using the texture needs the application's explicit transcode and upload (see the next section). Other texture-source
+  extensions (`EXT_texture_webp`, `MSFT_texture_dds`) are still reported, refused when required, and a texture whose only
+  source is one of them is `invalid_resource`. A texture without any source is `invalid_resource`; so is an image that
+  is the KTX2 source of one texture and the plain source of another.
+- **Fallback and compressed source together.** When a texture has both, `TextureData` keeps both indices and the application
+  decides. *With an image decoder bound*, the fallback is decoded as usual. *Without one*: an image that is **only** the
+  fallback of textures that have a KTX2 source (no texture uses it as its only source) is not decoded; the texture's
+  `image` is empty, and the finding `image-fallback` (and the warning `gltf.unsupported.image-fallback`) names the image. The
+  file then decodes with its compressed sources. Every other image still needs the decoder as before
+  (`missing_image_decoder`), including an image no texture uses and a plain image shared with a texture that has no
+  KTX2 source.
+- **mimeType.** The KTX2 image should say `image/ktx2`; another value, or none with a `bufferView` source (where it is
+  required), is the warning `gltf.compressed_image.mime_type` and the file is still read as KTX2. (A missing `mimeType`
+  with a `uri` is fine.)
+- **Color interpretation.** A KTX2 file says whether it is sRGB or linear in its descriptor (`transfer_function`). The Adapter compares
+  it with how the materials use the texture (`srgb` for base color and emissive; normal, metallic-roughness and occlusion
+  are linear data). When they disagree (for example a normal map whose KTX2 says sRGB) the warning
+  `gltf.compressed_image.interpretation_mismatch` names the image and the slot. Nothing is converted: the source is kept as
+  it is and the application's `TranscodeRequest::interpretation` decides. An unspecified transfer function is not compared.
+- **Info.** Each compressed image has an info note `gltf.compressed_image` (format class, extent, levels, supercompression).
+
+## Composing with the Basis Universal Adapter
+
+`KHR_texture_basisu` is a two-step path, and the glTF Adapter does only the first. It depends neither on the
+[Basis Universal Adapter](asset_basisu.md) nor on Basis Universal; the application transcodes what it kept (the test
+`adapter.asset_gltf_cgltf_basisu` builds this, with no image decoder bound and the extension required). The path to the GPU:
+
+```cpp
+#include <terreate/adapter/asset_basisu/transcoder.hpp>
+#include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
+
+namespace basisu = terreate::adapter::asset_basisu;
+namespace ag = terreate::integration::asset_graphics;
+
+// 1. Decode: the KTX2 files are parsed and kept; no image decoder is needed for them.
+auto decoded = terreate::unwrap(gltf::decodeGltf(input, resolver, images));
+const asset::ModelData &model = decoded.model;
+const asset::TextureData &texture = model.textures[0];
+
+if (texture.compressed_image) {
+  const asset::CompressedImageSource &source = model.compressed_images[*texture.compressed_image];
+
+  // 2. Choose a GPU format the device supports (the application's decision; the library never substitutes one).
+  //    For example the first of bc7_rgba, astc_4x4_rgba, etc2_rgba that graphics::firstSupportedFormat accepts.
+  asset::TranscodeRequest request;
+  request.target = chosen_format;
+
+  // 3. Transcode, explicitly (CPU).
+  auto blocks = terreate::unwrap(basisu::transcodeKtx2(source, request));
+
+  // 4. Plan, create and upload (the application records, submits and waits).
+  auto plan = terreate::unwrap(ag::planCompressedImageUpload(blocks, {}));
+  auto gpu_image = terreate::unwrap(ag::createImage(allocator, plan));
+  auto items = terreate::unwrap(ag::compressedImageUploadItems(plan, blocks, gpu_image));
+  // graphics::prepareUploadBatch / recordUploadBatch / submit: see the Asset-Graphics Integration.
+} else if (texture.image) {
+  // Only an image: the uncompressed path (ImageData -> planImageUpload).
+}
+```
+
+A texture that has both sources lets the application take the fallback when the device supports no compressed format:
+`texture.image` is set when the fallback was decoded (an image decoder was bound). Transcoding to the uncompressed
+`CompressedFormat::rgba8` is an explicit choice of the application as well.
 
 ## Composing with the meshoptimizer Adapter
 

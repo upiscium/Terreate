@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **glTF `KHR_texture_basisu`** (#325 step 4, part of #476; `ModelData::compressed_images`, `TextureData::compressed_image`): the cgltf
+  Adapter reads a texture whose source is a KTX2 file. It only **parses** the container (`asset::parseKtx2`) and keeps the result;
+  it never transcodes, depends neither on the Basis Universal Adapter nor on Basis Universal, and so accepts the extension in
+  `extensionsRequired` without any decoder. The application chooses a GPU format, transcodes (`transcodeKtx2`) and uploads
+  (`planCompressedImageUpload`); the path is written out in the architecture page. The file's bytes are loaded like any image
+  resource (uri through the resolver, data URI or bufferView), charged against `max_decoded_bytes`, and an error of `parseKtx2`
+  is returned unchanged. A KTX2 image shared by several textures is one entry. When a texture also has a PNG/JPEG source both are
+  kept; with no image decoder bound, an image that is only such a fallback is skipped and reported (`image-fallback`), so the
+  file still decodes. A `mimeType` other than `image/ktx2` and a KTX2 transfer function (sRGB/linear) that disagrees with the
+  material slot are warnings, never conversions. `EXT_texture_webp` and other texture-source extensions stay reported and
+  refused when required. Tests: `adapter.asset_gltf_cgltf` (hand-made KTX2: required without decoder, fallback, basisu-only
+  textures, hostile and limit cases, warnings, de-duplication) and `adapter.asset_gltf_cgltf_basisu` (real `basisu` fixtures
+  decoded, then transcoded to BC7 and rgba8).
 - **Compressed image upload** (#325, step 3; `<terreate/integration/asset_graphics/compressed_image_upload.hpp>` in
   `Terreate::IntegrationAssetGraphics`; `KHR_texture_basisu` of #476 builds on it): a block-compressed
   `asset::CompressedImageData` goes to the GPU through the explicit steps of the `ImageData` upload, and nothing records,
@@ -331,6 +344,15 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   texel size comes from the Vulkan-Hpp format traits and the footprint, the row-length limit and the staging offset
   (a multiple of the texel size and of 4) follow it; 2D, one sample, one layer per operation and every existing error
   are unchanged, and compressed, multi-plane, 3D, depth/stencil, packed and integer formats stay `unsupported_image`.
+
+### Changed
+
+- **Breaking, Asset (`TextureData`)**: `TextureData::image` is now `std::optional<std::size_t>` (it was a mandatory
+  `std::size_t`) and `TextureData::compressed_image` (`std::optional<std::size_t>`, an index into the new
+  `ModelData::compressed_images`) is the third member after `sampler`, so `{image, sampler}` aggregate initialization still
+  compiles. A valid texture has an image, a compressed image, or both; `asset::validate` reports the new
+  `ModelDataError::texture_without_source` (appended) when it has neither. Code that read `texture.image` as an index must
+  check it first.
 
 ### Fixed
 

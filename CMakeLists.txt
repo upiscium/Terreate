@@ -1814,6 +1814,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(adapter.asset_basisu PROPERTIES
       PASS_REGULAR_EXPRESSION "adapter\\.asset_basisu: basisu=PASS"
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_basisu: (assertion=FAIL|.*BLOCKED)")
+
+    # #325 step 4: a glTF with KHR_texture_basisu textures is decoded by the glTF Adapter (which
+    # only parses the KTX2 files) and the result is transcoded by the Basis Adapter. CPU-only.
+    if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF)
+      add_executable(terreate_adapter_asset_gltf_cgltf_basisu_tests
+        tests/test_adapter_asset_gltf_cgltf_basisu.cpp)
+      target_link_libraries(terreate_adapter_asset_gltf_cgltf_basisu_tests PRIVATE
+        Terreate::AdapterAssetGltfCgltf Terreate::AdapterAssetBasisu)
+      terreate_configure_target(terreate_adapter_asset_gltf_cgltf_basisu_tests)
+      add_test(NAME adapter.asset_gltf_cgltf_basisu
+        COMMAND terreate_adapter_asset_gltf_cgltf_basisu_tests)
+      set_tests_properties(adapter.asset_gltf_cgltf_basisu PROPERTIES
+        PASS_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_basisu: gltf-basisu=PASS"
+        FAIL_REGULAR_EXPRESSION "adapter\\.asset_gltf_cgltf_basisu: (assertion=FAIL|.*BLOCKED)")
+    endif()
   endif()
 
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links

@@ -645,6 +645,8 @@ The category is `terreate.integration.asset_graphics.compressed_image_upload` (`
 | `no_transition` | `recordCompressedImageUploadTransition` was given a plan made without a transition |
 | `format_unsupported` | `checkCompressedFormatSupport`: the device cannot sample and copy into the format with optimal tiling |
 
+From a glTF: the glTF Adapter keeps the KTX2 files of `KHR_texture_basisu` textures in `ModelData::compressed_images`; the whole path from `decodeGltf` through `transcodeKtx2` to this upload is written out in [Composing with the Basis Universal Adapter](asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter).
+
 ### Example
 
 ```cpp

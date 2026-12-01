@@ -530,8 +530,9 @@ a `Result` with a named error category and no repair, and no GPU type. It adds n
 | `primitives` | `ModelPrimitive {mesh, material?}` | `meshes`, `materials` |
 | `model_meshes` | `ModelMesh {name, primitives}` (at least one primitive) | `primitives` |
 | `images` | `ImageData` | none |
+| `compressed_images` | `CompressedImageSource` (a parsed KTX2 file, not transcoded; #325) | none |
 | `samplers` | `SamplerData {min_filter, mag_filter, mipmap_mode, wrap_u, wrap_v}` | none |
-| `textures` | `TextureData {image, sampler?}` | `images`, `samplers` |
+| `textures` | `TextureData {image?, sampler?, compressed_image?}` | `images`, `samplers`, `compressed_images` |
 | `materials` | `MaterialData` (below) | `textures` through `TextureRef {texture, texcoord}` |
 | `nodes` | `ModelNode {name, children, transform, mesh?}` | `nodes`, `model_meshes` |
 | `scenes` | `ModelScene {name, roots}` | `nodes` |
@@ -542,6 +543,19 @@ Unused entries are valid (an unreferenced mesh, material or node is not an error
 Asset's own (`SamplerFilter`, `SamplerMipmapMode` with a `none` value, `SamplerWrap`) and name no Vulkan
 value; mapping them is the consumer's job. Vectors are plain `std::array<float, N>`; there is no math
 dependency.
+
+**Texture sources (#325).** A `TextureData` has up to two sources: `image` (an index into `images`, decoded pixels) and
+`compressed_image` (an index into `compressed_images`, a KTX2 file that was parsed and **not** transcoded, for example the
+`KHR_texture_basisu` source of a glTF). *A valid texture has an image, a compressed image, or both* (`validate` reports
+`texture_without_source` otherwise). With both, the image is the file's fallback and the compressed image is the
+preferred source; which one to use is the application's choice, because it depends on the device (a GPU that supports a
+block-compressed format takes the compressed source, any other takes the image). A texture with a compressed image only
+has no `ImageData`: the application picks a GPU format, transcodes (the [Basis Universal Adapter](asset_basisu.md)) and
+uploads (the [compressed upload](asset_graphics.md)); the library never does it implicitly. `TextureData::image` is an
+`std::optional` since #325 (it was mandatory), so code that read `texture.image` as an index now reads `*texture.image`
+after checking it, and `compressed_image` is the third member (aggregate initialization `{image, sampler}` still works).
+The `image` of a decoded texture can also be empty when the decoder skipped the fallback image and said so in
+`unsupported` (the glTF Adapter does this when no image decoder is bound and the texture has a compressed source).
 
 ### The glTF structure, mirrored
 
@@ -644,8 +658,9 @@ itself is not passed through, so test a model with `ModelDataError`.
 | `empty_model_mesh` | a `ModelMesh` lists no primitive |
 | `missing_texcoord_set` | a material used by a primitive that a node's mesh reaches samples a texcoord set that the primitive's `MeshData` lacks |
 | `invalid_custom_entry` / `invalid_unsupported_entry` | an empty or repeated custom key, an empty unsupported kind |
+| `texture_without_source` | a texture has neither an `image` nor a `compressed_image` (#325) |
 
-`validate` reports the first violation in the order: meshes, images, samplers, textures, materials,
+`validate` reports the first violation in the order: meshes, images, samplers, textures (the image, compressed image and sampler indices, then at least one source), materials,
 primitives, model meshes (not empty, primitive indices), nodes (mesh index, transforms, child lists), cycles, scenes and default scene, texcoord sets,
 custom entries, unsupported entries. The texcoord rule applies to the primitives that a node's mesh reaches and
 to the materials they use; a `MeshData` may lack a texcoord set that an unused material, or a primitive no

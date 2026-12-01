@@ -177,6 +177,19 @@ void everyError() {
 
   expect(E::index_out_of_range, "texture image", [](ModelData &m) { m.textures[0].image = 1; });
   expect(E::index_out_of_range, "texture sampler", [](ModelData &m) { m.textures[0].sampler = 1; });
+  expect(E::index_out_of_range, "texture compressed image",
+         [](ModelData &m) { m.textures[0].compressed_image = 0; });
+  expect(E::texture_without_source, "texture without any source",
+         [](ModelData &m) { m.textures[0].image.reset(); });
+  {
+    // A compressed image alone is a valid source; both together are valid too.
+    ModelData compressed = makeModel();
+    compressed.compressed_images.emplace_back();
+    compressed.textures[0].compressed_image = 0;
+    check(validate(compressed).has_value(), "a texture with an image and a compressed image");
+    compressed.textures[0].image.reset();
+    check(validate(compressed).has_value(), "a texture with a compressed image only");
+  }
   expect(E::index_out_of_range, "base color texture ref",
          [](ModelData &m) { m.materials[0].base_color_texture = TextureRef{1, 0}; });
   expect(E::index_out_of_range, "metallic roughness texture ref",
