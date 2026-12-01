@@ -8,6 +8,31 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Basis Universal Adapter and compressed image types** (#325, step 2; `Terreate::AdapterAssetBasisu`,
+  `terreate::adapter::asset_basisu`, header `<terreate/adapter/asset_basisu/transcoder.hpp>`, option
+  `TERREATE_BUILD_ADAPTER_ASSET_BASISU`, `find_package` component `AdapterAssetBasisu`): a separate Adapter that transcodes
+  the Basis Universal data of a parsed KTX2 file (`transcodeKtx2(source, request)`: ETC1S with BasisLZ and UASTC LDR 4x4 with
+  or without Zstandard; 2D textures, arrays, cube maps and their mip levels) into the GPU block format the **application**
+  chooses. Asset gets the types, with no dependency and no Vulkan, separate from `ImageData`
+  (`<terreate/asset/compressed_image.hpp>`): `asset::CompressedFormat` (`rgba8`, `bc1_rgb`, `bc3_rgba`, `bc4_r`, `bc5_rg`,
+  `bc7_rgba`, `etc2_rgb`, `etc2_rgba`, `astc_4x4_rgba`; `constexpr` block size, bytes per block, component count; `rgba8` is
+  an explicit target, never an automatic fallback), `asset::CompressedImageData` (format, interpretation, alpha mode, extent,
+  layers, faces, one offset and length per level into one byte vector, `imageBytes`), `asset::validate` for it
+  (`CompressedImageError`: every level's length must equal what the format and extent imply, without overflow) and
+  `asset::TranscodeRequest` / `asset::TranscodeLimits`. The Adapter never substitutes a format: a target that does not fit
+  the source (a source with alpha into `bc1_rgb` or `etc2_rgb` unless `discard_alpha`, `bc5_rg` without a second channel,
+  sRGB data into `bc4_r` or `bc5_rg`) is `BasisuTranscodeError::unsupported_target`. The input is treated as hostile: the
+  file size, extent, dimension, pixel and image counts, every level's declared size against its extent, and the result size
+  (overflow-safe, per level) are checked against the limits before anything is allocated, and the backend's reading of the
+  header must agree with the source; the architecture page lists what is bounded before and what only after decoding.
+  Errors: `malformed_basisu`, `unsupported_basisu`, `unsupported_target`, `limit_exceeded`, `out_of_memory`. The backend is the
+  Basis Universal transcoder (Apache-2.0), a private detail: it installs no CMake package, so `basisu_transcoder.cpp` and
+  `zstd/zstddeclib.c` are compiled into the Adapter from a source tree (`TERREATE_BASISU_DIR` or the environment variable
+  `BASISU_DIR`; the devShell pins the upstream repository as a flake input), the installed package needs nothing from it,
+  and the build needs a C compiler. **Basis Universal 2.50 or newer is required** (the version tested and pinned; older ones are
+  not supported): CMake refuses an older tree at configure time. `tools/fetch-deps.sh basisu` unpacks the pinned tree. Tests:
+  `asset.compressed_image` and `adapter.asset_basisu` (real fixtures made once with the upstream `basisu` tool, see
+  `tests/tools/make_basisu_fixtures.sh`).
 - **KTX2 container parser** (#325, step 1; `asset::parseKtx2`, `asset::CompressedImageSource`, header
   `<terreate/asset/ktx2.hpp>`): reads a KTX2 file's header, level index and data format descriptor into a CPU-side
   description (vkFormat, extent, layers, faces, levels, supercompression, color model, transfer function, block size,

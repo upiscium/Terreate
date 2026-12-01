@@ -12,17 +12,18 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
-# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR and TERREATE_TEST_MESHOPT_DIR. They may come from CMake
+# TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR and TERREATE_TEST_BASISU_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR and MESHOPT_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR and BASISU_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
     "STB_INCLUDE;TERREATE_TEST_STB_INCLUDE_DIR"
     "CGLTF_INCLUDE;TERREATE_TEST_CGLTF_INCLUDE_DIR"
     "DRACO_DIR;TERREATE_TEST_DRACO_DIR"
-    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR")
+    "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
+    "BASISU_DIR;TERREATE_TEST_BASISU_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -89,7 +90,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/(asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -181,6 +182,13 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF)
   endif()
+  # The Basis Universal Adapter (#325) too; its source tree comes from the project devShell
+  # (BASISU_DIR) and is compiled into the Adapter, so the installed package needs nothing from it.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -217,7 +225,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode compressed_mesh image_data ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode compressed_image compressed_mesh image_data ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -268,6 +276,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_meshopt/decoder.hpp")
       message(FATAL_ERROR "${name} install is missing the public meshoptimizer Adapter decoder header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_basisu/transcoder.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Basis Universal Adapter transcoder header")
+    endif()
   elseif(EXISTS "${_prefix}/include/terreate/adapter")
     message(FATAL_ERROR "${name} install has Adapter headers without Asset")
   endif()
@@ -300,6 +311,12 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_installed_meshopt_files)
     message(FATAL_ERROR "${name} install contains meshoptimizer files: ${_installed_meshopt_files}")
   endif()
+  # Basis Universal (#325) is compiled into the Adapter: its sources and headers are not installed
+  # by Terreate and no public header includes them.
+  file(GLOB_RECURSE _installed_basisu_files "${_prefix}/*/basisu_transcoder*" "${_prefix}/*/zstd.h" "${_prefix}/*/zstddeclib.c")
+  if(_installed_basisu_files)
+    message(FATAL_ERROR "${name} install contains Basis Universal files: ${_installed_basisu_files}")
+  endif()
   file(GLOB_RECURSE _installed_headers "${_prefix}/include/*.hpp")
   foreach(_installed_header IN LISTS _installed_headers)
     file(READ "${_installed_header}" _installed_header_contents)
@@ -308,6 +325,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]meshoptimizer")
       message(FATAL_ERROR "${name} public header includes a meshoptimizer header: ${_installed_header}")
+    endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]basisu")
+      message(FATAL_ERROR "${name} public header includes a Basis Universal header: ${_installed_header}")
     endif()
   endforeach()
   file(GLOB_RECURSE _installed_cmake_files "${_prefix}/*.cmake")
@@ -330,6 +350,11 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "MESHOPT_DIR|TERREATE_MESHOPT|meshoptimizerConfig|meshoptimizer-[0-9]|lib/cmake/meshoptimizer")
       message(FATAL_ERROR
         "${name} package file refers to the build's meshoptimizer: ${_installed_cmake_file}")
+    endif()
+    # Basis Universal is compiled into the Adapter: the package names none of it, not even a target.
+    if("${_installed_cmake_contents}" MATCHES "BASISU_DIR|TERREATE_BASISU|basisu_transcoder|zstddeclib|basis_universal|BASISD_")
+      message(FATAL_ERROR
+        "${name} package file refers to Basis Universal: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -365,6 +390,7 @@ function(terreate_build_consumer name prefix component source)
   string(REPLACE ";" " " _link_targets_text "${_link_targets}")
   # The consumers that decode the Draco fixtures include them.
   file(COPY "${_terreate_source_dir}/tests/draco_fixtures.hpp" DESTINATION "${_consumer}")
+  file(COPY "${_terreate_source_dir}/tests/basisu_fixtures.hpp" DESTINATION "${_consumer}")
   file(WRITE "${_consumer}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.28)
 project(TerreatePackageConsumer LANGUAGES CXX)
@@ -2426,6 +2452,90 @@ foreach(_meshopt_prefix_name IN ITEMS asset_only all_components)
     "${_meshopt_gltf_source}" "package\\.adapter_asset_meshopt_gltf: decode=PASS")
 endforeach()
 
+# The installed Basis Universal Adapter (#325): a consumer that links only the Adapter parses two
+# embedded KTX2 files (the real ETC1S and UASTC fixtures of tests/basisu_fixtures.hpp), transcodes
+# them to rgba8 and BC7, and is refused where it must be (a target that does not fit the source, a
+# limit). The transcoder is compiled into the Adapter's archive, so the consumer needs no Basis
+# Universal source tree: the environment variable that pointed the fixture build at it is removed
+# here, before any consumer is configured, and the consumers find nothing to search for. No Vulkan,
+# no GLFW.
+unset(ENV{BASISU_DIR})
+set(_basisu_source [=[
+#include <terreate/adapter/asset_basisu/transcoder.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+
+#include "basisu_fixtures.hpp"
+
+#if defined(BASISD_VERSION_STRING) || defined(BASISU_LIB_VERSION_KEY_NAME)
+#error "the Adapter's header must not expose Basis Universal"
+#endif
+
+namespace asset = terreate::asset;
+namespace bu = terreate::adapter::asset_basisu;
+
+template <std::size_t N>
+static terreate::Result<asset::CompressedImageSource> parse(const std::array<std::uint8_t, N> &bytes) {
+  asset::DecodeInput input;
+  input.bytes = std::as_bytes(std::span(bytes));
+  return asset::parseKtx2(input);
+}
+
+int main() {
+  // UASTC with Zstandard, 16x16, 5 levels, linear: rgba8 and BC7.
+  const auto uastc = parse(basisu_fixtures::uastc_rgb_16x16);
+  // ETC1S with BasisLZ, 16x16 with alpha, 5 levels, sRGB.
+  const auto etc1s = parse(basisu_fixtures::etc1s_rgba_16x16);
+  if (!uastc || !etc1s)
+    return 1;
+
+  asset::TranscodeRequest request;
+  request.target = asset::CompressedFormat::rgba8;
+  const auto rgba = bu::transcodeKtx2(*uastc, request);
+  if (!rgba || rgba->levels.size() != 5 || rgba->levels[0].byte_length != 16 * 16 * 4 ||
+      !asset::validate(*rgba) || rgba->interpretation != asset::ColorInterpretation::linear)
+    return 2;
+  const auto base = rgba->imageBytes(0, 0, 0);
+  // Pixel (0, 0) of the source is (0, 0, 64) and pixel (15, 0) is (255, 0, ~70): red grows to the right.
+  if (!base || std::to_integer<int>((*base)[0]) > 40 ||
+      std::to_integer<int>((*base)[15 * 4]) < 215)
+    return 3;
+
+  request.target = asset::CompressedFormat::bc7_rgba;
+  const auto bc7 = bu::transcodeKtx2(*etc1s, request);
+  if (!bc7 || bc7->levels[0].byte_length != 16 * 16 || bc7->alpha != asset::AlphaMode::straight ||
+      bc7->interpretation != asset::ColorInterpretation::srgb || !asset::validate(*bc7))
+    return 4;
+
+  // A source with alpha is never silently turned into a target without it.
+  request.target = asset::CompressedFormat::bc1_rgb;
+  const auto bc1 = bu::transcodeKtx2(*etc1s, request);
+  if (bc1 || bc1.error().code() != bu::make_error_code(bu::BasisuTranscodeError::unsupported_target))
+    return 5;
+  // The output limit is checked before anything is allocated.
+  request.target = asset::CompressedFormat::rgba8;
+  request.limits.max_output_bytes = 1000;
+  const auto limited = bu::transcodeKtx2(*uastc, request);
+  if (limited || limited.error().code() != bu::make_error_code(bu::BasisuTranscodeError::limit_exceeded))
+    return 6;
+  // An empty source is malformed, by name.
+  const auto empty = bu::transcodeKtx2({}, {});
+  if (empty || empty.error().code().category() != bu::basisu_transcode_error_category())
+    return 7;
+  std::puts("package.adapter_asset_basisu: transcode=PASS");
+  return 0;
+}
+]=])
+foreach(_basisu_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(basisu_${_basisu_prefix_name}_runtime
+    "${${_basisu_prefix_name}_PREFIX}" AdapterAssetBasisu "${_basisu_source}"
+    "package\\.adapter_asset_basisu: transcode=PASS")
+endforeach()
+
 terreate_package_configure_and_install(graphics_only OFF ON)
 terreate_build_consumer(graphics_only_runtime "${graphics_only_PREFIX}" Graphics
   "${_graphics_consumer_source}")
@@ -2669,7 +2779,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "graphics_only;AdapterAssetDraco;ADAPTER_ASSET_DRACO"
                                 "core_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
                                 "platform_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
-                                "graphics_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT")
+                                "graphics_only;AdapterAssetMeshopt;ADAPTER_ASSET_MESHOPT"
+                                "core_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
+                                "platform_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
+                                "graphics_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -2726,7 +2839,7 @@ endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco AdapterAssetMeshopt)
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -3336,15 +3449,77 @@ if(NOT _meshopt_old_optional_result EQUAL 0)
     "an optional meshoptimizer Adapter with meshoptimizer 1.1 failed configuration\n${_meshopt_old_optional_output}")
 endif()
 
+# 11. The Basis Universal Adapter (#325) receives Asset (and Core through it) and nothing else: the
+#     transcoder is compiled into its archive, so the package searches for no library for it
+#     (BASISU_DIR is not even set here), imports no Vulkan, no GLFW, no Graphics, no Platform, no
+#     Integration, no other Adapter, and no Basis Universal include directory is in its usage
+#     requirements.
+foreach(_basisu_isolation_prefix_name IN ITEMS asset_only all_components)
+  terreate_configure_consumer("basisu-isolation-${_basisu_isolation_prefix_name}"
+    "${${_basisu_isolation_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetBasisu)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetBasisu)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a Basis Universal Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             draco::draco draco::draco_static meshoptimizer::meshoptimizer
+                             glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a Basis Universal Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetBasisu INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" STREQUAL "Terreate::Asset")
+  message(FATAL_ERROR "the Basis Universal Adapter must link exactly Asset: ${_links}")
+endif()
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetBasisu ${_property})
+  if("${_value}" MATCHES "basis_universal|basisu_transcoder|zstd|BASISD")
+    message(FATAL_ERROR "Basis Universal leaked into the Adapter's ${_property}: ${_value}")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_basisu/transcoder.hpp>\nint main() { return terreate::adapter::asset_basisu::transcodeKtx2({}, {}) ? 1 : 0; }\n")
+add_executable(basisu_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(basisu_isolation PRIVATE Terreate::AdapterAssetBasisu)
+set_target_properties(basisu_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _basisu_isolation_result _basisu_isolation_output)
+  if(NOT _basisu_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_basisu_isolation_prefix_name} Basis Universal Adapter consumer needed more than Asset\n"
+      "${_basisu_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/basisu-isolation-${_basisu_isolation_prefix_name}-build"
+    RESULT_VARIABLE _basisu_isolation_build_result
+    OUTPUT_VARIABLE _basisu_isolation_build_output
+    ERROR_VARIABLE _basisu_isolation_build_error)
+  if(NOT _basisu_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_basisu_isolation_prefix_name} Basis Universal Adapter consumer failed to build\n"
+      "${_basisu_isolation_build_output}\n${_basisu_isolation_build_error}")
+  endif()
+endforeach()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
-                                          AdapterAssetDraco AdapterAssetMeshopt)
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
-  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt")
+  if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt|[Bb]asisu")
     message(FATAL_ERROR "${_target} links the Adapter: ${_links}")
   endif()
 endforeach()
@@ -3374,7 +3549,8 @@ if(NOT "${_meshopt_links}" MATCHES
   message(FATAL_ERROR
     "the meshoptimizer Adapter must link Asset and a link-only meshoptimizer: ${_meshopt_links}")
 endif()
-foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf)
+foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetBasisu)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if(NOT "${_links}" STREQUAL "Terreate::Asset")
     message(FATAL_ERROR "${_target} must link exactly Asset (the Adapters do not link each other): ${_links}")

@@ -2,10 +2,12 @@
 #
 # Built and used by tools/verify-non-nix.sh (build context: the tools/ directory).
 # Everything comes from Debian packages except cgltf (which Debian does not package), the
-# Vulkan headers, Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8) and
-# meshoptimizer (the backend of the meshoptimizer Adapter): tools/fetch-deps.sh downloads the
-# pinned archives, checks their SHA-256 and unpacks them (Draco and meshoptimizer are built and
-# installed from source). There is no Nix in this image.
+# Vulkan headers, Draco (Debian's libdraco-dev is 1.5.6, the Adapter needs >= 1.5.8),
+# meshoptimizer (the backend of the meshoptimizer Adapter) and Basis Universal (the source tree of
+# the Basis Universal Adapter's transcoder, which no distribution packages): tools/fetch-deps.sh
+# downloads the pinned archives, checks their SHA-256 and unpacks them (Draco and meshoptimizer are
+# built and installed from source; Basis Universal is only unpacked, the Adapter compiles it). There
+# is no Nix in this image.
 FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -37,7 +39,7 @@ USER builder
 WORKDIR /work
 
 # cgltf, Vulkan-Headers (Debian 13 ships 1.4.309, Terreate needs >= 1.4.321), Draco 1.5.9
-# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8) and meshoptimizer 1.2: pinned and
-# hash-verified by the helper script (explicit network use, at image build time; Draco and
-# meshoptimizer are built from the verified source).
+# (Debian 13 ships 1.5.6, the Adapter needs >= 1.5.8), meshoptimizer 1.2 and the Basis Universal
+# 2.50 source tree: pinned and hash-verified by the helper script (explicit network use, at image
+# build time; Draco and meshoptimizer are built from the verified source).
 RUN terreate-fetch-deps /opt/deps

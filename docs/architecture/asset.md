@@ -412,6 +412,36 @@ Tests: `asset.ktx2` builds KTX2 files by hand (Basis ETC1S, a native BC7, Zstand
 checks every parsed field, refuses every truncation of a file, each malformed field listed above, the limits, and
 checks that every single-byte mutation of the header, index and descriptor either fails or gives a consistent result.
 
+### Compressed images: the result of a transcode (#325)
+
+`<terreate/asset/compressed_image.hpp>`: the CPU-side types of GPU block formats. They are **separate from `ImageData`**
+(which is pixels: pitches, mip generation, read-back) and carry no Vulkan type and no dependency; the code that makes
+them from a parsed KTX2 file is the [Basis Universal Adapter](asset_basisu.md), and the application, not the library,
+chooses the format.
+
+- `CompressedFormat`: `rgba8` (uncompressed, an explicit target that the application may choose; never an automatic
+  fallback), `bc1_rgb`, `bc3_rgba`, `bc4_r`, `bc5_rg`, `bc7_rgba`, `etc2_rgb`, `etc2_rgba`, `astc_4x4_rgba`.
+  `blockWidth`, `blockHeight`, `bytesPerBlock`, `componentCount`, `hasAlpha`, `isBlockCompressed` and
+  `interpretationAllowed` are `constexpr`; `imageByteSize(format, width, height)` is the size of one image padded to whole
+  blocks and is `nullopt` on overflow (checked before any allocation that depends on it).
+- `CompressedImageData`: format, `ColorInterpretation` and `AlphaMode` (the same enums as `ImageData`; sRGB needs a format
+  with three or four components, a normal map two or more, so `bc4_r` and `bc5_rg` are never sRGB), extent (depth 1),
+  `layers`, `faces` (1 or 6, a cube is square), `levels` (offset and byte length per mip level into the one owning `data`
+  vector), `levelExtent`, `blockWidth()` / `blockHeight()` and `imageBytes(level, layer, face)`. A level holds its images
+  in the order of KTX2: layer by layer, face by face inside a layer; each image is a tight grid of whole blocks,
+  rows of blocks top-first.
+- `validate(CompressedImageData)` reports the first violation with a named `CompressedImageError`: `zero_extent`,
+  `invalid_depth`, `invalid_layer_count`, `invalid_face_count`, `cube_not_square`, `invalid_level_count`,
+  `interpretation_not_allowed`, `alpha_mode_not_allowed`, `level_size_mismatch` (a level's byte length is not
+  `layers * faces * imageByteSize` of its level extent), `level_out_of_bounds`, `size_overflow` (nothing wraps),
+  `invalid_image_index` (`imageBytes`). Overlap between levels is not checked, as for `ImageData`.
+- `TranscodeRequest` (target, optional interpretation override, `discard_alpha`, limits) and `TranscodeLimits` (input,
+  output and working-memory byte limits, dimension, pixel count, image count) are the inputs of a transcode. They live
+  here so that a later Integration or glTF layer can name them without depending on the Adapter.
+
+Tests: `asset.compressed_image` (the helper tables, the size arithmetic including overflow, image lookup in a cube array,
+every validation error).
+
 ### Mip chain generation (#467)
 
 `<terreate/asset/mip_chain.hpp>`: `generateMipChain(image, options) -> Result<ImageData>` makes the mip levels of an

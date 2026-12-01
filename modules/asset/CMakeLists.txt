@@ -8,6 +8,7 @@ endif()
 # links neither Graphics nor Platform, so a consumer of Asset alone receives
 # nothing but Core (#345).
 add_library(terreate_asset STATIC
+  src/compressed_image.cpp
   src/image_data.cpp
   src/ktx2.cpp
   src/mip_chain.cpp
@@ -16,6 +17,7 @@ add_library(terreate_asset STATIC
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
+  include/terreate/asset/compressed_image.hpp
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
   include/terreate/asset/image_data.hpp

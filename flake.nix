@@ -11,9 +11,17 @@
       url = "github:jkuhlmann/cgltf";
       flake = false;
     };
+    # Basis Universal (Apache-2.0) is not in nixpkgs and installs no CMake package. Its source tree
+    # is pinned by flake.lock (tag v2_50 = 2.50, the minimum the adapter requires) and is the
+    # backend of the optional AdapterAssetBasisu component (#325): the transcoder is compiled into
+    # the Adapter, so it is a build-time input only, never of the CMake package.
+    basisu = {
+      url = "github:BinomialLLC/basis_universal/v2_50";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, cgltf }:
+  outputs = { self, nixpkgs, flake-utils, cgltf, basisu }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -55,6 +63,10 @@
           # The directory that contains cgltf.h (the root of the pinned flake
           # input); read by the AdapterAssetGltfCgltf configure step.
           CGLTF_INCLUDE = "${cgltf}";
+          # The root of the pinned Basis Universal source tree (it contains
+          # transcoder/basisu_transcoder.cpp); read by the AdapterAssetBasisu configure step, which
+          # compiles the transcoder into the Adapter.
+          BASISU_DIR = "${basisu}";
           # The directory that contains draco-config.cmake (nixpkgs installs it in
           # share/cmake/draco); read by the AdapterAssetDraco configure step. Draco is a
           # compiled library, so unlike stb and cgltf the installed package needs it again.
