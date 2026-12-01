@@ -115,6 +115,13 @@ auto uploadCompressedImageBlocking(const graphics::Device &device,
                                    std::uint64_t timeout_ns,
                                    const CompressedImageUploadConvenienceDescription &description)
     -> terreate::Result<CompressedImageUploadResult> {
+  // The support decision is checked before the helper fence, pool and command buffer exist, so a
+  // refusal creates nothing at all (submitCompressedImageUpload checks again, which is cheap).
+  const auto early_plan = planCompressedImageUploadWithDefaults(image_data, description);
+  if (!early_plan)
+    return std::unexpected(early_plan.error());
+  if (auto supported = checkCompressedFormatSupport(*early_plan, format_properties); !supported)
+    return std::unexpected(supported.error());
   auto fence = graphics::createFence(device, {});
   if (!fence)
     return std::unexpected(fence.error());

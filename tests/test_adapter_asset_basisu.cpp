@@ -440,6 +440,10 @@ void layersAndFaces() {
 // levels each) transcodes to identical output for every target: supercompression changes the
 // file, not the texels.
 void zstdOnlyChangesTheContainer() {
+  if (!check(std::string(fixtures[4].name) == "uastc_rgb_10x6" &&
+                 std::string(fixtures[11].name) == "uastc_rgb_10x6_raw",
+             "the fixture indexes of the zstd comparison"))
+    return;
   const asset::CompressedImageSource compressed = parsed(fixtures[4]); // uastc_rgb_10x6
   const asset::CompressedImageSource raw = parsed(fixtures[11]);       // uastc_rgb_10x6_raw
   check(compressed.levels.size() == 4 && raw.levels.size() == 4,
