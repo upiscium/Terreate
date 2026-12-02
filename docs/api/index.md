@@ -52,6 +52,7 @@ Include only the headers you use: `#include <terreate/graphics/buffer.hpp>`.
 | Pipelines | `pipeline_layout.hpp`, `compute_pipeline.hpp`, `graphics_pipeline.hpp` | [Pipeline](../architecture/pipeline.md), [Graphics pipeline](../architecture/graphics_pipeline.md) |
 | Recording | `command_pool.hpp`, `command_buffer.hpp`, `pipeline_commands.hpp`, `rendering_commands.hpp`, `barriers.hpp` | [Command lifecycle](../architecture/command_lifecycle.md), [Pipeline commands](../architecture/pipeline_commands.md), [Rendering commands](../architecture/rendering_commands.md) |
 | Submission and lifetime | `submission.hpp`, `synchronization.hpp`, `completion.hpp`, `retirement.hpp` | [Submission](../architecture/gpu_submission.md), [Completion](../architecture/gpu_completion.md), [Retirement](../architecture/gpu_retirement.md) |
+| Transient resource reuse | `transient_allocator.hpp` | [Transient resource pools](../architecture/transient_allocator.md) |
 | Presentation | `surface.hpp`, `swapchain.hpp`, `swapchain_frame.hpp`, `swapchain_retirement.hpp`, `presentation.hpp` | [Surface](../architecture/surface.md), [Presentation](../architecture/presentation.md) |
 
 ## Complete Doxygen output
