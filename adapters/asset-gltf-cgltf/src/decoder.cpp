@@ -66,6 +66,9 @@ constexpr std::string_view volume_extension_name = "KHR_materials_volume";
 // KHR_materials_clearcoat and KHR_materials_sheen (#476) are data only as well.
 constexpr std::string_view clearcoat_extension_name = "KHR_materials_clearcoat";
 constexpr std::string_view sheen_extension_name = "KHR_materials_sheen";
+// KHR_materials_iridescence and KHR_materials_dispersion (#506) are data only as well.
+constexpr std::string_view iridescence_extension_name = "KHR_materials_iridescence";
+constexpr std::string_view dispersion_extension_name = "KHR_materials_dispersion";
 // KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
 // normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
@@ -82,7 +85,8 @@ constexpr bool appliedExtension(std::string_view name) noexcept {
          name == unlit_extension_name || name == ior_extension_name ||
          name == specular_extension_name || name == transmission_extension_name ||
          name == volume_extension_name || name == clearcoat_extension_name ||
-         name == sheen_extension_name || name == mesh_quantization_extension_name ||
+         name == sheen_extension_name || name == iridescence_extension_name ||
+         name == dispersion_extension_name || name == mesh_quantization_extension_name ||
          name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
@@ -2283,6 +2287,21 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       slots.push_back({&native.sheen_roughness_texture, Use::linear, &sheen.roughness_texture,
                        "extensions.KHR_materials_sheen.sheenRoughnessTexture"});
     }
+    // KHR_materials_iridescence: both textures are linear (intensity red, thickness green). cgltf
+    // fills the extension's defaults (ior 1.3, thickness 100 and 400) when a value is absent.
+    asset::IridescenceData iridescence;
+    if (material.has_iridescence != 0) {
+      const cgltf_iridescence &native = material.iridescence;
+      iridescence.factor = native.iridescence_factor;
+      iridescence.ior = native.iridescence_ior;
+      iridescence.thickness_min = native.iridescence_thickness_min;
+      iridescence.thickness_max = native.iridescence_thickness_max;
+      slots.push_back({&native.iridescence_texture, Use::linear, &iridescence.texture,
+                       "extensions.KHR_materials_iridescence.iridescenceTexture"});
+      slots.push_back({&native.iridescence_thickness_texture, Use::linear,
+                       &iridescence.thickness_texture,
+                       "extensions.KHR_materials_iridescence.iridescenceThicknessTexture"});
+    }
     for (const Slot &slot : slots) {
       auto reference = textureRef(*slot.view, slot.use, path + "." + slot.name);
       if (!reference)
@@ -2299,17 +2318,20 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       out.clearcoat = clearcoat;
     if (material.has_sheen != 0)
       out.sheen = sheen;
+    if (material.has_iridescence != 0)
+      out.iridescence = iridescence;
+    // KHR_materials_dispersion: cgltf stores 0 when the extension has no value.
+    if (material.has_dispersion != 0)
+      out.dispersion = material.dispersion.dispersion;
 
     struct Flag {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 5> flags{{
+    const std::array<Flag, 3> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
-        {material.has_iridescence, "KHR_materials_iridescence"},
         {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},
         {material.has_anisotropy, "KHR_materials_anisotropy"},
-        {material.has_dispersion, "KHR_materials_dispersion"},
     }};
     for (const Flag &flag : flags) {
       if (flag.present != 0)

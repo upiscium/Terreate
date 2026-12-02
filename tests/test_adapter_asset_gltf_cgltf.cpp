@@ -1022,9 +1022,9 @@ void imageDecoderCases() {
 // One file with many unsupported features (also a fuzzing seed).
 std::string unsupportedDoc() {
   // One file with an animation, a skin with its attributes, a morph target, a camera, a punctual
-  // light, a texture transform, extras, an unknown extension, an iridescence material, a primitive
-  // with a mode that is no glTF mode (skipped) next to a triangle primitive (kept) and a mesh that
-  // has only such a primitive.
+  // light, a texture transform, extras, an unknown extension, a diffuse-transmission material, a
+  // primitive with a mode that is no glTF mode (skipped) next to a triangle primitive (kept) and a
+  // mesh that has only such a primitive.
   BinBuilder bin;
   const std::array<float, 9> positions{0, 0, 0, 1, 0, 0, 0, 1, 0};
   const std::array<float, 3> times{0, 1, 2};
@@ -1040,7 +1040,7 @@ std::string unsupportedDoc() {
   doc.set("asset", R"({"version":"2.0","extras":{"a":1}})");
   doc.set(
       "extensionsUsed",
-      R"(["KHR_lights_punctual","KHR_texture_transform","KHR_materials_iridescence","EXT_unknown_thing"])");
+      R"(["KHR_lights_punctual","KHR_texture_transform","KHR_materials_diffuse_transmission","EXT_unknown_thing"])");
   doc.set("extras", R"({"hello":[1,2,3]})");
   doc.set("scene", "0");
   doc.set("scenes", R"([{"nodes":[0,1,2]}])");
@@ -1062,9 +1062,11 @@ std::string unsupportedDoc() {
           R"("WEIGHTS_0":3,"_CUSTOM":0,"TEXCOORD_0":4},"targets":[{"POSITION":0}],"material":0},)"
           R"({"attributes":{"POSITION":0},"mode":9}]},)"
           R"({"name":"fanmesh","primitives":[{"attributes":{"POSITION":0},"mode":9}]}])");
-  doc.set("materials", R"([{"name":"fancy","pbrMetallicRoughness":{"baseColorTexture":{"index":0,)"
-                       R"("extensions":{"KHR_texture_transform":{"scale":[2,2]}}}},)"
-                       R"("extensions":{"KHR_materials_iridescence":{"iridescenceFactor":1}}}])");
+  doc.set(
+      "materials",
+      R"([{"name":"fancy","pbrMetallicRoughness":{"baseColorTexture":{"index":0,)"
+      R"("extensions":{"KHR_texture_transform":{"scale":[2,2]}}}},)"
+      R"("extensions":{"KHR_materials_diffuse_transmission":{"diffuseTransmissionFactor":1}}}])");
   doc.set("textures", R"([{"source":0}])");
   doc.set("images", R"([{"bufferView":4}])");
   doc.set("accessors", R"([{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},)"
@@ -1102,7 +1104,7 @@ void unsupportedFeatures() {
             hasUnsupported(model, "attribute", "WEIGHTS_0") &&
             hasUnsupported(model, "attribute", "_CUSTOM") &&
             hasUnsupported(model, "extension", "EXT_unknown_thing") &&
-            hasUnsupported(model, "material-extension", "KHR_materials_iridescence") &&
+            hasUnsupported(model, "material-extension", "KHR_materials_diffuse_transmission") &&
             hasUnsupported(model, "primitive-mode", "unknown mode"),
         "the unsupported entries are named");
   // Kept: the triangle primitive of the first mesh; the primitive with the unknown mode and
@@ -1123,7 +1125,7 @@ void unsupportedFeatures() {
             model.nodes[2].light == 0 && !model.nodes[0].light,
         "the punctual light is kept and placed by its node");
   // KHR_texture_transform is applied (#476), so it is neither a texture-transform finding nor an
-  // unsupported extension; the iridescence extension next to it still is.
+  // unsupported extension; the diffuse-transmission extension next to it still is.
   check(!hasUnsupported(model, "texture-transform") &&
             !hasUnsupported(model, "extension", "KHR_texture_transform"),
         "an applied extension is not reported as unsupported");
@@ -1301,12 +1303,12 @@ void lineLoopLimit() {
 
 void requiredExtensionsAndVersions() {
   Doc doc = triangleDoc(dataUri(triangleBin()));
-  doc.set("extensionsUsed", R"(["KHR_materials_iridescence"])");
-  doc.set("extensionsRequired", R"(["KHR_materials_iridescence"])");
+  doc.set("extensionsUsed", R"(["KHR_materials_diffuse_transmission"])");
+  doc.set("extensionsRequired", R"(["KHR_materials_diffuse_transmission"])");
   const auto required = decodeText(doc.str());
   if (failedWith(required, GltfDecodeError::unsupported_required_extension,
                  "a required extension that is not implemented is refused"))
-    check(required.error().detail().find("KHR_materials_iridescence") != std::string::npos,
+    check(required.error().detail().find("KHR_materials_diffuse_transmission") != std::string::npos,
           "the error names the extension");
   // The material extensions of #476 are applied (data only), so they may be required.
   Doc applied = triangleDoc(dataUri(triangleBin()));
@@ -2059,11 +2061,12 @@ void appliedMaterialExtensions() {
 
   // A texture transform on a slot the Adapter does not read is not applied, and the extension that
   // owns the slot is reported.
-  const auto iridescence = decodeWith(
-      R"([{"extensions":{"KHR_materials_iridescence":{"iridescenceTexture":{"index":0,"extensions":)"
+  const auto transmissive = decodeWith(
+      R"([{"extensions":{"KHR_materials_diffuse_transmission":{"diffuseTransmissionTexture":{"index":0,"extensions":)"
       R"({"KHR_texture_transform":{"scale":[2,2]}}}}}}])");
-  if (decodesValid(iridescence, "a transform inside an unsupported extension decodes"))
-    check(hasUnsupported(iridescence->model, "material-extension", "KHR_materials_iridescence"),
+  if (decodesValid(transmissive, "a transform inside an unsupported extension decodes"))
+    check(hasUnsupported(transmissive->model, "material-extension",
+                         "KHR_materials_diffuse_transmission"),
           "the extension that owns the texture is reported");
 
   // Bad values are refused (never clamped or dropped).
@@ -2253,26 +2256,28 @@ void transmissionAndVolumeExtensions() {
 
   // Unsupported material extensions next to them are still reported, by name.
   const std::string mixed_used =
-      R"(["KHR_materials_transmission","KHR_materials_volume","KHR_materials_iridescence",)"
+      R"(["KHR_materials_transmission","KHR_materials_volume","KHR_materials_diffuse_transmission",)"
       R"("KHR_materials_anisotropy"])";
   const auto mixed = decodeWith(
       R"([{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1},)"
-      R"("KHR_materials_volume":{},"KHR_materials_iridescence":{},"KHR_materials_anisotropy":{}}}])",
+      R"("KHR_materials_volume":{},"KHR_materials_diffuse_transmission":{},"KHR_materials_anisotropy":{}}}])",
       mixed_used);
   if (decodesValid(mixed, "transmission next to unsupported extensions decodes")) {
-    check(hasUnsupported(mixed->model, "material-extension", "KHR_materials_iridescence") &&
-              hasUnsupported(mixed->model, "material-extension", "KHR_materials_anisotropy") &&
-              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_transmission") &&
-              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_volume") &&
-              mixed->model.materials[0].transmission && mixed->model.materials[0].volume,
-          "only the remaining unsupported extensions are reported");
+    check(
+        hasUnsupported(mixed->model, "material-extension", "KHR_materials_diffuse_transmission") &&
+            hasUnsupported(mixed->model, "material-extension", "KHR_materials_anisotropy") &&
+            !hasUnsupported(mixed->model, "material-extension", "KHR_materials_transmission") &&
+            !hasUnsupported(mixed->model, "material-extension", "KHR_materials_volume") &&
+            mixed->model.materials[0].transmission && mixed->model.materials[0].volume,
+        "only the remaining unsupported extensions are reported");
   }
   Doc mixed_required = materialDoc(R"([{}])", mixed_used);
   mixed_required.set("extensionsRequired", mixed_used);
   const auto refused = decodeText(mixed_required.str(), {}, ImageDecoderView::bind(images));
   if (failedWith(refused, GltfDecodeError::unsupported_required_extension,
                  "a required unsupported extension next to transmission is refused"))
-    check(refused.error().detail().find("KHR_materials_iridescence") != std::string::npos &&
+    check(refused.error().detail().find("KHR_materials_diffuse_transmission") !=
+                  std::string::npos &&
               refused.error().detail().find("KHR_materials_transmission") == std::string::npos &&
               refused.error().detail().find("KHR_materials_volume") == std::string::npos,
           "only the unsupported extensions are named");
@@ -2412,20 +2417,18 @@ void clearcoatAndSheenExtensions() {
   // Unsupported material extensions next to them are still reported, by name, and refused when
   // required.
   const std::string mixed_used =
-      R"(["KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_iridescence",)"
+      R"(["KHR_materials_clearcoat","KHR_materials_sheen",)"
       R"("KHR_materials_anisotropy","KHR_materials_pbrSpecularGlossiness",)"
-      R"("KHR_materials_diffuse_transmission","KHR_materials_dispersion"])";
+      R"("KHR_materials_diffuse_transmission"])";
   const auto mixed = decodeWith(
       R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":1},"KHR_materials_sheen":{},)"
-      R"("KHR_materials_iridescence":{},"KHR_materials_anisotropy":{},)"
-      R"("KHR_materials_pbrSpecularGlossiness":{},"KHR_materials_diffuse_transmission":{},)"
-      R"("KHR_materials_dispersion":{}}}])",
+      R"("KHR_materials_anisotropy":{},"KHR_materials_pbrSpecularGlossiness":{},)"
+      R"("KHR_materials_diffuse_transmission":{}}}])",
       mixed_used);
   if (decodesValid(mixed, "clearcoat next to unsupported extensions decodes")) {
     bool all_reported = true;
-    for (const char *name : {"KHR_materials_iridescence", "KHR_materials_anisotropy",
-                             "KHR_materials_pbrSpecularGlossiness",
-                             "KHR_materials_diffuse_transmission", "KHR_materials_dispersion"})
+    for (const char *name : {"KHR_materials_anisotropy", "KHR_materials_pbrSpecularGlossiness",
+                             "KHR_materials_diffuse_transmission"})
       all_reported = all_reported && hasUnsupported(mixed->model, "material-extension", name);
     check(all_reported &&
               !hasUnsupported(mixed->model, "material-extension", "KHR_materials_clearcoat") &&
@@ -2435,11 +2438,11 @@ void clearcoatAndSheenExtensions() {
   }
   Doc mixed_required = materialDoc(R"([{}])", mixed_used);
   mixed_required.set("extensionsRequired", R"(["KHR_materials_clearcoat","KHR_materials_sheen",)"
-                                           R"("KHR_materials_iridescence"])");
+                                           R"("KHR_materials_anisotropy"])");
   const auto refused = decodeText(mixed_required.str(), {}, ImageDecoderView::bind(images));
   if (failedWith(refused, GltfDecodeError::unsupported_required_extension,
                  "a required unsupported extension next to clearcoat is refused"))
-    check(refused.error().detail().find("KHR_materials_iridescence") != std::string::npos &&
+    check(refused.error().detail().find("KHR_materials_anisotropy") != std::string::npos &&
               refused.error().detail().find("KHR_materials_clearcoat") == std::string::npos &&
               refused.error().detail().find("KHR_materials_sheen") == std::string::npos,
           "only the unsupported extension is named");
@@ -2480,8 +2483,141 @@ void clearcoatAndSheenExtensions() {
   }
 
   // Each remaining unsupported material extension is refused on its own when required.
-  for (const char *name : {"KHR_materials_iridescence", "KHR_materials_anisotropy",
-                           "KHR_materials_diffuse_transmission", "KHR_materials_dispersion",
+  for (const char *name : {"KHR_materials_anisotropy", "KHR_materials_diffuse_transmission",
+                           "KHR_materials_pbrSpecularGlossiness"}) {
+    const std::string list = std::string{"[\""} + name + "\"]";
+    Doc single = materialDoc(R"([{}])", list);
+    single.set("extensionsRequired", list);
+    failedWith(decodeText(single.str(), {}, ImageDecoderView::bind(images)),
+               GltfDecodeError::unsupported_required_extension,
+               "a required unsupported material extension is refused");
+  }
+}
+
+// #506: KHR_materials_iridescence and KHR_materials_dispersion are read into MaterialData (data
+// only): the values, the extension defaults cgltf fills in, the texture slots with their
+// interpretation and KHR_texture_transform, and refusal of bad values.
+void iridescenceAndDispersionExtensions() {
+  const auto materialDoc = [](const std::string &materials, const std::string &used) {
+    Doc doc = triangleDoc(dataUri(triangleBin()));
+    doc.set("extensionsUsed", used);
+    doc.set("materials", materials);
+    doc.set("textures", R"([{"source":0},{"source":1}])");
+    doc.set("images",
+            R"([{"uri":"data:image/png;base64,YWJj"},{"uri":"data:image/png;base64,ZGVm"}])");
+    return doc;
+  };
+  const std::string both_used = R"(["KHR_materials_iridescence","KHR_materials_dispersion",)"
+                                R"("KHR_texture_transform"])";
+  StubImages images;
+  const auto decodeWith = [&](const std::string &materials, const std::string &used = "") {
+    return decodeText(materialDoc(materials, used.empty() ? both_used : used).str(), {},
+                      ImageDecoderView::bind(images));
+  };
+  const auto result = decodeWith(
+      R"([{"extensions":{"KHR_materials_iridescence":{"iridescenceFactor":0.5,)"
+      R"("iridescenceIor":1.6,"iridescenceThicknessMinimum":200,"iridescenceThicknessMaximum":800,)"
+      R"("iridescenceTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,2]}}},)"
+      R"("iridescenceThicknessTexture":{"index":1,"texCoord":1}},)"
+      R"("KHR_materials_dispersion":{"dispersion":0.25}}},)"
+      R"({"extensions":{"KHR_materials_iridescence":{},"KHR_materials_dispersion":{}}},)"
+      R"({"extensions":{"KHR_materials_dispersion":{"dispersion":1}}},)"
+      R"({"extensions":{"KHR_materials_iridescence":{"iridescenceThicknessMinimum":500,)"
+      R"("iridescenceThicknessMaximum":100}}},{}])");
+  if (!decodesValid(result, "materials with iridescence and dispersion decode"))
+    return;
+  const auto &model = result->model;
+  const auto &full = model.materials[0];
+  check(full.iridescence && full.iridescence->factor == 0.5F && full.iridescence->ior == 1.6F &&
+            full.iridescence->thickness_min == 200.0F && full.iridescence->thickness_max == 800.0F,
+        "the iridescence values are read");
+  check(full.iridescence && full.iridescence->texture && full.iridescence->texture->texture == 0 &&
+            full.iridescence->texture->transform &&
+            full.iridescence->texture->transform->scale[0] == 2.0F &&
+            full.iridescence->thickness_texture &&
+            full.iridescence->thickness_texture->texture == 1 &&
+            full.iridescence->thickness_texture->texcoord == 1,
+        "the iridescence textures are read, the first with its KHR_texture_transform");
+  check(full.dispersion && *full.dispersion == 0.25F, "the dispersion value is read");
+  const auto &defaults = model.materials[1];
+  check(defaults.iridescence && *defaults.iridescence == asset::IridescenceData{} &&
+            defaults.iridescence->ior == 1.3F && defaults.iridescence->thickness_min == 100.0F &&
+            defaults.iridescence->thickness_max == 400.0F,
+        "the iridescence extension without values is present with the extension defaults");
+  check(defaults.dispersion && *defaults.dispersion == 0.0F,
+        "the dispersion extension without a value is present and 0");
+  const auto &dispersion_only = model.materials[2];
+  check(!dispersion_only.iridescence && dispersion_only.dispersion &&
+            *dispersion_only.dispersion == 1.0F,
+        "a dispersion without iridescence is kept");
+  const auto &reversed = model.materials[3];
+  check(reversed.iridescence && reversed.iridescence->thickness_min == 500.0F &&
+            reversed.iridescence->thickness_max == 100.0F && !reversed.dispersion,
+        "a thickness maximum below the minimum is kept, the extension states no order");
+  const auto &plain = model.materials[4];
+  check(!plain.iridescence && !plain.dispersion, "a material without the extensions has neither");
+  check(!hasUnsupported(model, "material-extension") && !hasUnsupported(model, "extension"),
+        "the extensions are not reported as unsupported");
+  check(images.seen.size() == 2 &&
+            images.seen[0].interpretation == asset::ColorInterpretation::linear &&
+            images.seen[1].interpretation == asset::ColorInterpretation::linear,
+        "the iridescence and thickness textures are linear");
+  check(asset::validate(model).has_value(), "the decoded model validates");
+
+  // Both may be required: the data needs no decoder.
+  Doc required = materialDoc(R"([{}])", both_used);
+  required.set("extensionsRequired", both_used);
+  decodesValid(decodeText(required.str(), {}, ImageDecoderView::bind(images)),
+               "applied iridescence and dispersion may be required");
+
+  // Unsupported material extensions next to them are still reported and refused when required.
+  const std::string mixed_used = R"(["KHR_materials_iridescence","KHR_materials_dispersion",)"
+                                 R"("KHR_materials_anisotropy"])";
+  const auto mixed =
+      decodeWith(R"([{"extensions":{"KHR_materials_iridescence":{},"KHR_materials_dispersion":{},)"
+                 R"("KHR_materials_anisotropy":{}}}])",
+                 mixed_used);
+  if (decodesValid(mixed, "iridescence next to an unsupported extension decodes"))
+    check(hasUnsupported(mixed->model, "material-extension", "KHR_materials_anisotropy") &&
+              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_iridescence") &&
+              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_dispersion") &&
+              mixed->model.materials[0].iridescence && mixed->model.materials[0].dispersion,
+          "only the remaining unsupported extension is reported");
+  Doc mixed_required = materialDoc(R"([{}])", mixed_used);
+  mixed_required.set("extensionsRequired", mixed_used);
+  const auto refused = decodeText(mixed_required.str(), {}, ImageDecoderView::bind(images));
+  if (failedWith(refused, GltfDecodeError::unsupported_required_extension,
+                 "a required unsupported extension next to iridescence is refused"))
+    check(refused.error().detail().find("KHR_materials_anisotropy") != std::string::npos &&
+              refused.error().detail().find("KHR_materials_iridescence") == std::string::npos &&
+              refused.error().detail().find("KHR_materials_dispersion") == std::string::npos,
+          "only the unsupported extension is named");
+
+  // Bad values are refused, never clamped.
+  const auto bad = [&](const std::string &extensions) {
+    return decodeWith(R"([{"extensions":)" + extensions + "}]");
+  };
+  using asset::ModelDataError;
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceFactor":1.5}})"),
+             ModelDataError::invalid_material_value, "an iridescence factor above 1");
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceFactor":-0.5}})"),
+             ModelDataError::invalid_material_value, "a negative iridescence factor");
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceIor":0.9}})"),
+             ModelDataError::invalid_material_value, "an iridescence ior below 1");
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceThicknessMinimum":-1}})"),
+             ModelDataError::invalid_material_value, "a negative iridescence minimum thickness");
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceThicknessMaximum":-1}})"),
+             ModelDataError::invalid_material_value, "a negative iridescence maximum thickness");
+  failedWith(bad(R"({"KHR_materials_dispersion":{"dispersion":-0.1}})"),
+             ModelDataError::invalid_material_value, "a negative dispersion");
+  failedWith(bad(R"({"KHR_materials_iridescence":{"iridescenceThicknessTexture":{"index":9}}})"),
+             GltfDecodeError::malformed_gltf, "an iridescence thickness texture out of range");
+  failedWith(
+      bad(R"({"KHR_materials_iridescence":{"iridescenceTexture":{"index":0,"texCoord":-1}}})"),
+      GltfDecodeError::malformed_gltf, "a negative iridescence texture texCoord");
+
+  // Each remaining unsupported material extension is refused on its own when required.
+  for (const char *name : {"KHR_materials_anisotropy", "KHR_materials_diffuse_transmission",
                            "KHR_materials_pbrSpecularGlossiness"}) {
     const std::string list = std::string{"[\""} + name + "\"]";
     Doc single = materialDoc(R"([{}])", list);
@@ -2982,6 +3118,7 @@ void runAll() {
   iorAndSpecularExtensions();
   transmissionAndVolumeExtensions();
   clearcoatAndSheenExtensions();
+  iridescenceAndDispersionExtensions();
   materialDefaults();
   referenceTriangle();
   boxWithResolverAndImages();

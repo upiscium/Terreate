@@ -93,6 +93,9 @@ TransmissionData &withTransmission(ModelData &model) {
 VolumeData &withVolume(ModelData &model) { return model.materials[0].volume.emplace(); }
 ClearcoatData &withClearcoat(ModelData &model) { return model.materials[0].clearcoat.emplace(); }
 SheenData &withSheen(ModelData &model) { return model.materials[0].sheen.emplace(); }
+IridescenceData &withIridescence(ModelData &model) {
+  return model.materials[0].iridescence.emplace();
+}
 
 template <typename Edit> void expect(ModelDataError error, const char *message, Edit edit) {
   ModelData model = makeModel();
@@ -251,6 +254,51 @@ void validModels() {
   with_layers.sheen.reset();
   check(plain_coat == with_layers, "materials without these extensions are equal");
 
+  // KHR_materials_iridescence and KHR_materials_dispersion (#506): valid values pass (also a
+  // thickness maximum below the minimum), both textures are checked for texcoord sets, and
+  // equality counts presence and every member.
+  ModelData filmed = makeModel();
+  auto &film = withIridescence(filmed);
+  filmed.materials[0].dispersion = 0.0F;
+  check(validate(filmed).has_value(), "iridescence and dispersion with the defaults are valid");
+  check(film.ior == 1.3F && film.thickness_min == 100.0F && film.thickness_max == 400.0F &&
+            film.factor == 0.0F,
+        "the iridescence defaults are those of the extension");
+  film.factor = 1.0F;
+  film.ior = 1.0F;
+  film.thickness_min = 500.0F;
+  film.thickness_max = 0.0F;
+  film.texture = TextureRef{0, 0};
+  film.thickness_texture = TextureRef{0, 0};
+  filmed.materials[0].dispersion = 10.0F;
+  check(validate(filmed).has_value(),
+        "boundary values, an inverted thickness range and set 0 are valid");
+  for (std::size_t which = 0; which < 2; ++which) {
+    ModelData copy = filmed;
+    IridescenceData &f = copy.materials[0].iridescence.emplace(film);
+    (which == 0 ? f.texture : f.thickness_texture) = TextureRef{0, 7};
+    check(hasError(validate(copy), ModelDataError::missing_texcoord_set),
+          "an iridescence texture samples a texcoord set the mesh lacks");
+    copy.nodes[1].mesh.reset();
+    check(validate(copy).has_value(), "an unreached material's iridescence is not checked");
+  }
+  IridescenceData other_film;
+  other_film.ior = 1.5F;
+  check(IridescenceData{} == IridescenceData{} && !(IridescenceData{} == other_film),
+        "iridescence data compare by value");
+  other_film = IridescenceData{};
+  other_film.thickness_max = 401.0F;
+  check(!(IridescenceData{} == other_film), "a different thickness maximum differs");
+  MaterialData plain_film;
+  MaterialData with_film;
+  with_film.iridescence.emplace();
+  check(!(plain_film == with_film), "a material with iridescence differs from one without");
+  with_film.iridescence.reset();
+  with_film.dispersion = 0.0F;
+  check(!(plain_film == with_film), "a material with dispersion 0 differs from one without");
+  with_film.dispersion.reset();
+  check(plain_film == with_film, "materials without these extensions are equal");
+
   // glTF shape: one mesh with two primitives (two MeshData, two materials), used
   // by two instancing nodes; a primitive is also shared by a second mesh.
   ModelData shape = makeModel();
@@ -366,6 +414,14 @@ void everyError() {
   expect(E::index_out_of_range, "sheen roughness texture ref", [](ModelData &m) {
     auto &s = withSheen(m);
     s.roughness_texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "iridescence texture ref", [](ModelData &m) {
+    auto &i = withIridescence(m);
+    i.texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "iridescence thickness texture ref", [](ModelData &m) {
+    auto &i = withIridescence(m);
+    i.thickness_texture = TextureRef{5, 0};
   });
   expect(E::index_out_of_range, "primitive mesh", [](ModelData &m) { m.primitives[0].mesh = 1; });
   expect(E::index_out_of_range, "primitive material",
@@ -563,6 +619,40 @@ void everyError() {
     transform.rotation = kNaN;
     c.normal_texture = TextureRef{0, 0, transform};
   });
+
+  // KHR_materials_iridescence and KHR_materials_dispersion (#506).
+  expect(E::invalid_material_value, "iridescence factor above 1",
+         [](ModelData &m) { withIridescence(m).factor = 1.5F; });
+  expect(E::invalid_material_value, "iridescence factor negative",
+         [](ModelData &m) { withIridescence(m).factor = -0.1F; });
+  expect(E::invalid_material_value, "iridescence factor NaN",
+         [](ModelData &m) { withIridescence(m).factor = kNaN; });
+  expect(E::invalid_material_value, "iridescence ior below 1",
+         [](ModelData &m) { withIridescence(m).ior = 0.99F; });
+  expect(E::invalid_material_value, "iridescence ior NaN",
+         [](ModelData &m) { withIridescence(m).ior = kNaN; });
+  expect(E::invalid_material_value, "iridescence ior infinite",
+         [](ModelData &m) { withIridescence(m).ior = kInf; });
+  expect(E::invalid_material_value, "iridescence minimum thickness negative",
+         [](ModelData &m) { withIridescence(m).thickness_min = -1.0F; });
+  expect(E::invalid_material_value, "iridescence minimum thickness NaN",
+         [](ModelData &m) { withIridescence(m).thickness_min = kNaN; });
+  expect(E::invalid_material_value, "iridescence maximum thickness negative",
+         [](ModelData &m) { withIridescence(m).thickness_max = -1.0F; });
+  expect(E::invalid_material_value, "iridescence maximum thickness infinite",
+         [](ModelData &m) { withIridescence(m).thickness_max = kInf; });
+  expect(E::invalid_material_value, "dispersion negative",
+         [](ModelData &m) { m.materials[0].dispersion = -0.1F; });
+  expect(E::invalid_material_value, "dispersion NaN",
+         [](ModelData &m) { m.materials[0].dispersion = kNaN; });
+  expect(E::invalid_material_value, "dispersion infinite",
+         [](ModelData &m) { m.materials[0].dispersion = kInf; });
+  expect(E::invalid_material_value, "iridescence thickness texture transform NaN",
+         [](ModelData &m) {
+           TextureTransform transform;
+           transform.rotation = kNaN;
+           withIridescence(m).thickness_texture = TextureRef{0, 0, transform};
+         });
 
   expect(E::invalid_transform, "NaN translation",
          [](ModelData &m) { std::get<TrsTransform>(m.nodes[1].transform).translation[1] = kNaN; });
