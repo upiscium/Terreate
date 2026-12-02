@@ -152,6 +152,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | --- | --- | --- |
 | understand the request/plan/effective model | [Configuration](architecture/configuration-resolution.md) | [Graphics](api/graphics.md) |
 | measure the GPU yourself (timestamps, pipeline statistics, VMA memory budget; no profiler) | [Queries](architecture/queries.md) | [Graphics](api/graphics.md) |
+| shorten startup by persisting a pipeline cache (the application does the I/O) | [Pipeline cache](architecture/pipeline_cache.md) | [Graphics](api/graphics.md) |
 | handle errors, get diagnostics and validation messages | [Errors](architecture/error-result.md), [Diagnostics](architecture/diagnostics.md), [Debug utils](architecture/debug_utils.md) | [Core](api/core.md) |
 | describe geometry on the CPU (`MeshData`, primitive generators) | [Asset](architecture/asset.md) | [Asset](api/asset.md) |
 | upload a `MeshData` to GPU buffers, explicitly | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
