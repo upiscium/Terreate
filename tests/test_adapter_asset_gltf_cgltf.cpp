@@ -2397,8 +2397,9 @@ void clearcoatAndSheenExtensions() {
     check(hasDiagnostic(*conflict, "gltf.image.interpretation_conflict",
                         asset::DecodeSeverity::warning),
           "the shared image raises the interpretation conflict warning");
-    check(shared_images.seen.size() == 1 &&
-              shared_images.seen[0].interpretation == Interpretation::srgb,
+    // The five images are all decoded; the shared one (index 3) once, with its first use.
+    check(shared_images.seen.size() == 5 &&
+              shared_images.seen[3].interpretation == Interpretation::srgb,
           "the shared image is decoded once with the interpretation of its first use");
   }
 
