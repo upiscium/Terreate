@@ -9,7 +9,7 @@ import os
 project = "Terreate"
 author = "Terreate contributors"
 copyright = "Terreate contributors"
-release = os.environ.get("TERREATE_VERSION", "0.1.0")
+release = os.environ.get("TERREATE_VERSION", "0.2.0")
 
 extensions = ["myst_parser", "breathe"]
 source_suffix = {".md": "markdown"}
