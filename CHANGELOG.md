@@ -156,6 +156,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   (info `gltf.attribute.quantized_converted`; the dequantization stays in the file's node transform). Without the
   declaration they are still `invalid_accessor`, `NORMAL`/`TANGENT` stay normalized, and the extension may be listed in
   `extensionsRequired` and is no longer reported as unsupported.
+- **glTF material extensions, fourth set: clearcoat and sheen** (#476, step 3 of 3; related #289): the glTF adapter now applies
+  `KHR_materials_clearcoat` and `KHR_materials_sheen` as data only (no shading model, no GPU binding). `asset::MaterialData` gets
+  `clearcoat` (`std::optional<ClearcoatData>`: `factor`, `texture`, `roughness_factor`, `roughness_texture`, `normal_texture`,
+  `normal_scale`) and `sheen` (`std::optional<SheenData>`: `color_factor`, `color_texture`, `roughness_factor`, `roughness_texture`);
+  `asset::validate` checks them (clearcoat factor and roughness, sheen color and roughness in 0..1, clearcoat normal scale finite,
+  texture index range and the `missing_texcoord_set` check). The textures are decoded as `linear` (clearcoat intensity and
+  roughness, sheen roughness), `normal_map` (clearcoat normal) and `srgb` (sheen color); the coat normal scale is read only when the
+  coat normal texture is in the file (default 1), like the base `normal_scale`. Both extensions are no longer reported as
+  `material-extension` and may be listed in `extensionsRequired`; `iridescence`, `anisotropy`, `diffuse_transmission`,
+  `dispersion` and `pbrSpecularGlossiness` are still reported and refused when required. `docs/architecture/asset.md` now lists
+  every represented material extension in one table.
 - **glTF material extensions, third set: transmission and volume** (#476, step 2 of 3; related #289): the glTF adapter now applies
   `KHR_materials_transmission` and `KHR_materials_volume` as data only (no shading model, no GPU binding). `asset::MaterialData` gets
   `transmission` (`std::optional<TransmissionData>`: `factor`, `texture`) and `volume` (`std::optional<VolumeData>`: `thickness_factor`,

@@ -4,6 +4,7 @@
 #include <terreate/asset/model_data.hpp>
 #include <terreate/asset/primitives.hpp>
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -90,6 +91,8 @@ TransmissionData &withTransmission(ModelData &model) {
   return model.materials[0].transmission.emplace();
 }
 VolumeData &withVolume(ModelData &model) { return model.materials[0].volume.emplace(); }
+ClearcoatData &withClearcoat(ModelData &model) { return model.materials[0].clearcoat.emplace(); }
+SheenData &withSheen(ModelData &model) { return model.materials[0].sheen.emplace(); }
 
 template <typename Edit> void expect(ModelDataError error, const char *message, Edit edit) {
   ModelData model = makeModel();
@@ -193,6 +196,61 @@ void validModels() {
   with_glass.transmission.reset();
   check(plain == with_glass, "materials without extensions are equal");
 
+  // KHR_materials_clearcoat and KHR_materials_sheen (#476): valid values pass, every texture is
+  // checked for texcoord sets, and equality counts presence and every member.
+  ModelData coated = makeModel();
+  auto &coat = withClearcoat(coated);
+  auto &sheen = withSheen(coated);
+  check(validate(coated).has_value(), "clearcoat and sheen with the extension defaults are valid");
+  coat.factor = 1.0F;
+  coat.roughness_factor = 1.0F;
+  coat.normal_scale = -2.0F;
+  coat.texture = TextureRef{0, 0};
+  coat.roughness_texture = TextureRef{0, 0};
+  coat.normal_texture = TextureRef{0, 0};
+  sheen.color_factor = {1.0F, 0.5F, 0.0F};
+  sheen.roughness_factor = 1.0F;
+  sheen.color_texture = TextureRef{0, 0};
+  sheen.roughness_texture = TextureRef{0, 0};
+  check(validate(coated).has_value(), "boundary values and set 0 textures are valid");
+  for (std::size_t which = 0; which < 5; ++which) {
+    ModelData copy = coated;
+    ClearcoatData &c = copy.materials[0].clearcoat.emplace(coat);
+    SheenData &s = copy.materials[0].sheen.emplace(sheen);
+    const std::array<std::optional<TextureRef> *, 5> targets{&c.texture, &c.roughness_texture,
+                                                             &c.normal_texture, &s.color_texture,
+                                                             &s.roughness_texture};
+    *targets[which] = TextureRef{0, 7};
+    check(hasError(validate(copy), ModelDataError::missing_texcoord_set),
+          "a clearcoat or sheen texture samples a texcoord set the mesh lacks");
+    copy.nodes[1].mesh.reset();
+    check(validate(copy).has_value(),
+          "an unreached material's clearcoat and sheen are not checked");
+  }
+
+  check(ClearcoatData{} == ClearcoatData{} && ClearcoatData{}.normal_scale == 1.0F,
+        "default clearcoat data are equal and the normal scale is 1");
+  ClearcoatData other_coat;
+  other_coat.normal_scale = 2.0F;
+  check(!(ClearcoatData{} == other_coat), "a different clearcoat normal scale differs");
+  other_coat = ClearcoatData{};
+  other_coat.roughness_factor = 0.5F;
+  check(!(ClearcoatData{} == other_coat), "a different clearcoat roughness differs");
+  check(SheenData{} == SheenData{} && SheenData{}.color_factor == std::array<float, 3>{},
+        "default sheen data are equal and black");
+  SheenData other_sheen;
+  other_sheen.color_factor = {0.0F, 0.0F, 0.1F};
+  check(!(SheenData{} == other_sheen), "a different sheen color differs");
+  MaterialData plain_coat;
+  MaterialData with_layers;
+  with_layers.clearcoat.emplace();
+  check(!(plain_coat == with_layers), "a material with clearcoat differs from one without");
+  with_layers.clearcoat.reset();
+  with_layers.sheen.emplace();
+  check(!(plain_coat == with_layers), "a material with sheen differs from one without");
+  with_layers.sheen.reset();
+  check(plain_coat == with_layers, "materials without these extensions are equal");
+
   // glTF shape: one mesh with two primitives (two MeshData, two materials), used
   // by two instancing nodes; a primitive is also shared by a second mesh.
   ModelData shape = makeModel();
@@ -288,6 +346,26 @@ void everyError() {
   expect(E::index_out_of_range, "volume thickness texture ref", [](ModelData &m) {
     auto &volume = withVolume(m);
     volume.thickness_texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "clearcoat texture ref", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "clearcoat roughness texture ref", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.roughness_texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "clearcoat normal texture ref", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.normal_texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "sheen color texture ref", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.color_texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "sheen roughness texture ref", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.roughness_texture = TextureRef{5, 0};
   });
   expect(E::index_out_of_range, "primitive mesh", [](ModelData &m) { m.primitives[0].mesh = 1; });
   expect(E::index_out_of_range, "primitive material",
@@ -420,6 +498,70 @@ void everyError() {
     TextureTransform transform;
     transform.rotation = kNaN;
     volume.thickness_texture = TextureRef{0, 0, transform};
+  });
+
+  // KHR_materials_clearcoat and KHR_materials_sheen (#476).
+  expect(E::invalid_material_value, "clearcoat factor above 1", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.factor = 1.5F;
+  });
+  expect(E::invalid_material_value, "clearcoat factor negative", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.factor = -0.1F;
+  });
+  expect(E::invalid_material_value, "clearcoat factor NaN", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.factor = kNaN;
+  });
+  expect(E::invalid_material_value, "clearcoat roughness above 1", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.roughness_factor = 1.5F;
+  });
+  expect(E::invalid_material_value, "clearcoat roughness negative", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.roughness_factor = -0.1F;
+  });
+  expect(E::invalid_material_value, "clearcoat roughness NaN", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.roughness_factor = kNaN;
+  });
+  expect(E::invalid_material_value, "clearcoat normal scale NaN", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.normal_scale = kNaN;
+  });
+  expect(E::invalid_material_value, "clearcoat normal scale infinite", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    c.normal_scale = kInf;
+  });
+  expect(E::invalid_material_value, "sheen color above 1", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.color_factor[1] = 1.5F;
+  });
+  expect(E::invalid_material_value, "sheen color negative", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.color_factor[0] = -0.1F;
+  });
+  expect(E::invalid_material_value, "sheen color NaN", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.color_factor[2] = kNaN;
+  });
+  expect(E::invalid_material_value, "sheen roughness above 1", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.roughness_factor = 1.5F;
+  });
+  expect(E::invalid_material_value, "sheen roughness negative", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.roughness_factor = -0.1F;
+  });
+  expect(E::invalid_material_value, "sheen roughness NaN", [](ModelData &m) {
+    auto &s = withSheen(m);
+    s.roughness_factor = kNaN;
+  });
+  expect(E::invalid_material_value, "clearcoat normal texture transform NaN", [](ModelData &m) {
+    auto &c = withClearcoat(m);
+    TextureTransform transform;
+    transform.rotation = kNaN;
+    c.normal_texture = TextureRef{0, 0, transform};
   });
 
   expect(E::invalid_transform, "NaN translation",
