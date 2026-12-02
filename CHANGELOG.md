@@ -8,6 +8,11 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Documentation: effective query capability and coexistence with GPU debuggers** (#235; documentation only): `queries.md` now says how an
+  application observes the effective capability state (`queryTimestampCapabilities`, the Device plan's enabled features,
+  `MemoryBudgets::source`, `InstancePlan::debugUtilsEnabled()`) and has a section on coexistence with external GPU debuggers and
+  `debug_utils.md` points to it.
+
 - **Architecture page: execution, threads and asynchronous work** (#237; documentation only): `docs/architecture/execution.md` states the
   module-wide execution policy, defines the synchronous, polling and background modes with the real APIs, records the grep check that no
   Terreate code creates a thread, lists the callable-taking views and what each page says about the calling thread, states the
