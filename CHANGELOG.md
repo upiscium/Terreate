@@ -25,6 +25,23 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   as not ready, the same native handle and no new VMA allocation after reuse, the compatibility rules, trim, budget, reset,
   misuse errors, and a count of native `vmaCreateBuffer` calls over 32 frames with and without the pool); the installed-package
   smoke consumer links the API.
+- **Explicit pipeline cache persistence utilities** (#330; `<terreate/graphics/pipeline_cache.hpp>`; see
+  [Pipeline cache](docs/architecture/pipeline_cache.md)): `PipelineCache` (move-only RAII, Device parent,
+  `createPipelineCache`) whose `nativeHandle()` plugs into the explicit cache overloads of the compute and graphics
+  pipeline factories (#399 D1). No hidden global cache and no I/O in Graphics: the application passes bytes in and gets
+  bytes out (`getData()` with the two-call protocol and `VK_INCOMPLETE` retry, bounded by `max_bytes`; `info()`).
+  `checkPipelineCacheData(bytes, identity | VkPhysicalDeviceProperties)` is a pure CPU check of the Vulkan cache header
+  (truncation, header version, vendor, device, pipelineCacheUUID) returning a structured `PipelineCacheCompatibility`
+  with observed and expected values. `createPipelineCache` runs it before the native call and **fails by default**
+  on incompatible data with a named `PipelineCacheError` (`header_truncated`, `unsupported_header_version`,
+  `vendor_mismatch`, `device_mismatch`, `uuid_mismatch`); imported data is bounded by `max_initial_data_bytes` (default 256 MiB,
+  `initial_data_too_large`). `externally_synchronized` is accepted only when Vulkan 1.3 `pipelineCreationCacheControl` is
+  enabled (`externally_synchronized_not_enabled` otherwise). `mergePipelineCaches` validates parents and refuses a
+  self-merge. `pipelineCacheMetadata` copies identity and driver facts for the application to store beside a blob. The page
+  states the library's and the application's responsibilities (persistence, invalidation after a driver update,
+  concurrent file access, stored blobs as hostile input to the driver). Tests: `graphics.pipeline_cache.cpu` (hand-built
+  blobs) and `graphics.pipeline_cache` (empty cache, pipeline through the hook, export, re-import, tampered headers,
+  merge, the flag with and without the feature); the installed-package smoke consumer links the API.
 - **SPIR-V reflection** (#262; `<terreate/graphics/shader_reflection.hpp>`, `<terreate/graphics/reflection_conversion.hpp>`, the
   optional component `Terreate::AdapterGraphicsSpirvReflect` with `<terreate/adapter/graphics_spirv_reflect/reflect.hpp>`; see
   [Shader reflection values](docs/architecture/shader_reflection.md) and

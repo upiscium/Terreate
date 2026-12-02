@@ -102,7 +102,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|transient_allocator|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -414,7 +414,7 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
   endforeach()
   if(graphics)
-    foreach(_resource IN ITEMS buffer command_pool command_buffer transfer_commands upload_batch readback_batch spirv_binary shader_module descriptor_set_layout descriptor_pool descriptor_set descriptor_write specialization pipeline_layout compute_pipeline graphics_pipeline pipeline_commands rendering_commands submission retirement transient_allocator image image_view sampler debug_utils surface presentation swapchain swapchain_frame swapchain_retirement synchronization)
+    foreach(_resource IN ITEMS buffer command_pool command_buffer transfer_commands upload_batch readback_batch spirv_binary shader_module descriptor_set_layout descriptor_pool descriptor_set descriptor_write specialization pipeline_layout compute_pipeline graphics_pipeline pipeline_cache transient_allocator pipeline_commands rendering_commands submission retirement image image_view sampler debug_utils surface presentation swapchain swapchain_frame swapchain_retirement synchronization)
       if(NOT EXISTS "${_prefix}/include/terreate/graphics/${_resource}.hpp")
         message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
       endif()
@@ -591,6 +591,12 @@ set_target_properties(package_consumer PROPERTIES
      NOT "${_run_output}" MATCHES "package\\.pipeline_cache: runtime=PASS")
     message(FATAL_ERROR
       "${name} consumer did not exercise the installed explicit pipeline cache hook\n"
+      "${_run_output}\n${_run_error}")
+  endif()
+  if("${component}" STREQUAL "Graphics" AND
+     NOT "${_run_output}" MATCHES "package\\.pipeline_cache_wrapper: runtime=PASS")
+    message(FATAL_ERROR
+      "${name} consumer did not exercise the installed PipelineCache wrapper\n"
       "${_run_output}\n${_run_error}")
   endif()
   if("${component}" STREQUAL "Graphics" AND
@@ -800,6 +806,7 @@ static_assert(std::is_trivially_copyable_v<terreate::graphics::Completion>);
 #include <terreate/graphics/image_view.hpp>
 #include <terreate/graphics/sampler.hpp>
 #include <terreate/graphics/debug_utils.hpp>
+#include <terreate/graphics/pipeline_cache.hpp>
 #include <terreate/graphics/query_pool.hpp>
 #include <terreate/graphics/memory_statistics.hpp>
 #include <terreate/graphics/surface.hpp>
@@ -1484,6 +1491,30 @@ int main() {
     vkDestroyPipelineCache(native_device, cache, nullptr);
     if (!cache_ok) return 47;
     std::puts("package.pipeline_cache: runtime=PASS");
+  }
+  {
+    // Installed PipelineCache wrapper (#330): create, use through the hook, export, check
+    // against the physical device, re-import, and refuse a tampered header by name.
+    namespace g = terreate::graphics;
+    static_assert(!std::is_copy_constructible_v<g::PipelineCache>);
+    auto wrapped = g::createPipelineCache(*pipeline_device);
+    if (!wrapped || !wrapped->correlatedWith(*pipeline_device)) return 74;
+    auto through = g::createComputePipeline(*pipeline_device, *compute_shader, *pipeline_layout,
+                                            {"main"}, wrapped->nativeHandle());
+    if (!through) return 74;
+    const auto exported = wrapped->getData();
+    const auto &properties = pipeline_device->plan()->capabilities().properties;
+    if (!exported || !g::checkPipelineCacheData(*exported, properties).compatible()) return 75;
+    g::PipelineCacheDescription import;
+    import.initial_data = *exported;
+    if (!g::createPipelineCache(*pipeline_device, import)) return 76;
+    auto tampered = *exported;
+    tampered[16] ^= std::byte{1};
+    import.initial_data = tampered;
+    const auto refused = g::createPipelineCache(*pipeline_device, import);
+    if (refused || refused.error().code() != g::make_error_code(g::PipelineCacheError::uuid_mismatch))
+      return 77;
+    std::puts("package.pipeline_cache_wrapper: runtime=PASS");
   }
   {
     // Record installed pipeline commands into a caller-owned CommandBuffer.
