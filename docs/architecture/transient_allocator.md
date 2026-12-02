@@ -68,6 +68,13 @@ Not guaranteed (the application's responsibility):
   them yourself (see [Retirement](gpu_retirement.md)) before the resource is destroyed by `trim`, `reset` or the
   pool's destruction. Reusing a resource keeps its native handle, so a view stays valid while you keep it, but
   the pool will not do that for you.
+- **Buffer mapping** is not touched: a Buffer that is still mapped when released comes back mapped (`mapped()` true)
+  on reuse, and `map()` would then be `already_mapped`. `unmap()` before `release`, or keep using the existing
+  mapping. Do not move the Buffer/Image out of a lease or assign over it: the lease then reports `valid() == false`
+  and release is `already_released`.
+- The borrowed Device, Queue, Fence/Semaphore of every receipt must stay alive until the `collect` that observes
+  them (the `RetirementQueue` contract). A parked resource is destroyed without waiting when the pool is destroyed
+  or move-assigned over (the displaced pool's free AND parked resources go): collect first.
 - A lease that is destroyed without `release` destroys its resource like any `Buffer`/`Image` (complete the GPU
   work first). The pool is not told and counts it as leased from then on, so `pendingCount()` stays nonzero.
 
@@ -105,6 +112,10 @@ creation flags and allocation. Among compatible free resources the most recently
 - `pendingCount()` (leased + parked) and `requireNoPending()` are the assertion-free checks before destroying a pool.
   Destroying a pool destroys its free AND parked resources: the application must have proven completion of the
   parked ones (collect them first). It never terminates and never waits.
+
+Pool identities come from a process-wide atomic counter used only to recognize leases; it carries no allocator state. A
+Buffer over budget after creation is rolled back like an Image (counted in `created_count` and `destroyed_count`, not in
+the high-water mark).
 
 The Allocator is borrowed and must outlive the pool and every lease. A pool is movable; a moved-from pool answers
 `invalid_pool`.

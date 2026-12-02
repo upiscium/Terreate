@@ -161,9 +161,8 @@ template <class Resource, class Description> struct Core {
   }
 
   /// Takes ownership of `resource` into the parked list (receipts nonempty) or the free list.
-  terreate::Result<void> giveBack(Resource &resource, const Description &key,
+  terreate::Result<void> giveBack(Resource &resource, std::uint64_t bytes, const Description &key,
                                   std::span<const SubmissionReceipt> uses, bool unused) {
-    const auto bytes = allocationBytes(resource);
     try {
       std::vector<SubmissionReceipt> receipts;
       if (!unused)
@@ -300,7 +299,7 @@ std::error_code make_error_code(TransientAllocatorError error) noexcept {
 
 TransientBuffer::TransientBuffer(TransientBuffer &&other) noexcept
     : buffer_(std::move(other.buffer_)), requested_(other.requested_), pool_id_(other.pool_id_),
-      reused_(other.reused_) {
+      bytes_(other.bytes_), reused_(other.reused_) {
   other.buffer_.reset();
 }
 TransientBuffer &TransientBuffer::operator=(TransientBuffer &&other) noexcept {
@@ -309,13 +308,14 @@ TransientBuffer &TransientBuffer::operator=(TransientBuffer &&other) noexcept {
     other.buffer_.reset();
     requested_ = other.requested_;
     pool_id_ = other.pool_id_;
+    bytes_ = other.bytes_;
     reused_ = other.reused_;
   }
   return *this;
 }
 TransientImage::TransientImage(TransientImage &&other) noexcept
     : image_(std::move(other.image_)), requested_(other.requested_), pool_id_(other.pool_id_),
-      reused_(other.reused_) {
+      bytes_(other.bytes_), reused_(other.reused_) {
   other.image_.reset();
 }
 TransientImage &TransientImage::operator=(TransientImage &&other) noexcept {
@@ -324,6 +324,7 @@ TransientImage &TransientImage::operator=(TransientImage &&other) noexcept {
     other.image_.reset();
     requested_ = other.requested_;
     pool_id_ = other.pool_id_;
+    bytes_ = other.bytes_;
     reused_ = other.reused_;
   }
   return *this;
@@ -395,6 +396,7 @@ terreate::Result<TransientBuffer> TransientBufferPool::acquire(const BufferDescr
   if (auto slot = impl.core.takeFree(key)) {
     lease.buffer_.emplace(std::move(slot->resource));
     lease.reused_ = true;
+    lease.bytes_ = slot->bytes;
     impl.core.noteLeased(slot->bytes, true);
     return lease;
   }
@@ -412,6 +414,7 @@ terreate::Result<TransientBuffer> TransientBufferPool::acquire(const BufferDescr
     return fail(TransientAllocatorError::budget_exceeded, "acquire");
   }
   lease.buffer_.emplace(std::move(*created));
+  lease.bytes_ = bytes;
   impl.core.noteLeased(bytes, false);
   return lease;
 }
@@ -427,7 +430,8 @@ terreate::Result<void> TransientBufferPool::release(TransientBuffer &lease,
     return fail(TransientAllocatorError::lease_not_from_pool, "release");
   if (const auto problem = validateEvidence(uses, lease.buffer_->nativeDevice()))
     return fail(*problem, "release");
-  auto result = impl.core.giveBack(*lease.buffer_, impl.key(lease.requested_), uses, false);
+  auto result =
+      impl.core.giveBack(*lease.buffer_, lease.bytes_, impl.key(lease.requested_), uses, false);
   if (result)
     lease.buffer_.reset();
   return result;
@@ -441,7 +445,8 @@ terreate::Result<void> TransientBufferPool::releaseUnused(TransientBuffer &lease
     return fail(TransientAllocatorError::already_released, "releaseUnused");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "releaseUnused");
-  auto result = impl.core.giveBack(*lease.buffer_, impl.key(lease.requested_), {}, true);
+  auto result =
+      impl.core.giveBack(*lease.buffer_, lease.bytes_, impl.key(lease.requested_), {}, true);
   if (result)
     lease.buffer_.reset();
   return result;
@@ -528,6 +533,7 @@ terreate::Result<TransientImage> TransientImagePool::acquire(const ImageDescript
   if (auto slot = impl.core.takeFree(requested)) {
     lease.image_.emplace(std::move(slot->resource));
     lease.reused_ = true;
+    lease.bytes_ = slot->bytes;
     impl.core.noteLeased(slot->bytes, true);
     return lease;
   }
@@ -541,6 +547,7 @@ terreate::Result<TransientImage> TransientImagePool::acquire(const ImageDescript
     return fail(TransientAllocatorError::budget_exceeded, "acquire");
   }
   lease.image_.emplace(std::move(*created));
+  lease.bytes_ = bytes;
   impl.core.noteLeased(bytes, false);
   return lease;
 }
@@ -556,7 +563,7 @@ terreate::Result<void> TransientImagePool::release(TransientImage &lease,
     return fail(TransientAllocatorError::lease_not_from_pool, "release");
   if (const auto problem = validateEvidence(uses, lease.image_->nativeDevice()))
     return fail(*problem, "release");
-  auto result = impl.core.giveBack(*lease.image_, lease.requested_, uses, false);
+  auto result = impl.core.giveBack(*lease.image_, lease.bytes_, lease.requested_, uses, false);
   if (result)
     lease.image_.reset();
   return result;
@@ -570,7 +577,7 @@ terreate::Result<void> TransientImagePool::releaseUnused(TransientImage &lease) 
     return fail(TransientAllocatorError::already_released, "releaseUnused");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "releaseUnused");
-  auto result = impl.core.giveBack(*lease.image_, lease.requested_, {}, true);
+  auto result = impl.core.giveBack(*lease.image_, lease.bytes_, lease.requested_, {}, true);
   if (result)
     lease.image_.reset();
   return result;

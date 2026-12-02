@@ -124,7 +124,7 @@ public:
   TransientBuffer &operator=(TransientBuffer &&other) noexcept;
   ~TransientBuffer() = default;
 
-  [[nodiscard]] bool valid() const noexcept { return buffer_.has_value(); }
+  [[nodiscard]] bool valid() const noexcept { return buffer_ && buffer_->valid(); }
   /// Null when the lease is empty.
   [[nodiscard]] Buffer *buffer() noexcept { return buffer_ ? &*buffer_ : nullptr; }
   [[nodiscard]] const Buffer *buffer() const noexcept { return buffer_ ? &*buffer_ : nullptr; }
@@ -140,6 +140,7 @@ private:
   std::optional<Buffer> buffer_{};
   BufferDescription requested_{};
   std::uint64_t pool_id_ = 0;
+  std::uint64_t bytes_ = 0;
   bool reused_ = false;
 };
 
@@ -157,7 +158,7 @@ public:
   TransientImage &operator=(TransientImage &&other) noexcept;
   ~TransientImage() = default;
 
-  [[nodiscard]] bool valid() const noexcept { return image_.has_value(); }
+  [[nodiscard]] bool valid() const noexcept { return image_ && image_->valid(); }
   [[nodiscard]] Image *image() noexcept { return image_ ? &*image_ : nullptr; }
   [[nodiscard]] const Image *image() const noexcept { return image_ ? &*image_ : nullptr; }
   [[nodiscard]] const ImageDescription &requested() const noexcept { return requested_; }
@@ -174,6 +175,7 @@ private:
   std::optional<Image> image_{};
   ImageDescription requested_{};
   std::uint64_t pool_id_ = 0;
+  std::uint64_t bytes_ = 0;
   bool reused_ = false;
 };
 

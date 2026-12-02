@@ -575,6 +575,71 @@ int imageTest(Gpu &gpu, const Allocator &allocator) {
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+// Several receipts: ALL must be complete. Image misuse and a Buffer moved out of its lease.
+int evidenceTest(Gpu &gpu, const Allocator &allocator) {
+  auto buffers = createTransientBufferPool(allocator);
+  auto images = createTransientImagePool(allocator);
+  auto other_images = createTransientImagePool(allocator);
+  if (!buffers || !images || !other_images)
+    return blocked("evidence pools");
+  auto lease = buffers->acquire(bufferDescription(2048));
+  if (!lease)
+    return blocked("evidence acquire");
+  auto first = submitUse(gpu, [&](VkCommandBuffer c) { fillBuffer(c, *lease->buffer()); });
+  auto second = submitUse(gpu, [&](VkCommandBuffer c) { fillBuffer(c, *lease->buffer()); });
+  const auto second_fence = static_cast<VkFence>(gpu.fences.back().nativeHandle());
+  if (!first || !second || !waitFor(*first) || !waitFor(*second))
+    return blocked("two real submissions");
+  const std::array<SubmissionReceipt, 2> both{*first, *second};
+  if (!check(buffers->release(*lease, both).has_value(), "release with two receipts"))
+    return EXIT_FAILURE;
+  forced_fence = second_fence;
+  forced_result = VK_NOT_READY;
+  const auto partial = buffers->collect(1);
+  check(partial && partial->freed == 0 && partial->still_parked == 1,
+        "one pending receipt of two keeps the resource parked");
+  forced_result = VK_ERROR_OUT_OF_HOST_MEMORY;
+  check(!buffers->collect(2) && buffers->statistics().parked_count == 1,
+        "a poll error on the second receipt moves nothing");
+  forced_result.reset();
+  forced_fence = VK_NULL_HANDLE;
+  const auto freed = buffers->collect(3);
+  check(freed && freed->freed == 1, "all receipts complete frees it");
+
+  // A Buffer moved out of its lease makes the lease invalid.
+  auto again = buffers->acquire(bufferDescription(2048));
+  if (!again)
+    return blocked("acquire for the moved-out check");
+  const auto accounted = buffers->statistics().leased_bytes;
+  std::optional<Buffer> stolen;
+  stolen.emplace(std::move(*again->buffer()));
+  check(!again->valid() && hasError(buffers->releaseUnused(*again), Error::already_released) &&
+            buffers->statistics().leased_bytes == accounted,
+        "a Buffer moved out of a lease leaves an invalid lease and no accounting change");
+
+  // Image misuse.
+  auto image = images->acquire(imageDescription(16));
+  auto foreign = other_images->acquire(imageDescription(16));
+  if (!image || !foreign)
+    return blocked("Image evidence leases");
+  auto use = submitUse(gpu, [&](VkCommandBuffer c) { clearImage(c, *image->image()); });
+  if (!use)
+    return blocked("Image evidence use");
+  const std::array<SubmissionReceipt, 1> evidence{*use};
+  check(hasError(images->release(*foreign, evidence), Error::lease_not_from_pool) &&
+            foreign->valid() && hasError(images->release(*image, {}), Error::missing_completion) &&
+            image->valid(),
+        "Image misuse is refused and leaves the lease valid");
+  check(images->release(*image, evidence).has_value() && waitFor(*use) &&
+            hasError(images->release(*image, evidence), Error::already_released) &&
+            images->collect(1).has_value() && images->statistics().free_count == 1,
+        "Image release, double release and collect");
+  check(images->trim({TransientTrimMode::all, 0})->destroyed == 1 && images->reset().has_value() &&
+            images->statistics().created_count == 0,
+        "Image trim and reset");
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 // The measurable use case: N frames of "acquire, use, release with a receipt, wait, collect".
 int overheadTest(Gpu &gpu, const Allocator &allocator) {
   constexpr std::size_t frames = 32;
@@ -643,6 +708,8 @@ int exercise(const Instance &instance, const PhysicalDeviceCandidate &candidate,
   if (const auto status = bufferTest(gpu, *allocator); status != EXIT_SUCCESS)
     return status;
   if (const auto status = imageTest(gpu, *allocator); status != EXIT_SUCCESS)
+    return status;
+  if (const auto status = evidenceTest(gpu, *allocator); status != EXIT_SUCCESS)
     return status;
   if (const auto status = overheadTest(gpu, *allocator); status != EXIT_SUCCESS)
     return status;
