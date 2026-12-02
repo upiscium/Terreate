@@ -13,10 +13,14 @@
 // layer of every image from (layer, face) with the documented rule `layer * faces + face`.
 //
 // A format the device cannot sample and copy into (checkCompressedFormatSupport) or read back
-// from is reported as SKIP with the reason, never as PASS; the test is SKIP when no
-// block-compressed format could be exercised. The validation layer must be available: without it
-// the test fails, and it must stay silent. GPU test on a headless Instance. No linker or platform
-// mechanism is used.
+// from is reported as SKIP with the reason, never as PASS.
+//
+// The test runs on EVERY usable device (tests/gpu_device_loop.hpp), not on the first one: a format
+// one device cannot use is exercised by another that can, and every summary line names its device.
+// The test is PASS when every device's run passes, and SKIP only when no device could exercise a
+// block-compressed format. The validation layer must be available: without it the test fails, and
+// it must stay silent. GPU test on a headless Instance. No linker or platform mechanism is used.
+// To run on one device only: VK_LOADER_DRIVERS_SELECT='lvp*' (llvmpipe), or the vendor's driver.
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
 #include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
 
@@ -35,6 +39,8 @@
 #include <terreate/graphics/transfer_commands.hpp>
 #include <terreate/graphics/upload_batch.hpp>
 
+#include "gpu_device_loop.hpp"
+
 #if defined(TERREATE_TEST_WITH_BASISU)
 #include <terreate/adapter/asset_basisu/transcoder.hpp>
 #include <terreate/asset/ktx2.hpp>
@@ -44,7 +50,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -53,7 +58,6 @@
 #include <set>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace {
@@ -86,34 +90,9 @@ int blocked(const char *message) {
   return EXIT_FAILURE;
 }
 
-int skip(const char *reason) {
-  std::printf("%s: compressed=SKIP reason=%s\n", test_name, reason);
-  return EXIT_SUCCESS;
-}
-
 template <typename T, typename Code> bool hasError(const terreate::Result<T> &result, Code error) {
   return !result && result.error().code() == make_error_code(error);
 }
-
-bool hasName(const std::vector<std::string> &names, std::string_view wanted) {
-  return std::ranges::any_of(names, [&](const auto &name) { return name == wanted; });
-}
-
-struct ValidationRecorder {
-  std::atomic<std::size_t> warnings_or_errors{0};
-  void operator()(const terreate::DiagnosticEvent &event) noexcept {
-    if (event.severity != terreate::DiagnosticSeverity::warning &&
-        event.severity != terreate::DiagnosticSeverity::error)
-      return;
-    for (const auto &category : event.categories) {
-      if (category == "VALIDATION") {
-        std::fprintf(stderr, "%s: validation message: %s\n", test_name, event.message.c_str());
-        warnings_or_errors.fetch_add(1, std::memory_order_relaxed);
-        break;
-      }
-    }
-  }
-};
 
 constexpr std::uint64_t wait_ns = 10'000'000'000;
 
@@ -889,94 +868,63 @@ bool fromFixtures(Gpu &gpu) {
 }
 #endif
 
-int exercise(Gpu &gpu, ValidationRecorder &recorder) {
+// The summary lines name the device, and the sets are per device: a format one device cannot use
+// is reported as skipped for that device and may be exercised by another.
+void resetDeviceState() {
+  exercised_formats.clear();
+  skipped_formats.clear();
+  convenience_formats.clear();
+  cube_images_viewed = 0;
+  tampered_once = false;
+}
+
+std::string joined(const std::set<std::string> &names) {
+  std::string text;
+  for (const auto &name : names)
+    text += (text.empty() ? "" : ",") + name;
+  return text;
+}
+
+gpu_loop::DeviceOutcome exercise(Gpu &gpu, const std::string &device_name) {
+  using gpu_loop::DeviceOutcome;
+  resetDeviceState();
+  const int failures_before = failures;
   if (!handMade(gpu) || !convenienceChecks(gpu))
-    return EXIT_FAILURE;
+    return DeviceOutcome::failed;
 #if defined(TERREATE_TEST_WITH_BASISU)
   if (!fromFixtures(gpu))
-    return EXIT_FAILURE;
-  std::printf("%s: source=hand-made+transcoded\n", test_name);
+    return DeviceOutcome::failed;
+  std::printf("%s: device=%s source=hand-made+transcoded\n", test_name, device_name.c_str());
 #else
-  std::printf("%s: source=hand-made (the Basis Universal Adapter is not built)\n", test_name);
+  std::printf("%s: device=%s source=hand-made (the Basis Universal Adapter is not built)\n",
+              test_name, device_name.c_str());
 #endif
-  check(recorder.warnings_or_errors.load() == 0, "the validation layer reports nothing");
-  if (failures != 0)
-    return EXIT_FAILURE;
-  std::string exercised;
-  for (const auto &name : exercised_formats)
-    exercised += (exercised.empty() ? "" : ",") + name;
-  std::string skipped;
-  for (const auto &name : skipped_formats)
-    skipped += (skipped.empty() ? "" : ",") + name;
-  std::string convenient;
-  for (const auto &name : convenience_formats)
-    convenient += (convenient.empty() ? "" : ",") + name;
-  std::printf("%s: convenience-exercised=%s\n", test_name, convenient.c_str());
-  std::printf("%s: exercised=%s\n%s: skipped=%s\n%s: cube-views=%zu uploads of six-face data\n",
-              test_name, exercised.c_str(), test_name, skipped.c_str(), test_name,
+  if (failures != failures_before)
+    return DeviceOutcome::failed;
+  std::printf("%s: device=%s convenience-exercised=%s\n", test_name, device_name.c_str(),
+              joined(convenience_formats).c_str());
+  std::printf("%s: device=%s exercised=%s\n%s: device=%s skipped=%s\n"
+              "%s: device=%s cube-views=%zu uploads of six-face data\n",
+              test_name, device_name.c_str(), joined(exercised_formats).c_str(), test_name,
+              device_name.c_str(), joined(skipped_formats).c_str(), test_name, device_name.c_str(),
               cube_images_viewed);
-  if (exercised_formats.empty())
-    return skip("the device supports no block-compressed format for sampled images and transfers");
-  std::printf("%s: compressed=PASS validation-layer=PASS\n", test_name);
-  return EXIT_SUCCESS;
+  if (exercised_formats.empty()) {
+    std::printf("%s: device=%s SKIP reason=the device supports no block-compressed format for "
+                "sampled images and transfers\n",
+                test_name, device_name.c_str());
+    return DeviceOutcome::skipped;
+  }
+  return DeviceOutcome::passed;
 }
 
 int gpuTest() {
-  const auto capabilities = graphics::queryInstanceCapabilities();
-  if (!capabilities)
-    return blocked("Vulkan loader capability query");
-  if (!hasName(capabilities->available_layers, "VK_LAYER_KHRONOS_validation") ||
-      !hasName(capabilities->available_extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
-    return blocked("the validation layer and VK_EXT_debug_utils are required");
-  graphics::InstanceDescription description;
-  description.api_version = VK_API_VERSION_1_3;
-  description.application_name = "terreate-asset-graphics-compressed";
-  description.required_layers = {"VK_LAYER_KHRONOS_validation"};
-  description.debug_utils = graphics::DebugUtilsMode::required;
-  const auto plan = graphics::resolveInstance(description, *capabilities);
-  if (!plan)
-    return blocked("Vulkan 1.3 Instance");
-  ValidationRecorder recorder;
-  auto instance = graphics::createInstance(*plan, terreate::DiagnosticSinkView::bind(recorder));
-  if (!instance)
-    return blocked("Vulkan Instance");
-  auto inventory = graphics::queryPhysicalDevices(*instance);
-  if (!inventory)
-    return blocked("physical device enumeration");
-
-  for (const auto &candidate : *inventory) {
-    graphics::DeviceDescription request;
-    graphics::DeviceQueueRequest queue_request;
-    queue_request.caller_id = "main";
-    queue_request.strength = graphics::RequirementStrength::required;
-    queue_request.required_flags = vk::QueueFlagBits::eGraphics;
-    request.queue_requests = {queue_request};
-    request.required_features_13.synchronization2 = VK_TRUE;
-    request.optional_features.imageCubeArray = VK_TRUE; // for the eCubeArray view, when present
-    const auto device_plan = graphics::resolveDevice(candidate, request);
-    if (!device_plan)
-      continue;
-    int status = EXIT_FAILURE;
-    {
-      auto device = graphics::createDevice(*instance, *device_plan);
-      if (!device)
-        return blocked("Device with synchronization2");
-      const graphics::Queue queue = device->queue("main");
-      if (!queue.valid())
-        return blocked("graphics Queue");
-      auto allocator = graphics::createAllocator(*instance, candidate, *device);
-      if (!allocator)
-        return blocked("Allocator");
-      Gpu gpu{*instance, candidate, *device, *allocator, queue};
-      status = exercise(gpu, recorder);
-    }
-    if (status != EXIT_SUCCESS)
-      return status;
-    check(recorder.warnings_or_errors.load() == 0,
-          "the validation layer reports nothing after destruction");
-    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
-  }
-  return skip("no device with a graphics queue and synchronization2");
+  const int status = gpu_loop::runOnEveryDevice(
+      {test_name, "compressed", "terreate-asset-graphics-compressed"},
+      [&](gpu_loop::DeviceRun &run) {
+        Gpu gpu{run.instance, run.candidate, run.device, run.allocator, run.queue};
+        return exercise(gpu, run.device_name);
+      });
+  return failures == 0 ? status : EXIT_FAILURE;
 }
 
 } // namespace

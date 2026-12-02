@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Pixel-level verification of the compressed texture path** (#325, tests and docs only; no library change):
+  `integration.asset_graphics.compressed_pixels` transcodes every fixture of `tests/basisu_fixtures.hpp` to each block format
+  the device can sample and to `rgba8` (the reference), uploads both through the explicit compressed upload steps, and runs a
+  compute shader (`tests/texel_fetch_shader.hpp`, SPIR-V made once by `tests/tools/make_texel_fetch_shader.sh`, validated with
+  `spirv-val`) that `texelFetch`es every texel of every level and layer through an `e2DArray` view and a nearest `Sampler`; the
+  texels are compared per channel with bounds chosen after measuring (BC5 compares red and alpha of the source). Negative
+  controls (a wrong channel mapping, a shifted level, swapped layers or cube faces; they do not cover an ordering bug common to the block image and the reference) must break a bound or the test fails. Verified on an NVIDIA GeForce
+  RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5, BC7 (UASTC to BC7 within 6 of 255; BC1/BC3 from UASTC up to 129,
+  inherent to four colors per block; BC7 from ETC1S up to 70, the upstream ETC1S to BC7 conversion is an approximation). **ETC2
+  and ASTC remain unverified at pixel level** (neither device supports them: SKIP, with a provisional unmeasured bound where a
+  device does). `integration.asset_graphics.compressed`, `...compressed_pixels` and `graphics.image_upload_formats` now run on
+  **every** usable device instead of the first (summary lines name the device; PASS only when every used device passes). The
+  numbers and how to run on one device (`VK_LOADER_DRIVERS_SELECT`) are in [Basis Universal Adapter](docs/architecture/asset_basisu.md).
 - **Application-owned transient Buffer/Image pools** (#329; `<terreate/graphics/transient_allocator.hpp>`; see
   [Transient resource pools](docs/architecture/transient_allocator.md)): `TransientBufferPool` and `TransientImagePool`
   (`createTransientBufferPool`/`createTransientImagePool` from a borrowed `Allocator`; explicit, movable, no global, no
@@ -87,7 +100,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   every target, the validate/level/layer/face/size checks, the rgba8 comparison with the source within the stated tolerance (a
   separate, documented bound for the ETC1S cube map), a check that each (layer, face) is closest to its own picture, and a check
   that the file with and without Zstandard transcodes to identical blocks. `adapter.asset_gltf_cgltf` also refuses a required
-  `MSFT_texture_dds` and a texture whose only source it is. BC7/ETC2/ASTC output is still not compared at pixel level (no decoder
+  `MSFT_texture_dds` and a texture whose only source it is. BC7/ETC2/ASTC output was still not compared at pixel level at that point (no decoder
   in the tests).
 - **Compressed image upload convenience** (follow-up of #325; `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>`):
   `submitCompressedImageUpload` (non-blocking: plan, support check, `createImage`, staging, the Undefined-to-copy barrier, the

@@ -2380,6 +2380,29 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.compressed: compressed=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #325: pixel-level verification. Every fixture of tests/basisu_fixtures.hpp is transcoded to
+    # each block format the device can sample and to rgba8 (the reference), both are uploaded
+    # through the explicit steps, a compute shader texelFetches every texel of every level and
+    # layer, and the two are compared per channel (with negative controls that must fail). It
+    # needs the Basis Universal Adapter for the fixtures. Like the test above it runs on every
+    # usable device. ETC2 and ASTC are SKIP, never PASS, on a device that cannot sample them.
+    if(TARGET Terreate::AdapterAssetBasisu)
+      add_executable(terreate_integration_asset_graphics_compressed_pixels_tests
+        tests/test_integration_asset_graphics_compressed_pixels.cpp)
+      target_link_libraries(terreate_integration_asset_graphics_compressed_pixels_tests PRIVATE
+        Terreate::IntegrationAssetGraphics Terreate::AdapterAssetBasisu)
+      terreate_configure_target(terreate_integration_asset_graphics_compressed_pixels_tests)
+      add_test(NAME integration.asset_graphics.compressed_pixels
+        COMMAND terreate_integration_asset_graphics_compressed_pixels_tests)
+      set_tests_properties(integration.asset_graphics.compressed_pixels PROPERTIES
+        PASS_REGULAR_EXPRESSION
+          "integration\\.asset_graphics\\.compressed_pixels: pixels=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION
+          "integration\\.asset_graphics\\.compressed_pixels: pixels=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+    endif()
   endif()
 
   # Both CMake-driven tests start child configures; hand them the Vulkan-Hpp, stb and cgltf

@@ -14,8 +14,11 @@
 // rules and the refusals, and round-trips three levels of a 5x7 image (one with a padded row).
 //
 // A format the device cannot use is reported as SKIP for that format with the
-// reason, never as PASS; if no format could be tested the whole test is SKIP.
-// No linker or platform mechanism is used.
+// reason, never as PASS. The test runs on EVERY usable device (not only the first), so a format one
+// device lacks is exercised on another that has it; the lines of a device follow its "device=...
+// begin" line and its summary names it. PASS when every device passed, SKIP only when no device
+// could test a format. To run on one device only: VK_LOADER_DRIVERS_SELECT='lvp*' (llvmpipe). No
+// linker or platform mechanism is used.
 #include <terreate/graphics/upload_batch.hpp>
 
 #include <terreate/graphics/command_pool.hpp>
@@ -645,31 +648,44 @@ bool compressedRoundTrip(Gpu &gpu, const CompressedCase &c) {
   return failures == 0;
 }
 
-int exercise(Gpu &gpu) {
+enum class DeviceResult : std::uint8_t { passed, skipped, failed };
+
+// One device. The counters are per device, so each device's line says what it exercised.
+DeviceResult exercise(Gpu &gpu, const std::string &device_name) {
+  tested_formats = 0;
+  tested_compressed = 0;
+  skipped_compressed = 0;
+  const int failures_before = failures;
   refusals(gpu);
   for (const auto &c : supported) {
     if (!roundTrip(gpu, c))
-      return EXIT_FAILURE;
+      return DeviceResult::failed;
   }
   for (const auto &c : compressed_supported) {
     if (!compressedRoundTrip(gpu, c))
-      return EXIT_FAILURE;
+      return DeviceResult::failed;
   }
   // Which block formats this device could exercise is part of the report, so that a device
   // without them is visible as such (each skipped format printed its reason above).
-  std::printf("%s: compressed-formats tested=%zu skipped=%zu of %zu\n", test_name,
-              tested_compressed, skipped_compressed, compressed_supported.size());
-  if (failures != 0)
-    return EXIT_FAILURE;
+  std::printf("%s: device=%s compressed-formats tested=%zu skipped=%zu of %zu\n", test_name,
+              device_name.c_str(), tested_compressed, skipped_compressed,
+              compressed_supported.size());
+  if (failures != failures_before)
+    return DeviceResult::failed;
   if (tested_formats == 0) {
-    std::printf("%s: formats=SKIP reason=no supported format could be created on this device\n",
-                test_name);
-    return EXIT_SUCCESS;
+    std::printf("%s: device=%s result=SKIP reason=no supported format could be created on this "
+                "device\n",
+                test_name, device_name.c_str());
+    return DeviceResult::skipped;
   }
-  std::printf("%s: formats=PASS tested=%zu of %zu\n", test_name, tested_formats, supported.size());
-  return EXIT_SUCCESS;
+  std::printf("%s: device=%s result=PASS tested=%zu of %zu\n", test_name, device_name.c_str(),
+              tested_formats, supported.size());
+  return DeviceResult::passed;
 }
 
+// Runs on EVERY usable device, not only the first: a format one device lacks is then exercised on
+// another that has it. PASS when every device passed (at least one), SKIP when none could exercise
+// anything. VK_LOADER_DRIVERS_SELECT='lvp*' restricts a run to one driver.
 int run() {
   const auto capabilities = queryInstanceCapabilities();
   if (!capabilities)
@@ -685,6 +701,10 @@ int run() {
   auto candidates = queryPhysicalDevices(*instance);
   if (!candidates)
     return blocked("enumerate PhysicalDevice(s)");
+  int passed = 0;
+  int skipped = 0;
+  int failed = 0;
+  std::size_t used = 0;
   for (const auto &candidate : *candidates) {
     DeviceDescription request;
     DeviceQueueRequest queue_request;
@@ -695,6 +715,10 @@ int run() {
     const auto plan = resolveDevice(candidate, request);
     if (!plan)
       continue;
+    ++used;
+    const auto &device_capabilities = candidate.capabilities();
+    std::string device_name(device_capabilities.properties.deviceName.data());
+    device_name.append(" [").append(device_capabilities.driver_name).append("]");
     auto device = createDevice(*instance, *plan);
     if (!device)
       return blocked("create Device with synchronization2");
@@ -705,10 +729,30 @@ int run() {
     if (!allocator)
       return blocked("create VMA Allocator");
     Gpu gpu{*instance, candidate, *device, *allocator, queue};
-    return exercise(gpu);
+    std::printf("%s: device=%s begin\n", test_name, device_name.c_str());
+    switch (exercise(gpu, device_name)) {
+    case DeviceResult::passed:
+      ++passed;
+      break;
+    case DeviceResult::skipped:
+      ++skipped;
+      break;
+    case DeviceResult::failed:
+      ++failed;
+      break;
+    }
   }
-  std::printf("%s: formats=SKIP reason=no device with a graphics queue and synchronization2\n",
-              test_name);
+  std::printf("%s: devices-used=%zu passed=%d skipped=%d failed=%d\n", test_name, used, passed,
+              skipped, failed);
+  if (failed != 0 || failures != 0)
+    return EXIT_FAILURE;
+  if (passed == 0) {
+    std::printf("%s: formats=SKIP reason=%s\n", test_name,
+                used == 0 ? "no device with a graphics queue and synchronization2"
+                          : "no device could create a supported format");
+    return EXIT_SUCCESS;
+  }
+  std::printf("%s: formats=PASS on %d device(s)\n", test_name, passed);
   return EXIT_SUCCESS;
 }
 } // namespace

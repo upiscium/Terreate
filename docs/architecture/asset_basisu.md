@@ -192,9 +192,79 @@ auto top = image->imageBytes(0, 0, 0);   // level 0, layer 0, face 0: blocks, re
   `planCompressedImageUpload` maps `CompressedFormat` to `vk::Format`, with the sRGB variants, and uploads every level as it
   is; there is no GPU mip generation for blocks). glTF `KHR_texture_basisu` is a later step (#325 step 4, #476).
 - The Zstandard/BasisLZ global data of ETC1S is not metered against a limit (it is bounded by constants of the format).
-- The tests compare `rgba8` output with the source pixels within a tolerance (the codecs are lossy) and decode BC1 and BC4
-  against it; BC3, BC7, ETC2 and ASTC output is checked for size, layout and, for BC3 and ETC2 RGBA, equality of their
-  color half with the BC1 and ETC2 RGB results, but is not decoded to pixels in the tests: the quality of those formats is
-  upstream's.
+- The CPU tests compare `rgba8` output with the source pixels within a tolerance (the codecs are lossy) and decode BC1 and BC4
+  against it. What the **GPU** decodes from the other block formats is checked at pixel level by
+  `integration.asset_graphics.compressed_pixels`, see "Pixel-level verification (GPU)" below. ETC2
+  and ASTC are **not** verified at pixel level anywhere yet: no device available to the tests supports them (see below).
 - The backend's symbols (`basist::`, and the Zstandard decoder's `ZSTD_*`) have external linkage in the Adapter's archive: an application that also links libzstd or another Basis Universal copy can see duplicate symbols.
-- Fixtures (twelve, see the header of `tests/basisu_fixtures.hpp`): ETC1S and UASTC, 2D, array, cube map and cube map array (layers and faces together; twelve pairwise distinct pictures so any swap of faces or layers is detected), UASTC with and without Zstandard at several levels. Not covered: an ETC1S cube map array, 3D textures, HDR and XUASTC files (refused by name). BC7, ETC2 and ASTC output is **not** compared at pixel level (no decoder in the tests); the GPU test reads it back byte for byte only to prove the upload, not the decoding quality.
+- Fixtures (twelve, see the header of `tests/basisu_fixtures.hpp`): ETC1S and UASTC, 2D, array, cube map and cube map array (layers and faces together; twelve pairwise distinct pictures so any swap of faces or layers is detected), UASTC with and without Zstandard at several levels. Not covered: an ETC1S cube map array, 3D textures, HDR and XUASTC files (refused by name). BC1 to BC7 output is compared at pixel level on the GPU (below); `integration.asset_graphics.compressed` reads blocks back byte for byte only to prove the upload; ETC2 and ASTC output is not compared at pixel level at all.
+
+## Pixel-level verification (GPU)
+
+`integration.asset_graphics.compressed_pixels` (`tests/test_integration_asset_graphics_compressed_pixels.cpp`, built with the
+Adapter) checks that the transcoded blocks **decode to the right pixels**, which the byte-exact readback of
+`integration.asset_graphics.compressed` cannot. For every fixture of `tests/basisu_fixtures.hpp` (all twelve: ETC1S and UASTC,
+with alpha, mip chains, an array, a cube map, a cube map array, 10x6) and every block format the device can sample, it
+transcodes to the block format and to `rgba8` (the reference, the transcoder's own decode of the same source), uploads both with
+the explicit steps, and runs a compute shader (`tests/texel_fetch_shader.hpp`, SPIR-V made once by
+`tests/tools/make_texel_fetch_shader.sh`) that `texelFetch`es **every texel of every (level, array layer)** of each image through
+an `e2DArray` view (one layer per face; the hardware's own block decode, no filtering). The values are read back and compared per
+channel: RGB blocks r g b; BC3, BC7 (and ETC2 RGBA, ASTC): r g b a; BC4: r; BC5: r and g against the reference's r and **alpha**
+(BC5 holds red and alpha of the source). sRGB data is fetched through the sRGB format for both images, so the comparison is in
+linear space (an error in the table below is the difference of the linear floats times 255).
+
+Measured on an NVIDIA GeForce RTX 4080 (proprietary driver) and on Mesa llvmpipe (the two differ by less than 1 everywhere), the
+largest error of any texel / the largest per-fixture mean error, with the bounds the test asserts (a bound is broken when
+either number is exceeded):
+
+| Target (source codec) | max error, NVIDIA / llvmpipe | largest mean error, NVIDIA / llvmpipe | bound: max / mean |
+| --- | --- | --- | --- |
+| `bc7_rgba` (UASTC) | 5.98 / 5.95 (3.00 linear) | 0.57 / 0.63 | 8 / 1.0 |
+| `bc5_rg` (UASTC) | 6.15 / 7.00 | 1.75 / 1.56 | 10 / 2.5 |
+| `bc4_r` (UASTC) | 9.49 / 9.00 | 2.87 / 2.60 | 12 / 3.7 |
+| `bc3_rgba` (UASTC) | 128.50 / 128.46 | 14.7 / 14.7 | 140 / 24 |
+| `bc1_rgb` (UASTC) | 128.50 / 128.46 | 19.2 / 19.3 | 140 / 24 |
+| `bc7_rgba` (ETC1S) | 69.73 / 69.58 | 7.84 / 7.81 | 90 / 10 |
+| `bc5_rg` (ETC1S) | 3.34 / 3.00 | 1.14 / 0.59 | 6 / 2 |
+| `bc4_r` (ETC1S) | 3.34 / 4.00 | 1.25 / 1.43 | 6 / 2 |
+| `bc3_rgba` (ETC1S) | 7.97 / 7.91 | 1.04 / 0.77 | 12 / 2 |
+| `bc1_rgb` (ETC1S) | 7.97 / 7.91 | 1.38 / 0.97 | 12 / 2 |
+
+How to read it. UASTC to BC7 is near-lossless. BC1 and BC3 (whose color is BC1) are lossy from UASTC, because four colors per 4x4
+block cannot follow the two-dimensional gradients of the fixtures. BC7 **from ETC1S** is far less exact than BC1 from ETC1S: the
+upstream transcoder converts ETC1S to BC7 through precomputed mode-5 tables (an approximation, upstream's, not the Adapter's: the
+Adapter only selects the target), so its bound is wide and the ETC1S rows prove less than the UASTC rows: a defect in them has to be
+large to be seen. The values are not a quality claim about the codecs, only the bounds this path must stay within.
+
+Negative controls (the test fails unless each breaks a bound of its format, on every device and for every format it exercises
+with the fixtures they need, BC1 to BC7; each control that did not fire would mean the comparison cannot fail): a wrong channel
+mapping (red against the reference's blue; for BC5 the second component against the reference's green instead of its alpha);
+level `l` against level `l + 1`; **two layers swapped in the data before the upload** (`uastc_array2_8x8`,
+`uastc_cubearray2_8x8`) and **two cube faces swapped** (`uastc_cube_8x8`), compared with the unswapped reference. They run on UASTC
+fixtures with their tight bounds only. Measured (NVIDIA; llvmpipe within 1): wrong channel 142 to 234 max, level 126 to 180, layer
+254 to 255, face 198 to 255, each above the max bound or with a mean far above the mean bound (for BC1/BC3 the margin on the
+maximum alone is thin, for example 151 against 140; the mean, 46 against 24, carries it; BC7: mean 8.7 to 56 against 1.0).
+
+What the controls do **not** prove: that the upload path orders layers and faces correctly relative to the *source*. The block image
+and the reference go through the same plan, upload items and shader indexing, so an ordering bug common to both would be
+invisible here; that order is covered by the CPU tests (each layer and face of the transcode is closest to its own picture) and
+the byte-exact readback. The test proves that the blocks decode to the same pixels as the rgba8 transcode, texel for texel.
+### What is verified, and what is not
+
+- **Verified at pixel level, on the NVIDIA GeForce RTX 4080 and Mesa llvmpipe (lavapipe) only:** BC1 RGB, BC3, BC4, BC5 and BC7,
+  from UASTC and ETC1S sources, sRGB and linear, every level, layer and face of the fixtures.
+- **Not verified: ETC2 RGB/RGBA and ASTC 4x4.** Neither device supports them (`textureCompressionETC2` and
+  `textureCompressionASTC_LDR` are false on both), so the test reports them as `SKIP` with the reason and never as passed. The
+  code path that would compare them on a device that supports them exists and holds them to a **provisional** bound (the loosest
+  of their codec: 140 / 24 for UASTC, 90 / 10 for ETC1S) that was never measured: expect to review the bound on the first mobile
+  GPU or driver that runs it. Their block bytes are only checked for upload (byte-exact) and layout.
+- **Not verified: other drivers** (AMD, Intel, Apple, mobile GPUs, other Mesa versions) and other fixtures than the twelve tiny
+  gradient images (no photographic content, no large images).
+- **Not supported (refused by name):** HDR and XUASTC files, so nothing about them is verified.
+
+The test runs on **every** usable device, not only the first (a format one device lacks is exercised on another that has it);
+a summary line names each device. To run a test on one device: `VK_LOADER_DRIVERS_SELECT='lvp*' ctest -R
+integration.asset_graphics.compressed_pixels` selects llvmpipe, and a vendor's driver name selects that device (do not use
+`VK_ICD_FILENAMES`). `integration.asset_graphics.compressed_pixels` is PASS only when every used device passes, SKIP only when
+no device could exercise a block format. The Debian container check has llvmpipe (lavapipe) only. The loader may list the same
+llvmpipe twice (it did here: three devices, two of them llvmpipe); each listing is run.
