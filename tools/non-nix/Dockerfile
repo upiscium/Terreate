@@ -19,14 +19,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Draco is NOT installed from Debian (libdraco-dev is 1.5.6, too old) but built by fetch-deps.sh.
 # meshoptimizer is not installed from Debian either (Debian 13 ships 0.22, which cannot decode
 # the vertex format version 1 that current encoders emit); fetch-deps.sh builds 1.2.
-# libspirv-tools-dev (SPIRV-Tools, the validator of the SPIR-V reflection Adapter) is installed from Debian.
+# spirv-tools (SPIRV-Tools, the validator of the SPIR-V reflection Adapter) is installed from Debian.
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev libspirv-tools-dev \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*
