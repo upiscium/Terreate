@@ -2469,8 +2469,8 @@ void clearcoatAndSheenExtensions() {
              GltfDecodeError::malformed_gltf, "a negative sheen color texture texCoord");
 
   // A coat normal texture without a `scale` keeps the glTF default 1 (cgltf fills it in).
-      R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatNormalTexture":{"index":2}}}}])");
   const auto unscaled = decodeWith(
+      R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatNormalTexture":{"index":2}}}}])");
   if (decodesValid(unscaled, "a coat normal texture without a scale decodes")) {
     const asset::ClearcoatData coat =
         unscaled->model.materials[0].clearcoat.value_or(asset::ClearcoatData{.normal_scale = 7.0F});
