@@ -626,6 +626,33 @@ Nine glTF extensions have a representation (#476), each with the default of a fi
 | `KHR_materials_clearcoat` | `MaterialData::clearcoat`, a `std::optional<ClearcoatData>`; present means the extension is used | `factor` (0..1, default 0) with `texture` (linear; red channel), `roughness_factor` (0..1, default 0) with `roughness_texture` (linear; green channel), and a coat `normal_texture` (a tangent-space normal map) with `normal_scale` (finite, default 1). The glTF adapter reads the scale only when the coat normal texture is in the file, as it does for the base `normal_scale`. Factors out of 0..1 or a non-finite scale are `invalid_material_value`, never clamped; the three textures are checked like the core ones (`index_out_of_range`, `missing_texcoord_set`). The data is kept on an `unlit` material but has no effect there |
 | `KHR_materials_sheen` | `MaterialData::sheen`, a `std::optional<SheenData>`; present means the extension is used | `color_factor` (each component 0..1, default black, so the extension without values has no visible sheen) with `color_texture` (sRGB), `roughness_factor` (0..1, default 0) with `roughness_texture` (linear; alpha channel). Out-of-range values are `invalid_material_value`; the textures are checked like the core ones. The data is kept on an `unlit` material but has no effect there |
 
+#### Reference: represented material extensions
+
+This is the complete list of what `MaterialData` represents beyond core glTF (the series of #476 is complete with
+it), in one place. It is the reference the Rendering/PBR work (#289, #250) maps from: Asset only holds the data;
+the shading model, the lights and the GPU binding are not part of it. Every value is linear unless the
+interpretation column says `srgb`; a texture channel is the glTF-defined channel of the image, and the factor and
+the texture multiply. Absent means the member is empty (the extension is not used), and the defaults below are
+those of an extension that is present without values.
+
+| Extension | `MaterialData` member | Fields (range, default) | Texture (channel, interpretation) |
+| --- | --- | --- | --- |
+| `KHR_texture_transform` | `TextureRef::transform` | `offset` (finite, 0,0), `rotation` (finite, 0), `scale` (finite, 1,1) | on any texture reference; no channel |
+| `KHR_materials_emissive_strength` | `emissive_strength` | 0 or more, finite; 1 | none |
+| `KHR_materials_unlit` | `unlit` | bool; false | none; extension data below is kept but has no effect on an unlit material |
+| `KHR_materials_ior` | `ior` (`optional<float>`) | 1 or more, finite; absent means 1.5 | none |
+| `KHR_materials_specular` | `specular` | `factor` 0..1 (1); `color_factor` each 0 or more, may exceed 1 (white) | `texture`: A, linear; `color_texture`: RGB, srgb |
+| `KHR_materials_transmission` | `transmission` | `factor` 0..1 (0) | `texture`: R, linear |
+| `KHR_materials_volume` | `volume` | `thickness_factor` 0 or more (0); `attenuation_distance` above 0, empty is infinite; `attenuation_color` each 0..1 (white) | `thickness_texture`: G, linear |
+| `KHR_materials_clearcoat` | `clearcoat` | `factor` 0..1 (0); `roughness_factor` 0..1 (0); `normal_scale` finite (1) | `texture`: R, linear; `roughness_texture`: G, linear; `normal_texture`: tangent-space normal map, `normal_map` |
+| `KHR_materials_sheen` | `sheen` | `color_factor` each 0..1 (black); `roughness_factor` 0..1 (0) | `color_texture`: RGB, srgb; `roughness_texture`: A, linear |
+
+Notes for the mapping: a value outside its range is `invalid_material_value`, never clamped; `volume` is meaningful
+only with `transmission` (or diffuse transmission) and the pair is not cross-validated; the extension data of an
+`unlit` material is kept. Not represented (reported by a decoder as unsupported, and refused when a file requires
+them): `KHR_materials_iridescence`, `..._anisotropy`, `..._diffuse_transmission`, `..._dispersion` and the legacy
+`KHR_materials_pbrSpecularGlossiness`.
+
 - **Mapping**: core glTF 2.0 PBR (no extensions) maps to these fields without loss: every core material property has a
   field with the same meaning, and the factor ranges follow core glTF.
 - **Deliberately out of scope**: the glTF material extensions `KHR_materials_iridescence`, `..._anisotropy`,
