@@ -919,7 +919,8 @@ gpu_loop::DeviceOutcome exercise(Gpu &gpu, const std::string &device_name) {
 
 int gpuTest() {
   const int status = gpu_loop::runOnEveryDevice(
-      test_name, "compressed", "terreate-asset-graphics-compressed", [&](gpu_loop::DeviceRun &run) {
+      {test_name, "compressed", "terreate-asset-graphics-compressed"},
+      [&](gpu_loop::DeviceRun &run) {
         Gpu gpu{run.instance, run.candidate, run.device, run.allocator, run.queue};
         return exercise(gpu, run.device_name);
       });

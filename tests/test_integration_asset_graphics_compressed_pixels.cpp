@@ -550,11 +550,14 @@ std::string keyOf(CompressedFormat format, ColorInterpretation interpretation, C
 
 // Swaps two images (same level, same size) of the data: the bytes of (layer a, face a) and
 // (layer b, face b) at every level. The tamper of the layer and face negative controls.
-bool swapImages(asset::CompressedImageData &data, std::uint32_t layer_a, std::uint32_t face_a,
-                std::uint32_t layer_b, std::uint32_t face_b) {
+struct ImageId {
+  std::uint32_t layer;
+  std::uint32_t face;
+};
+bool swapImages(asset::CompressedImageData &data, const ImageId &a, const ImageId &b) {
   for (std::uint32_t level = 0; level < data.levels.size(); ++level) {
-    const auto first = data.imageBytes(level, layer_a, face_a);
-    const auto second = data.imageBytes(level, layer_b, face_b);
+    const auto first = data.imageBytes(level, a.layer, a.face);
+    const auto second = data.imageBytes(level, b.layer, b.face);
     if (!first || !second || first->size() != second->size())
       return false;
     const auto offset_a = static_cast<std::size_t>(first->data() - data.data.data());
@@ -683,7 +686,7 @@ bool exercise(Gpu &gpu, const FetchKit &kit, const Fixture &fixture, CompressedF
     // then compare with the unswapped reference. Arrays swap the layers; a cube swaps two faces.
     auto tampered = *block;
     const bool layers = block->layers > 1;
-    if (!check(layers ? swapImages(tampered, 0, 0, 1, 0) : swapImages(tampered, 0, 0, 0, 1),
+    if (!check(layers ? swapImages(tampered, {0, 0}, {1, 0}) : swapImages(tampered, {0, 0}, {0, 1}),
                label + ": the control can swap two images"))
       return false;
     const auto tampered_upload = upload(gpu, tampered, label + " (swapped)");
@@ -778,6 +781,6 @@ gpu_loop::DeviceOutcome runDevice(gpu_loop::DeviceRun &run) {
 
 int main() {
   const int status = gpu_loop::runOnEveryDevice(
-      test_name, "pixels", "terreate-asset-graphics-compressed-pixels", runDevice);
+      {test_name, "pixels", "terreate-asset-graphics-compressed-pixels"}, runDevice);
   return failures == 0 ? status : EXIT_FAILURE;
 }

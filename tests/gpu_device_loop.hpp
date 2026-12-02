@@ -70,9 +70,16 @@ struct DeviceRun {
 /// Runs `exercise(DeviceRun &) -> DeviceOutcome` on every usable device. `key` names the summary
 /// (`<test>: <key>=PASS validation-layer=PASS` or `<test>: <key>=SKIP reason=...`). The validation
 /// layer must be available (without it the test is BLOCKED, which fails) and must stay silent.
-template <class Exercise>
-int runOnEveryDevice(const char *test_name, const char *key, const char *application_name,
-                     Exercise &&exercise) {
+struct LoopNames {
+  const char *test_name;
+  const char *key;
+  const char *application_name;
+};
+
+template <class Exercise> int runOnEveryDevice(const LoopNames &names, Exercise &&exercise) {
+  const char *test_name = names.test_name;
+  const char *key = names.key;
+  const char *application_name = names.application_name;
   const auto capabilities = graphics::queryInstanceCapabilities();
   if (!capabilities)
     return blockedBy(test_name, "Vulkan loader capability query");
