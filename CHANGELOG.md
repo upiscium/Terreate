@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **glTF material extensions, second set, step 1: iridescence and dispersion** (#506, step 1 of 2; related #289, #476): the glTF
+  adapter now applies `KHR_materials_iridescence` and `KHR_materials_dispersion` as data only (no shading model, no GPU
+  binding). `asset::MaterialData` gets `iridescence` (`std::optional<IridescenceData>`: `factor`, `texture`, `ior`,
+  `thickness_min`, `thickness_max`, `thickness_texture`) and `dispersion` (`std::optional<float>`); `asset::validate` checks
+  them (iridescence factor in 0..1, iridescence ior at least 1, both thicknesses in nanometers finite and at least 0, dispersion
+  finite and at least 0, texture index range and the `missing_texcoord_set` check; a thickness maximum below the minimum is
+  not refused because the extension states no order). The extension without values stores its defaults (factor 0, ior 1.3,
+  thickness 100 and 400, dispersion 0). Both iridescence textures are decoded as `linear` and keep `KHR_texture_transform`.
+  Both extensions are no longer reported as `material-extension` and may be listed in `extensionsRequired`; `anisotropy`,
+  `diffuse_transmission` (next step) and `pbrSpecularGlossiness` are still reported and refused when required.
 - **Pixel-level verification of the compressed texture path** (#325, tests and docs only; no library change):
   `integration.asset_graphics.compressed_pixels` transcodes every fixture of `tests/basisu_fixtures.hpp` to each block format
   the device can sample and to `rgba8` (the reference), uploads both through the explicit compressed upload steps, and runs a

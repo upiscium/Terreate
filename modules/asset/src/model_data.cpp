@@ -132,6 +132,10 @@ std::vector<NamedTextureRef> textureRefs(const MaterialData &m) {
     refs.push_back({&m.sheen->color_texture, "sheen.color_texture"});
     refs.push_back({&m.sheen->roughness_texture, "sheen.roughness_texture"});
   }
+  if (m.iridescence) {
+    refs.push_back({&m.iridescence->texture, "iridescence.texture"});
+    refs.push_back({&m.iridescence->thickness_texture, "iridescence.thickness_texture"});
+  }
   return refs;
 }
 
@@ -242,6 +246,19 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
     if (!inUnit(sheen.roughness_factor))
       return fail(ModelDataError::invalid_material_value, where + ".sheen.roughness_factor");
   }
+  if (m.iridescence) {
+    const IridescenceData &film = *m.iridescence;
+    if (!inUnit(film.factor))
+      return fail(ModelDataError::invalid_material_value, where + ".iridescence.factor");
+    if (!finite(film.ior) || film.ior < 1.0F)
+      return fail(ModelDataError::invalid_material_value, where + ".iridescence.ior");
+    if (!finite(film.thickness_min) || film.thickness_min < 0.0F)
+      return fail(ModelDataError::invalid_material_value, where + ".iridescence.thickness_min");
+    if (!finite(film.thickness_max) || film.thickness_max < 0.0F)
+      return fail(ModelDataError::invalid_material_value, where + ".iridescence.thickness_max");
+  }
+  if (m.dispersion && (!finite(*m.dispersion) || *m.dispersion < 0.0F))
+    return fail(ModelDataError::invalid_material_value, where + ".dispersion");
   for (const NamedTextureRef &named : textureRefs(m))
     if (auto r = checkTextureRef(model, *named.ref, index, named.field); !r)
       return r;

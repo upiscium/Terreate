@@ -228,6 +228,30 @@ struct SheenData {
   [[nodiscard]] friend bool operator==(const SheenData &, const SheenData &) = default;
 };
 
+/// The data of glTF `KHR_materials_iridescence` (#506): a thin-film layer that shifts the color
+/// with the view angle. A material has it when `MaterialData::iridescence` is set. Data only.
+struct IridescenceData {
+  /// The iridescence intensity, in 0..1 (finite); 0 is no iridescence.
+  float factor = 0.0F;
+  /// The iridescence intensity texture (linear; the red channel), multiplied with `factor`.
+  std::optional<TextureRef> texture;
+  /// The index of refraction of the thin-film layer, finite and at least 1 (default 1.3).
+  float ior = 1.3F;
+  /// The thickness of the thin film in nanometers, finite and at least 0 (default 100). It is the
+  /// thickness where `thickness_texture` is 0 (or the only thickness without the texture).
+  float thickness_min = 100.0F;
+  /// The thickness of the thin film in nanometers, finite and at least 0 (default 400). It is the
+  /// thickness where `thickness_texture` is 1. The extension states no order between the two, so
+  /// `thickness_max` below `thickness_min` is not refused.
+  float thickness_max = 400.0F;
+  /// The thickness texture (linear; the green channel): it interpolates the thickness between
+  /// `thickness_min` and `thickness_max`.
+  std::optional<TextureRef> thickness_texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const IridescenceData &, const IridescenceData &) = default;
+};
+
 /// A minimal glTF metallic-roughness material. Defaults are the glTF defaults.
 /// All factors are linear. Texture images carry their own color
 /// interpretation (ImageData::interpretation); a model does not repeat it.
@@ -293,6 +317,15 @@ struct MaterialData {
   /// `KHR_materials_sheen` (#476); empty means the extension is not used. Kept, but without
   /// effect, on an `unlit` material.
   std::optional<SheenData> sheen;
+  /// `KHR_materials_iridescence` (#506); empty means the extension is not used. Interacts with
+  /// `ior` and `specular` in the shading model, but is not cross-validated with them. Kept, but
+  /// without effect, on an `unlit` material.
+  std::optional<IridescenceData> iridescence;
+  /// `KHR_materials_dispersion` (#506): the extension's dispersion value, finite and at least 0
+  /// (0 when the extension has no value); empty means the extension is not used. It matters only
+  /// with `volume` or `transmission`, but is not cross-validated with them. Kept, but without
+  /// effect, on an `unlit` material.
+  std::optional<float> dispersion;
 
   /// Materials are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const MaterialData &, const MaterialData &) = default;
