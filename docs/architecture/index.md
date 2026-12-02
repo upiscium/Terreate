@@ -102,6 +102,8 @@ the other pages follow the topic they name and predate the
 [component template](../development/component-template.md), which new components follow. Start with the cross-cutting
 ones: [configuration](configuration-resolution.md), [errors](error-result.md),
 [diagnostics](diagnostics.md). The GPU query, timestamp and memory-statistics primitives (#341) are described in
+[Queries](queries.md). The application-owned transient Buffer/Image pools (#329) are described in
+[Transient resource pools](transient_allocator.md).
 [Queries](queries.md). The explicit pipeline cache owner, its header compatibility check and the persistence
 responsibilities (#330) are described in [Pipeline cache](pipeline_cache.md).
 

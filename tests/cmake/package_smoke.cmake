@@ -102,7 +102,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -414,7 +414,7 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
   endforeach()
   if(graphics)
-    foreach(_resource IN ITEMS buffer command_pool command_buffer transfer_commands upload_batch readback_batch spirv_binary shader_module descriptor_set_layout descriptor_pool descriptor_set descriptor_write specialization pipeline_layout compute_pipeline graphics_pipeline pipeline_cache pipeline_commands rendering_commands submission retirement image image_view sampler debug_utils surface presentation swapchain swapchain_frame swapchain_retirement synchronization)
+    foreach(_resource IN ITEMS buffer command_pool command_buffer transfer_commands upload_batch readback_batch spirv_binary shader_module descriptor_set_layout descriptor_pool descriptor_set descriptor_write specialization pipeline_layout compute_pipeline graphics_pipeline pipeline_cache transient_allocator pipeline_commands rendering_commands submission retirement image image_view sampler debug_utils surface presentation swapchain swapchain_frame swapchain_retirement synchronization)
       if(NOT EXISTS "${_prefix}/include/terreate/graphics/${_resource}.hpp")
         message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
       endif()
@@ -796,6 +796,7 @@ set(_graphics_consumer_source [=[
 #include <terreate/graphics/readback_batch.hpp>
 #include <terreate/graphics/submission.hpp>
 #include <terreate/graphics/retirement.hpp>
+#include <terreate/graphics/transient_allocator.hpp>
 // Optional sibling Wave A #257 public Completion header, present in combined verification.
 #if __has_include(<terreate/graphics/completion.hpp>)
 #include <terreate/graphics/completion.hpp>
@@ -1025,6 +1026,15 @@ int main() {
   static_assert(!std::is_move_constructible_v<terreate::graphics::RetirementQueue>);
   terreate::graphics::RetirementQueue retirement;
   if (!retirement.requireEmpty() || retirement.pendingCount() != 0) return 24;
+  // Exercise the installed, linked transient pool entry points without native work.
+  static_assert(!std::is_copy_constructible_v<terreate::graphics::TransientBufferPool>);
+  static_assert(!std::is_copy_constructible_v<terreate::graphics::TransientImagePool>);
+  const auto transient_buffer_pool = &terreate::graphics::createTransientBufferPool;
+  const auto transient_image_pool = &terreate::graphics::createTransientImagePool;
+  const terreate::graphics::TransientBuffer empty_transient_lease;
+  if (!transient_buffer_pool || !transient_image_pool || empty_transient_lease.valid() ||
+      terreate::graphics::make_error_code(
+          terreate::graphics::TransientAllocatorError::budget_exceeded).value() == 0) return 95;
   static_assert(!std::is_default_constructible_v<terreate::graphics::SubmissionReceipt>);
   if (!submit_entry || !poll_entry || !wait_entry ||
       terreate::graphics::make_error_code(

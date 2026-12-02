@@ -1804,6 +1804,23 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "graphics\\.query_pool: query-pool=PASS"
       FAIL_REGULAR_EXPRESSION "graphics\\.query_pool.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
+    # #329: application-owned transient Buffer/Image pools (CPU contract and headless GPU reuse).
+    add_executable(terreate_graphics_transient_allocator_tests
+      tests/test_graphics_transient_allocator.cpp)
+    target_link_libraries(terreate_graphics_transient_allocator_tests PRIVATE Terreate::Graphics)
+    target_link_options(terreate_graphics_transient_allocator_tests PRIVATE
+      "-Wl,--wrap=vkGetFenceStatus" "-Wl,--wrap=vmaCreateBuffer" "-Wl,--wrap=vmaCreateImage")
+    terreate_configure_target(terreate_graphics_transient_allocator_tests)
+    add_test(NAME graphics.transient_allocator.cpu
+      COMMAND terreate_graphics_transient_allocator_tests cpu)
+    set_tests_properties(graphics.transient_allocator.cpu PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.transient_allocator\\.cpu: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.transient_allocator.*: (assertion=FAIL|.*BLOCKED)")
+    add_test(NAME graphics.transient_allocator
+      COMMAND terreate_graphics_transient_allocator_tests gpu)
+    set_tests_properties(graphics.transient_allocator PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.transient_allocator: transient-allocator=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.transient_allocator.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
     # #330: PipelineCache, header compatibility, export/import and merge. The CPU mode needs no
     # device; the GPU mode requires the validation layer and prints `note=SKIP` lines (never a
     # silent pass) for a capability the device lacks.

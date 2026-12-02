@@ -8,6 +8,23 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Application-owned transient Buffer/Image pools** (#329; `<terreate/graphics/transient_allocator.hpp>`; see
+  [Transient resource pools](docs/architecture/transient_allocator.md)): `TransientBufferPool` and `TransientImagePool`
+  (`createTransientBufferPool`/`createTransientImagePool` from a borrowed `Allocator`; explicit, movable, no global, no
+  thread, no frame numbers, externally synchronized). `acquire` returns a move-only lease (`TransientBuffer`/`TransientImage`)
+  that reuses a free resource with identical usage/allocation (Buffers: exact size or `power_of_two` buckets; Images: every
+  creation field) or creates one through `createBuffer`/`createImage`. `release(lease, receipts)` parks it with the
+  `SubmissionReceipt`s of the uses that may be in flight (the `RetirementQueue::retire` rule, plus the receipts' Device must
+  be the resource's); `releaseUnused` is the explicit "no GPU use" promise. `collect(generation)` polls the receipts without
+  waiting and frees exactly the resources whose receipts are all complete (native poll errors, device loss included, change
+  nothing). Reused Buffer contents are undefined; a reused Image's layout is unknown (`knownLayout()` is empty). `trim` (all,
+  free bytes over a limit, freed before a generation), `reset` (only with nothing leased or parked), an optional
+  `byte_budget` (`budget_exceeded`, never trimmed implicitly), `statistics()` (leased/parked/free counts and bytes, totals,
+  high-water) and `pendingCount()`. Errors are a named `TransientAllocatorError`. Tests: `graphics.transient_allocator.cpu`
+  and `graphics.transient_allocator` (a real submission and fence, a parked resource kept while the fence status is injected
+  as not ready, the same native handle and no new VMA allocation after reuse, the compatibility rules, trim, budget, reset,
+  misuse errors, and a count of native `vmaCreateBuffer` calls over 32 frames with and without the pool); the installed-package
+  smoke consumer links the API.
 - **Explicit pipeline cache persistence utilities** (#330; `<terreate/graphics/pipeline_cache.hpp>`; see
   [Pipeline cache](docs/architecture/pipeline_cache.md)): `PipelineCache` (move-only RAII, Device parent,
   `createPipelineCache`) whose `nativeHandle()` plugs into the explicit cache overloads of the compute and graphics
