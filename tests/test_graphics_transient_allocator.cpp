@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -187,7 +188,7 @@ template <typename Record> std::optional<SubmissionReceipt> submitUse(Gpu &gpu, 
   if (!receipt)
     return std::nullopt;
   // The command buffer may be freed with its pool only after completion; it is kept in the pool.
-  return std::move(*receipt);
+  return *receipt;
 }
 
 bool waitFor(const SubmissionReceipt &receipt) {
@@ -384,18 +385,18 @@ int bufferTest(Gpu &gpu, const Allocator &allocator) {
   if (!trim_result)
     return blocked("trim pool");
   auto &trimmed = *trim_result;
-  std::array<std::optional<TransientBuffer>, 3> held;
+  std::array<TransientBuffer, 3> held;
   for (std::size_t i = 0; i < held.size(); ++i) {
     auto acquired = trimmed.acquire(bufferDescription(1024 * (i + 1)));
     if (!acquired)
       return blocked("trim acquire");
-    held[i].emplace(std::move(*acquired));
+    held[i] = std::move(*acquired);
   }
   const auto empty_collect = trimmed.collect(10);
   check(empty_collect && empty_collect->freed == 0, "collect with nothing parked is a no-op");
-  check(trimmed.releaseUnused(*held[0]).has_value(), "free #0 at generation 10");
-  check(trimmed.collect(20).has_value() && trimmed.releaseUnused(*held[1]).has_value() &&
-            trimmed.releaseUnused(*held[2]).has_value(),
+  check(trimmed.releaseUnused(held[0]).has_value(), "free #0 at generation 10");
+  check(trimmed.collect(20).has_value() && trimmed.releaseUnused(held[1]).has_value() &&
+            trimmed.releaseUnused(held[2]).has_value(),
         "free #1 and #2 at generation 20");
   const auto before_trim = trimmed.statistics();
   check(before_trim.free_count == 3 && before_trim.leased_count == 0,
@@ -408,7 +409,8 @@ int bufferTest(Gpu &gpu, const Allocator &allocator) {
   const auto by_bytes = trimmed.trim({TransientTrimMode::free_bytes_over, 0});
   check(by_bytes && by_bytes->destroyed == 2 && trimmed.statistics().free_count == 0,
         "trim to zero free bytes destroys the rest");
-  check(hasError(trimmed.trim({static_cast<TransientTrimMode>(77), 0}), Error::invalid_trim_policy),
+  check(hasError(trimmed.trim({std::bit_cast<TransientTrimMode>(std::uint8_t{77}), 0}),
+                 Error::invalid_trim_policy),
         "an unknown trim mode is invalid_trim_policy");
   auto reacquired = trimmed.acquire(bufferDescription(1024));
   check(reacquired && !reacquired->reused() && trimmed.statistics().destroyed_count == 3,
@@ -469,14 +471,16 @@ int bufferTest(Gpu &gpu, const Allocator &allocator) {
         "reset destroys free resources and zeroes statistics");
 
   // A moved-from pool is a named error.
+  // NOLINTBEGIN(bugprone-use-after-move)
   const TransientBufferPool taken = std::move(other);
   check(!other.valid() && hasError(other.acquire(bufferDescription(64)), Error::invalid_pool) &&
             hasError(other.collect(0), Error::invalid_pool) &&
             hasError(other.trim({}), Error::invalid_pool) &&
             hasError(other.reset(), Error::invalid_pool) &&
             hasError(other.requireNoPending(), Error::invalid_pool) && taken.valid() &&
-            other.pendingCount() == 0, // NOLINT(bugprone-use-after-move)
+            other.pendingCount() == 0,
         "a moved-from pool answers invalid_pool");
+  // NOLINTEND(bugprone-use-after-move)
 
   // Everything the GPU used is complete before the pools are destroyed.
   if (!check(pool.collect(4).has_value(), "final collect"))

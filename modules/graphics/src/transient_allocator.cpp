@@ -424,14 +424,14 @@ terreate::Result<void> TransientBufferPool::release(TransientBuffer &lease,
   if (!implementation_)
     return fail(TransientAllocatorError::invalid_pool, "release");
   auto &impl = *implementation_;
-  if (!lease.valid())
+  auto *held = lease.buffer();
+  if (!held || !held->valid())
     return fail(TransientAllocatorError::already_released, "release");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "release");
-  if (const auto problem = validateEvidence(uses, lease.buffer_->nativeDevice()))
+  if (const auto problem = validateEvidence(uses, held->nativeDevice()))
     return fail(*problem, "release");
-  auto result =
-      impl.core.giveBack(*lease.buffer_, lease.bytes_, impl.key(lease.requested_), uses, false);
+  auto result = impl.core.giveBack(*held, lease.bytes_, impl.key(lease.requested_), uses, false);
   if (result)
     lease.buffer_.reset();
   return result;
@@ -441,12 +441,12 @@ terreate::Result<void> TransientBufferPool::releaseUnused(TransientBuffer &lease
   if (!implementation_)
     return fail(TransientAllocatorError::invalid_pool, "releaseUnused");
   auto &impl = *implementation_;
-  if (!lease.valid())
+  auto *held = lease.buffer();
+  if (!held || !held->valid())
     return fail(TransientAllocatorError::already_released, "releaseUnused");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "releaseUnused");
-  auto result =
-      impl.core.giveBack(*lease.buffer_, lease.bytes_, impl.key(lease.requested_), {}, true);
+  auto result = impl.core.giveBack(*held, lease.bytes_, impl.key(lease.requested_), {}, true);
   if (result)
     lease.buffer_.reset();
   return result;
@@ -557,13 +557,14 @@ terreate::Result<void> TransientImagePool::release(TransientImage &lease,
   if (!implementation_)
     return fail(TransientAllocatorError::invalid_pool, "release");
   auto &impl = *implementation_;
-  if (!lease.valid())
+  auto *held = lease.image();
+  if (!held || !held->valid())
     return fail(TransientAllocatorError::already_released, "release");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "release");
-  if (const auto problem = validateEvidence(uses, lease.image_->nativeDevice()))
+  if (const auto problem = validateEvidence(uses, held->nativeDevice()))
     return fail(*problem, "release");
-  auto result = impl.core.giveBack(*lease.image_, lease.bytes_, lease.requested_, uses, false);
+  auto result = impl.core.giveBack(*held, lease.bytes_, lease.requested_, uses, false);
   if (result)
     lease.image_.reset();
   return result;
@@ -573,11 +574,12 @@ terreate::Result<void> TransientImagePool::releaseUnused(TransientImage &lease) 
   if (!implementation_)
     return fail(TransientAllocatorError::invalid_pool, "releaseUnused");
   auto &impl = *implementation_;
-  if (!lease.valid())
+  auto *held = lease.image();
+  if (!held || !held->valid())
     return fail(TransientAllocatorError::already_released, "releaseUnused");
   if (lease.pool_id_ != impl.id)
     return fail(TransientAllocatorError::lease_not_from_pool, "releaseUnused");
-  auto result = impl.core.giveBack(*lease.image_, lease.bytes_, lease.requested_, {}, true);
+  auto result = impl.core.giveBack(*held, lease.bytes_, lease.requested_, {}, true);
   if (result)
     lease.image_.reset();
   return result;
