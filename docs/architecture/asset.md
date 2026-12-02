@@ -630,7 +630,7 @@ Eleven glTF extensions have a representation (#476), each with the default of a 
 
 #### Reference: represented material extensions
 
-This is the complete list of what `MaterialData` represents beyond core glTF (the series of #476 is complete with
+This is the complete list of what `MaterialData` represents beyond core glTF (the series of #476 plus iridescence and dispersion of #506, with
 it), in one place. It is the reference the Rendering/PBR work (#289, #250) maps from: Asset only holds the data;
 the shading model, the lights and the GPU binding are not part of it. Every value is linear unless the
 interpretation column says `srgb`; a texture channel is the glTF-defined channel of the image, and the factor and
