@@ -14,7 +14,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   compute shader (`tests/texel_fetch_shader.hpp`, SPIR-V made once by `tests/tools/make_texel_fetch_shader.sh`, validated with
   `spirv-val`) that `texelFetch`es every texel of every level and layer through an `e2DArray` view and a nearest `Sampler`; the
   texels are compared per channel with bounds chosen after measuring (BC5 compares red and alpha of the source). Negative
-  controls (a swapped channel, level, layer or cube face) must break a bound or the test fails. Verified on an NVIDIA GeForce
+  controls (a wrong channel mapping, a shifted level, swapped layers or cube faces; they do not cover an ordering bug common to the block image and the reference) must break a bound or the test fails. Verified on an NVIDIA GeForce
   RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5, BC7 (UASTC to BC7 within 6 of 255; BC1/BC3 from UASTC up to 129,
   inherent to four colors per block; BC7 from ETC1S up to 70, the upstream ETC1S to BC7 conversion is an approximation). **ETC2
   and ASTC remain unverified at pixel level** (neither device supports them: SKIP, with a provisional unmeasured bound where a

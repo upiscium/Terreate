@@ -233,17 +233,22 @@ either number is exceeded):
 How to read it. UASTC to BC7 is near-lossless. BC1 and BC3 (whose color is BC1) are lossy from UASTC, because four colors per 4x4
 block cannot follow the two-dimensional gradients of the fixtures. BC7 **from ETC1S** is far less exact than BC1 from ETC1S: the
 upstream transcoder converts ETC1S to BC7 through precomputed mode-5 tables (an approximation, upstream's, not the Adapter's: the
-Adapter only selects the target), so its bound is wide and the ETC1S rows prove less than the UASTC rows; a wrong layer, face or
-channel is therefore proven by the **negative controls** below, which use the UASTC fixtures and their tight bounds. The values
-are not a quality claim about the codecs, only the bounds this path must stay within.
+Adapter only selects the target), so its bound is wide and the ETC1S rows prove less than the UASTC rows: a defect in them has to be
+large to be seen. The values are not a quality claim about the codecs, only the bounds this path must stay within.
 
-Negative controls (the test fails unless each breaks a bound of its format, on every device and every format it exercises; a
-control that did not fire would mean the comparison cannot fail): the red channel of the block image against the blue of the
-reference; level `l` against level `l + 1`; **two layers swapped in the data before the upload** (`uastc_array2_8x8`,
-`uastc_cubearray2_8x8`) and **two cube faces swapped** (`uastc_cube_8x8`), compared with the unswapped reference. Measured
-(NVIDIA; llvmpipe within 1): channel 151 to 213 max, level 176 to 180, layer 254 to 255, face 198 to 255 (BC1/BC3 to BC7), all
-above the bounds above or with a mean far above (for example BC7: mean 8.7 to 56 against a bound of 1.0).
+Negative controls (the test fails unless each breaks a bound of its format, on every device and for every format it exercises
+with the fixtures they need, BC1 to BC7; each control that did not fire would mean the comparison cannot fail): a wrong channel
+mapping (red against the reference's blue; for BC5 the second component against the reference's green instead of its alpha);
+level `l` against level `l + 1`; **two layers swapped in the data before the upload** (`uastc_array2_8x8`,
+`uastc_cubearray2_8x8`) and **two cube faces swapped** (`uastc_cube_8x8`), compared with the unswapped reference. They run on UASTC
+fixtures with their tight bounds only. Measured (NVIDIA; llvmpipe within 1): wrong channel 142 to 234 max, level 126 to 180, layer
+254 to 255, face 198 to 255, each above the max bound or with a mean far above the mean bound (for BC1/BC3 the margin on the
+maximum alone is thin, for example 151 against 140; the mean, 46 against 24, carries it; BC7: mean 8.7 to 56 against 1.0).
 
+What the controls do **not** prove: that the upload path orders layers and faces correctly relative to the *source*. The block image
+and the reference go through the same plan, upload items and shader indexing, so an ordering bug common to both would be
+invisible here; that order is covered by the CPU tests (each layer and face of the transcode is closest to its own picture) and
+the byte-exact readback. The test proves that the blocks decode to the same pixels as the rgba8 transcode, texel for texel.
 ### What is verified, and what is not
 
 - **Verified at pixel level, on the NVIDIA GeForce RTX 4080 and Mesa llvmpipe (lavapipe) only:** BC1 RGB, BC3, BC4, BC5 and BC7,

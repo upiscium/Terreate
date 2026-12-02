@@ -120,21 +120,31 @@ int runOnEveryDevice(const char *test_name, const char *key, const char *applica
     }
     ++used;
     DeviceOutcome outcome = DeviceOutcome::failed;
+    const std::size_t messages_before = recorder.warnings_or_errors.load();
     {
+      // A device that resolves but cannot be set up is a FAIL of that device (named), and the
+      // other devices still run.
       auto device = graphics::createDevice(*instance, *device_plan);
-      if (!device)
-        return blockedBy(test_name, "Device with synchronization2");
-      const graphics::Queue queue = device->queue("main");
-      if (!queue.valid())
-        return blockedBy(test_name, "graphics Queue");
-      auto allocator = graphics::createAllocator(*instance, candidate, *device);
-      if (!allocator)
-        return blockedBy(test_name, "Allocator");
-      DeviceRun run{*instance, candidate, *device, *allocator, queue, name};
-      std::printf("%s: device=%s begin\n", test_name, name.c_str());
-      outcome = exercise(run);
+      const graphics::Queue queue = device ? device->queue("main") : graphics::Queue{};
+      bool ready = device && queue.valid();
+      if (ready) {
+        auto allocator = graphics::createAllocator(*instance, candidate, *device);
+        if (allocator) {
+          DeviceRun run{*instance, candidate, *device, *allocator, queue, name};
+          std::printf("%s: device=%s begin\n", test_name, name.c_str());
+          outcome = exercise(run);
+        } else {
+          ready = false;
+        }
+      }
+      if (!ready) {
+        std::fprintf(stderr,
+                     "%s: assertion=FAIL: device=%s: Device, graphics Queue or Allocator could not "
+                     "be created\n",
+                     test_name, name.c_str());
+      }
     }
-    const bool silent = recorder.warnings_or_errors.load() == 0;
+    const bool silent = recorder.warnings_or_errors.load() == messages_before;
     if (!silent) {
       std::fprintf(stderr,
                    "%s: assertion=FAIL: device=%s: the validation layer reported messages\n",

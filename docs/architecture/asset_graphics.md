@@ -707,7 +707,7 @@ readback: it checks what the blocks **decode to**. The twelve fixtures are trans
 and to `rgba8` (the reference), both are uploaded with the explicit steps above (transition `shader_read_only`,
 `consumer_stages` = the compute shader), an `e2DArray` `ImageView` (one layer per face) and a nearest `Sampler` are created for
 each, a compute shader `texelFetch`es every texel of every (level, layer), and the result is compared per channel with bounds
-chosen after measuring, with negative controls (a swapped channel, level, layer or cube face must break a bound). Verified on the
+chosen after measuring, with negative controls (a wrong channel, a shifted level, a swapped layer or cube face must break a bound). Verified on the
 NVIDIA GeForce RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5 and BC7. **Not verified: ETC2 and ASTC** (neither device
 supports them: `SKIP`, never a pass), other drivers, HDR and XUASTC (not supported). The measurements, bounds and the reasoning
 are in [Basis Universal Adapter: pixel-level verification](asset_basisu.md).
