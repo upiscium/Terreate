@@ -136,6 +136,12 @@ std::vector<NamedTextureRef> textureRefs(const MaterialData &m) {
     refs.push_back({&m.iridescence->texture, "iridescence.texture"});
     refs.push_back({&m.iridescence->thickness_texture, "iridescence.thickness_texture"});
   }
+  if (m.anisotropy)
+    refs.push_back({&m.anisotropy->texture, "anisotropy.texture"});
+  if (m.diffuse_transmission) {
+    refs.push_back({&m.diffuse_transmission->texture, "diffuse_transmission.texture"});
+    refs.push_back({&m.diffuse_transmission->color_texture, "diffuse_transmission.color_texture"});
+  }
   return refs;
 }
 
@@ -256,6 +262,20 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
       return fail(ModelDataError::invalid_material_value, where + ".iridescence.thickness_min");
     if (!finite(film.thickness_max) || film.thickness_max < 0.0F)
       return fail(ModelDataError::invalid_material_value, where + ".iridescence.thickness_max");
+  }
+  if (m.anisotropy) {
+    if (!inUnit(m.anisotropy->strength))
+      return fail(ModelDataError::invalid_material_value, where + ".anisotropy.strength");
+    if (!finite(m.anisotropy->rotation))
+      return fail(ModelDataError::invalid_material_value, where + ".anisotropy.rotation");
+  }
+  if (m.diffuse_transmission) {
+    const DiffuseTransmissionData &diffuse = *m.diffuse_transmission;
+    if (!inUnit(diffuse.factor))
+      return fail(ModelDataError::invalid_material_value, where + ".diffuse_transmission.factor");
+    if (!allInUnit(diffuse.color_factor))
+      return fail(ModelDataError::invalid_material_value,
+                  where + ".diffuse_transmission.color_factor");
   }
   if (m.dispersion && (!finite(*m.dispersion) || *m.dispersion < 0.0F))
     return fail(ModelDataError::invalid_material_value, where + ".dispersion");

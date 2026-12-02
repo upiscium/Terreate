@@ -252,6 +252,43 @@ struct IridescenceData {
   [[nodiscard]] friend bool operator==(const IridescenceData &, const IridescenceData &) = default;
 };
 
+/// The data of glTF `KHR_materials_anisotropy` (#506): a highlight stretched along a direction on
+/// the surface, as on brushed metal. A material has it when `MaterialData::anisotropy` is set. Data
+/// only; the direction is in the tangent space of the primitive (the consumer needs `TANGENT`).
+struct AnisotropyData {
+  /// The anisotropy strength, in 0..1 (finite); 0 is an isotropic highlight.
+  float strength = 0.0F;
+  /// The rotation of the anisotropy direction in radians (finite, default 0), counter-clockwise
+  /// relative to the tangent direction in the tangent plane, as the extension defines it. It is not
+  /// normalized: any finite angle is kept as it is.
+  float rotation = 0.0F;
+  /// The anisotropy texture (linear data, **not** a normal map and not `normal_map`): the red and
+  /// green channels are a 2D direction in tangent space (each mapped from [0,1] to [-1,1]) that is
+  /// rotated by `rotation`, and the blue channel multiplies `strength`.
+  std::optional<TextureRef> texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const AnisotropyData &, const AnisotropyData &) = default;
+};
+
+/// The data of glTF `KHR_materials_diffuse_transmission` (#506): light that passes diffusely
+/// through a thin surface such as a leaf or paper. A material has it when
+/// `MaterialData::diffuse_transmission` is set. Data only.
+struct DiffuseTransmissionData {
+  /// The fraction of the diffuse light that is transmitted, in 0..1 (finite); 0 is none.
+  float factor = 0.0F;
+  /// The factor texture (linear; the alpha channel), multiplied with `factor`.
+  std::optional<TextureRef> texture;
+  /// The color of the transmitted light (linear RGB), each component in 0..1 (default white).
+  std::array<float, 3> color_factor{1.0F, 1.0F, 1.0F};
+  /// The color texture (sRGB), multiplied with `color_factor`.
+  std::optional<TextureRef> color_texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const DiffuseTransmissionData &,
+                                       const DiffuseTransmissionData &) = default;
+};
+
 /// A minimal glTF metallic-roughness material. Defaults are the glTF defaults.
 /// All factors are linear. Texture images carry their own color
 /// interpretation (ImageData::interpretation); a model does not repeat it.
@@ -326,6 +363,13 @@ struct MaterialData {
   /// with `volume` or `transmission`, but is not cross-validated with them. Kept, but without
   /// effect, on an `unlit` material.
   std::optional<float> dispersion;
+  /// `KHR_materials_anisotropy` (#506); empty means the extension is not used. Kept, but without
+  /// effect, on an `unlit` material.
+  std::optional<AnisotropyData> anisotropy;
+  /// `KHR_materials_diffuse_transmission` (#506); empty means the extension is not used. It is
+  /// related to `transmission` and `volume` but not cross-validated with them. Kept, but without
+  /// effect, on an `unlit` material.
+  std::optional<DiffuseTransmissionData> diffuse_transmission;
 
   /// Materials are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const MaterialData &, const MaterialData &) = default;

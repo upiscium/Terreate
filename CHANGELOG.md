@@ -8,6 +8,20 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **glTF material extensions, second set, step 2: anisotropy and diffuse transmission** (#506, step 2 of 2; related #289, #476): the glTF
+  adapter now applies `KHR_materials_anisotropy` and `KHR_materials_diffuse_transmission` as data only (no shading model, no GPU
+  binding). `asset::MaterialData` gets `anisotropy` (`std::optional<AnisotropyData>`: `strength` in 0..1, `rotation` in radians,
+  finite and counter-clockwise relative to the tangent, `texture`) and `diffuse_transmission`
+  (`std::optional<DiffuseTransmissionData>`: `factor` in 0..1, `texture`, `color_factor` each in 0..1 default white, `color_texture`);
+  `asset::validate` checks them (`invalid_material_value`, never clamped; texture index range and the `missing_texcoord_set`
+  check). The extension without values stores its defaults (strength 0, rotation 0, factor 0, color white). The anisotropy texture
+  (direction in red and green, strength in blue) is decoded as `linear` data, not as a normal map; the diffuse transmission factor
+  texture (alpha) is `linear` and its color texture `srgb`; all keep `KHR_texture_transform`. Both extensions are no longer reported as
+  `material-extension` and may be listed in `extensionsRequired`. With this step the extension reference table in
+  `docs/architecture/asset.md` lists all thirteen represented extensions, and the only recognized material extension that stays
+  reported (and refused when required) is the deprecated `KHR_materials_pbrSpecularGlossiness`, deliberately, because converting it
+  would fix a quality policy. The `extension` unsupported row and the `extensionsRequired` rule of the glTF adapter document now
+  list every applied material extension (iridescence and dispersion were missing from the first).
 - **glTF material extensions, second set, step 1: iridescence and dispersion** (#506, step 1 of 2; related #289, #476): the glTF
   adapter now applies `KHR_materials_iridescence` and `KHR_materials_dispersion` as data only (no shading model, no GPU
   binding). `asset::MaterialData` gets `iridescence` (`std::optional<IridescenceData>`: `factor`, `texture`, `ior`,
@@ -17,7 +31,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   not refused because the extension states no order). The extension without values stores its defaults (factor 0, ior 1.3,
   thickness 100 and 400, dispersion 0). Both iridescence textures are decoded as `linear` and keep `KHR_texture_transform`.
   Both extensions are no longer reported as `material-extension` and may be listed in `extensionsRequired`; `anisotropy`,
-  `diffuse_transmission` (next step) and `pbrSpecularGlossiness` are still reported and refused when required.
+  `diffuse_transmission` (step 2, below) and `pbrSpecularGlossiness` were still reported and refused when required at this step.
 - **Pixel-level verification of the compressed texture path** (#325, tests and docs only; no library change):
   `integration.asset_graphics.compressed_pixels` transcodes every fixture of `tests/basisu_fixtures.hpp` to each block format
   the device can sample and to `rgba8` (the reference), uploads both through the explicit compressed upload steps, and runs a

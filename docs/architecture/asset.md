@@ -612,7 +612,7 @@ optional `emissive_texture`, an optional `occlusion_texture` with `occlusion_str
 the texcoord set that samples it (`TEXCOORD_n` is the `MeshData` attribute `texcoord` with set `n`) and an
 optional `TextureTransform` (#476).
 
-Eleven glTF extensions have a representation (#476), each with the default of a file that does not use it:
+Thirteen glTF extensions have a representation (#476, #506), each with the default of a file that does not use it:
 
 | Extension | Representation | Meaning and validation |
 | --- | --- | --- |
@@ -627,11 +627,13 @@ Eleven glTF extensions have a representation (#476), each with the default of a 
 | `KHR_materials_sheen` | `MaterialData::sheen`, a `std::optional<SheenData>`; present means the extension is used | `color_factor` (each component 0..1, default black, so the extension without values has no visible sheen) with `color_texture` (sRGB), `roughness_factor` (0..1, default 0) with `roughness_texture` (linear; alpha channel). Out-of-range values are `invalid_material_value`; the textures are checked like the core ones. The data is kept on an `unlit` material but has no effect there |
 | `KHR_materials_iridescence` | `MaterialData::iridescence`, a `std::optional<IridescenceData>`; present means the extension is used | `factor` (0..1, default 0) with `texture` (linear; red channel), `ior` (the thin-film layer's index of refraction, finite and at least 1, default 1.3), `thickness_min` and `thickness_max` (nanometers, each finite and at least 0, defaults 100 and 400) with `thickness_texture` (linear; green channel, interpolates between the two). The extension states no order between the thicknesses, so a maximum below the minimum is kept, not refused. Out-of-range values are `invalid_material_value`; the textures are checked like the core ones. The data is kept on an `unlit` material but has no effect there |
 | `KHR_materials_dispersion` | `MaterialData::dispersion`, a `std::optional<float>`; present means the extension is used | the extension's dispersion value, finite and at least 0 (default 0: the extension without a value stores 0; Asset adds no physics to the number). No texture. A negative or non-finite value is `invalid_material_value`. It matters only with `volume` or `transmission`; the pair is not cross-validated. The value is kept on an `unlit` material but has no effect there |
+| `KHR_materials_anisotropy` | `MaterialData::anisotropy`, a `std::optional<AnisotropyData>`; present means the extension is used | `strength` (0..1, default 0: an isotropic highlight) and `rotation` (radians, finite, default 0; any finite angle is kept, not normalized). The rotation turns the anisotropy direction **counter-clockwise relative to the tangent direction** in the tangent plane, as the extension defines it. `texture` (**linear** data; **not** a normal map): its red and green channels are a 2D direction in tangent space (each mapped from [0,1] to [-1,1]) that `rotation` then turns, and its blue channel multiplies `strength`. Out-of-range values are `invalid_material_value`; the texture is checked like the core ones. The data is kept on an `unlit` material but has no effect there |
+| `KHR_materials_diffuse_transmission` | `MaterialData::diffuse_transmission`, a `std::optional<DiffuseTransmissionData>`; present means the extension is used | `factor` (0..1, default 0) with `texture` (linear; the factor is in the alpha channel), `color_factor` (each component 0..1, default white) with `color_texture` (sRGB). Out-of-range values are `invalid_material_value`; the textures are checked like the core ones. It is related to `transmission` and `volume` but the combination is not cross-validated. The data is kept on an `unlit` material but has no effect there |
 
 #### Reference: represented material extensions
 
-This is the complete list of what `MaterialData` represents beyond core glTF (the series of #476 plus iridescence and dispersion of #506, with
-it), in one place. It is the reference the Rendering/PBR work (#289, #250) maps from: Asset only holds the data;
+This is the complete list of what `MaterialData` represents beyond core glTF (the series of #476 plus the second set of #506: iridescence, dispersion, anisotropy and diffuse transmission, with
+it; thirteen extensions in all), in one place. It is the reference the Rendering/PBR work (#289, #250) maps from: Asset only holds the data;
 the shading model, the lights and the GPU binding are not part of it. Every value is linear unless the
 interpretation column says `srgb`; a texture channel is the glTF-defined channel of the image, and the factor and
 the texture multiply. Absent means the member is empty (the extension is not used), and the defaults below are
@@ -650,20 +652,20 @@ those of an extension that is present without values.
 | `KHR_materials_sheen` | `sheen` | `color_factor` each 0..1 (black); `roughness_factor` 0..1 (0) | `color_texture`: RGB, srgb; `roughness_texture`: A, linear |
 | `KHR_materials_iridescence` | `iridescence` | `factor` 0..1 (0); `ior` 1 or more (1.3); `thickness_min`, `thickness_max` nm, each 0 or more (100, 400; no order is required) | `texture`: R, linear; `thickness_texture`: G, linear |
 | `KHR_materials_dispersion` | `dispersion` (`optional<float>`) | 0 or more, finite; 0 when the extension has no value | none |
+| `KHR_materials_anisotropy` | `anisotropy` | `strength` 0..1 (0); `rotation` radians, finite, counter-clockwise from the tangent (0) | `texture`: RG direction in [0,1] to [-1,1], B strength, linear (not a normal map) |
+| `KHR_materials_diffuse_transmission` | `diffuse_transmission` | `factor` 0..1 (0); `color_factor` each 0..1 (white) | `texture`: A, linear; `color_texture`: RGB, srgb |
 
 Notes for the mapping: a value outside its range is `invalid_material_value`, never clamped; `volume` is meaningful
 only with `transmission` (or diffuse transmission), `dispersion` only with `volume` or `transmission`, and `iridescence`
 interacts with `ior` and `specular` in a shading model; each is read independently and the combinations are not
 cross-validated; the extension data of an `unlit` material is kept. Not represented (reported by a decoder as unsupported, and refused when a file requires
-them): `KHR_materials_anisotropy`, `..._diffuse_transmission` and the legacy
-`KHR_materials_pbrSpecularGlossiness`.
+them): only the legacy `KHR_materials_pbrSpecularGlossiness`.
 
 - **Mapping**: core glTF 2.0 PBR (no extensions) maps to these fields without loss: every core material property has a
   field with the same meaning, and the factor ranges follow core glTF.
-- **Deliberately out of scope**: the glTF material extensions `KHR_materials_anisotropy` and
-  `..._diffuse_transmission` (planned as the second step of #506; each follows the same pattern) and the legacy
-  `KHR_materials_pbrSpecularGlossiness` model (converting it would fix a
-  quality policy); a decoder lists each it meets in `unsupported`. Rendering the material (shaders, lighting) is the PBR work
+- **Deliberately out of scope**: the remaining out-of-scope list is exactly the legacy
+  `KHR_materials_pbrSpecularGlossiness` model (it is deprecated, and converting it to metallic-roughness would fix a
+  quality policy); a decoder lists it in `unsupported` when it meets it, and refuses a file that requires it. Rendering the material (shaders, lighting) is the PBR work
   of #250, not part of Asset.
 - The color interpretation of a texture image (`srgb` for base color and emissive, `linear` or
   `normal_map` otherwise) belongs to the `ImageData` and is not checked against how a material uses it,
@@ -689,7 +691,7 @@ itself is not passed through, so test a model with `ModelDataError`.
 | `index_out_of_range` | any index past the end of its list, including a default scene without scenes |
 | `invalid_mesh` / `invalid_image` | a mesh or image fails its own `validate` |
 | `invalid_enum` | a sampler or alpha-mode enumerator is not a declared value |
-| `invalid_material_value` | base color, metallic, roughness, emissive or occlusion strength outside 0..1 or not finite; `normal_scale` not finite; `alpha_cutoff` negative or not finite; `ior` below 1 or not finite; a specular factor outside 0..1 or a specular color component negative or not finite; a transmission factor or a volume attenuation color component outside 0..1 or not finite; a volume thickness negative or not finite; an attenuation distance that is not finite or not above 0; a clearcoat factor or roughness outside 0..1 or a clearcoat normal scale not finite; a sheen color component or roughness outside 0..1; an iridescence factor outside 0..1, an iridescence ior below 1, an iridescence thickness negative or not finite, or a dispersion negative or not finite |
+| `invalid_material_value` | base color, metallic, roughness, emissive or occlusion strength outside 0..1 or not finite; `normal_scale` not finite; `alpha_cutoff` negative or not finite; `ior` below 1 or not finite; a specular factor outside 0..1 or a specular color component negative or not finite; a transmission factor or a volume attenuation color component outside 0..1 or not finite; a volume thickness negative or not finite; an attenuation distance that is not finite or not above 0; a clearcoat factor or roughness outside 0..1 or a clearcoat normal scale not finite; a sheen color component or roughness outside 0..1; an iridescence factor outside 0..1, an iridescence ior below 1, an iridescence thickness negative or not finite, a dispersion negative or not finite, an anisotropy strength outside 0..1 or a rotation not finite, or a diffuse transmission factor or color component outside 0..1 or not finite |
 | `invalid_transform` | a non-finite TRS or matrix value, or a quaternion whose length is not within 1e-3 of 1 |
 | `node_cycle` | a node is its own ancestor |
 | `multiple_parents` | a node is a child more than once (of two nodes or twice of one) |
