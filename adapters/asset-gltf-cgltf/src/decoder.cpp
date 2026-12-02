@@ -69,6 +69,10 @@ constexpr std::string_view sheen_extension_name = "KHR_materials_sheen";
 // KHR_materials_iridescence and KHR_materials_dispersion (#506) are data only as well.
 constexpr std::string_view iridescence_extension_name = "KHR_materials_iridescence";
 constexpr std::string_view dispersion_extension_name = "KHR_materials_dispersion";
+// KHR_materials_anisotropy and KHR_materials_diffuse_transmission (#506) are data only as well.
+constexpr std::string_view anisotropy_extension_name = "KHR_materials_anisotropy";
+constexpr std::string_view diffuse_transmission_extension_name =
+    "KHR_materials_diffuse_transmission";
 // KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
 // normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
@@ -86,7 +90,8 @@ constexpr bool appliedExtension(std::string_view name) noexcept {
          name == specular_extension_name || name == transmission_extension_name ||
          name == volume_extension_name || name == clearcoat_extension_name ||
          name == sheen_extension_name || name == iridescence_extension_name ||
-         name == dispersion_extension_name || name == mesh_quantization_extension_name ||
+         name == dispersion_extension_name || name == anisotropy_extension_name ||
+         name == diffuse_transmission_extension_name || name == mesh_quantization_extension_name ||
          name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
@@ -2302,6 +2307,33 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
                        &iridescence.thickness_texture,
                        "extensions.KHR_materials_iridescence.iridescenceThicknessTexture"});
     }
+    // KHR_materials_anisotropy: the texture is linear data (direction in red and green, strength in
+    // blue), not a normal map. cgltf leaves strength and rotation 0 when they are absent.
+    asset::AnisotropyData anisotropy;
+    if (material.has_anisotropy != 0) {
+      const cgltf_anisotropy &native = material.anisotropy;
+      anisotropy.strength = native.anisotropy_strength;
+      anisotropy.rotation = native.anisotropy_rotation;
+      slots.push_back({&native.anisotropy_texture, Use::linear, &anisotropy.texture,
+                       "extensions.KHR_materials_anisotropy.anisotropyTexture"});
+    }
+    // KHR_materials_diffuse_transmission: the factor texture is linear (alpha), the color texture
+    // is sRGB. cgltf fills factor 0 and color white when a value is absent.
+    asset::DiffuseTransmissionData diffuse_transmission;
+    if (material.has_diffuse_transmission != 0) {
+      const cgltf_diffuse_transmission &native = material.diffuse_transmission;
+      diffuse_transmission.factor = native.diffuse_transmission_factor;
+      std::copy(std::begin(native.diffuse_transmission_color_factor),
+                std::end(native.diffuse_transmission_color_factor),
+                diffuse_transmission.color_factor.begin());
+      slots.push_back({&native.diffuse_transmission_texture, Use::linear,
+                       &diffuse_transmission.texture,
+                       "extensions.KHR_materials_diffuse_transmission.diffuseTransmissionTexture"});
+      slots.push_back(
+          {&native.diffuse_transmission_color_texture, Use::srgb,
+           &diffuse_transmission.color_texture,
+           "extensions.KHR_materials_diffuse_transmission.diffuseTransmissionColorTexture"});
+    }
     for (const Slot &slot : slots) {
       auto reference = textureRef(*slot.view, slot.use, path + "." + slot.name);
       if (!reference)
@@ -2323,15 +2355,17 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
     // KHR_materials_dispersion: cgltf stores 0 when the extension has no value.
     if (material.has_dispersion != 0)
       out.dispersion = material.dispersion.dispersion;
+    if (material.has_anisotropy != 0)
+      out.anisotropy = anisotropy;
+    if (material.has_diffuse_transmission != 0)
+      out.diffuse_transmission = diffuse_transmission;
 
     struct Flag {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 3> flags{{
+    const std::array<Flag, 1> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
-        {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},
-        {material.has_anisotropy, "KHR_materials_anisotropy"},
     }};
     for (const Flag &flag : flags) {
       if (flag.present != 0)

@@ -96,6 +96,10 @@ SheenData &withSheen(ModelData &model) { return model.materials[0].sheen.emplace
 IridescenceData &withIridescence(ModelData &model) {
   return model.materials[0].iridescence.emplace();
 }
+AnisotropyData &withAnisotropy(ModelData &model) { return model.materials[0].anisotropy.emplace(); }
+DiffuseTransmissionData &withDiffuseTransmission(ModelData &model) {
+  return model.materials[0].diffuse_transmission.emplace();
+}
 
 template <typename Edit> void expect(ModelDataError error, const char *message, Edit edit) {
   ModelData model = makeModel();
@@ -299,6 +303,60 @@ void validModels() {
   with_film.dispersion.reset();
   check(plain_film == with_film, "materials without these extensions are equal");
 
+  // KHR_materials_anisotropy and KHR_materials_diffuse_transmission (#506): the defaults and the
+  // boundary values are valid (any finite rotation, also beyond a full turn), the textures are
+  // checked for texcoord sets, and equality counts presence and every member.
+  ModelData aniso = makeModel();
+  auto &an = withAnisotropy(aniso);
+  auto &dt = withDiffuseTransmission(aniso);
+  check(validate(aniso).has_value(), "anisotropy and diffuse transmission defaults are valid");
+  check(an.strength == 0.0F && an.rotation == 0.0F && !an.texture && dt.factor == 0.0F &&
+            dt.color_factor == std::array<float, 3>{1.0F, 1.0F, 1.0F} && !dt.texture &&
+            !dt.color_texture,
+        "the anisotropy and diffuse transmission defaults are those of the extensions");
+  an.strength = 1.0F;
+  an.rotation = -100.0F;
+  an.texture = TextureRef{0, 0};
+  dt.factor = 1.0F;
+  dt.color_factor = {0.0F, 1.0F, 0.5F};
+  dt.texture = TextureRef{0, 0};
+  dt.color_texture = TextureRef{0, 0};
+  check(validate(aniso).has_value(), "boundary values, a large rotation and set 0 are valid");
+  for (std::size_t which = 0; which < 3; ++which) {
+    ModelData copy = aniso;
+    AnisotropyData &a = copy.materials[0].anisotropy.emplace(an);
+    DiffuseTransmissionData &d = copy.materials[0].diffuse_transmission.emplace(dt);
+    if (which == 0)
+      a.texture = TextureRef{0, 7};
+    else if (which == 1)
+      d.texture = TextureRef{0, 7};
+    else
+      d.color_texture = TextureRef{0, 7};
+    check(hasError(validate(copy), ModelDataError::missing_texcoord_set),
+          "an anisotropy or diffuse transmission texture samples a texcoord set the mesh lacks");
+    copy.nodes[1].mesh.reset();
+    check(validate(copy).has_value(), "an unreached material's extension data is not checked");
+  }
+  AnisotropyData other_aniso;
+  other_aniso.rotation = 0.5F;
+  check(AnisotropyData{} == AnisotropyData{} && !(AnisotropyData{} == other_aniso),
+        "anisotropy data compare by value");
+  DiffuseTransmissionData other_dt;
+  other_dt.color_factor = {1.0F, 1.0F, 0.0F};
+  check(DiffuseTransmissionData{} == DiffuseTransmissionData{} &&
+            !(DiffuseTransmissionData{} == other_dt),
+        "diffuse transmission data compare by value");
+  MaterialData plain_aniso;
+  MaterialData with_aniso;
+  with_aniso.anisotropy.emplace();
+  check(!(plain_aniso == with_aniso), "a material with anisotropy differs from one without");
+  with_aniso.anisotropy.reset();
+  with_aniso.diffuse_transmission.emplace();
+  check(!(plain_aniso == with_aniso),
+        "a material with diffuse transmission differs from one without");
+  with_aniso.diffuse_transmission.reset();
+  check(plain_aniso == with_aniso, "materials without these extensions are equal");
+
   // glTF shape: one mesh with two primitives (two MeshData, two materials), used
   // by two instancing nodes; a primitive is also shared by a second mesh.
   ModelData shape = makeModel();
@@ -423,6 +481,12 @@ void everyError() {
     auto &i = withIridescence(m);
     i.thickness_texture = TextureRef{5, 0};
   });
+  expect(E::index_out_of_range, "anisotropy texture ref",
+         [](ModelData &m) { withAnisotropy(m).texture = TextureRef{5, 0}; });
+  expect(E::index_out_of_range, "diffuse transmission texture ref",
+         [](ModelData &m) { withDiffuseTransmission(m).texture = TextureRef{5, 0}; });
+  expect(E::index_out_of_range, "diffuse transmission color texture ref",
+         [](ModelData &m) { withDiffuseTransmission(m).color_texture = TextureRef{5, 0}; });
   expect(E::index_out_of_range, "primitive mesh", [](ModelData &m) { m.primitives[0].mesh = 1; });
   expect(E::index_out_of_range, "primitive material",
          [](ModelData &m) { m.primitives[0].material = 1; });
@@ -652,6 +716,41 @@ void everyError() {
            TextureTransform transform;
            transform.rotation = kNaN;
            withIridescence(m).thickness_texture = TextureRef{0, 0, transform};
+         });
+
+  // KHR_materials_anisotropy and KHR_materials_diffuse_transmission (#506).
+  expect(E::invalid_material_value, "anisotropy strength above 1",
+         [](ModelData &m) { withAnisotropy(m).strength = 1.5F; });
+  expect(E::invalid_material_value, "anisotropy strength negative",
+         [](ModelData &m) { withAnisotropy(m).strength = -0.1F; });
+  expect(E::invalid_material_value, "anisotropy strength NaN",
+         [](ModelData &m) { withAnisotropy(m).strength = kNaN; });
+  expect(E::invalid_material_value, "anisotropy rotation NaN",
+         [](ModelData &m) { withAnisotropy(m).rotation = kNaN; });
+  expect(E::invalid_material_value, "anisotropy rotation infinite",
+         [](ModelData &m) { withAnisotropy(m).rotation = kInf; });
+  expect(E::invalid_material_value, "diffuse transmission factor above 1",
+         [](ModelData &m) { withDiffuseTransmission(m).factor = 1.5F; });
+  expect(E::invalid_material_value, "diffuse transmission factor negative",
+         [](ModelData &m) { withDiffuseTransmission(m).factor = -0.1F; });
+  expect(E::invalid_material_value, "diffuse transmission factor NaN",
+         [](ModelData &m) { withDiffuseTransmission(m).factor = kNaN; });
+  expect(E::invalid_material_value, "diffuse transmission color above 1",
+         [](ModelData &m) { withDiffuseTransmission(m).color_factor = {1.0F, 2.0F, 1.0F}; });
+  expect(E::invalid_material_value, "diffuse transmission color negative",
+         [](ModelData &m) { withDiffuseTransmission(m).color_factor = {-0.1F, 1.0F, 1.0F}; });
+  expect(E::invalid_material_value, "diffuse transmission color NaN",
+         [](ModelData &m) { withDiffuseTransmission(m).color_factor = {1.0F, kNaN, 1.0F}; });
+  expect(E::invalid_material_value, "anisotropy texture transform NaN", [](ModelData &m) {
+    TextureTransform transform;
+    transform.rotation = kNaN;
+    withAnisotropy(m).texture = TextureRef{0, 0, transform};
+  });
+  expect(E::invalid_material_value, "diffuse transmission color texture transform NaN",
+         [](ModelData &m) {
+           TextureTransform transform;
+           transform.rotation = kNaN;
+           withDiffuseTransmission(m).color_texture = TextureRef{0, 0, transform};
          });
 
   expect(E::invalid_transform, "NaN translation",
