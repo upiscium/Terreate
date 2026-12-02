@@ -108,6 +108,8 @@ ones: [configuration](configuration-resolution.md), [errors](error-result.md),
 responsibilities (#330) are described in [Pipeline cache](pipeline_cache.md).
 The meaning of owning, borrowed and external, the VMA and `vk::raii` boundaries and the four API layers (#217) are in
 [Ownership, borrowing and API layers](ownership.md).
+The execution policy (synchronous, polling and background modes, thread affinity, callbacks, no hidden worker threads, no job system) (#237) is in
+[Execution, threads and asynchronous work](execution.md).
 
 ```{toctree}
 :maxdepth: 1

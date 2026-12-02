@@ -152,6 +152,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | --- | --- | --- |
 | understand the request/plan/effective model | [Configuration](architecture/configuration-resolution.md) | [Graphics](api/graphics.md) |
 | know what owning, borrowed and external mean, and which API layer to use (convenience, configurable, low-level, native) | [Ownership, borrowing and API layers](architecture/ownership.md) | [Graphics](api/graphics.md) |
+| know the execution policy: who runs code, polling versus blocking, thread affinity, callbacks, no hidden threads | [Execution, threads and asynchronous work](architecture/execution.md) | [Platform](api/platform.md) |
 | measure the GPU yourself (timestamps, pipeline statistics, VMA memory budget; no profiler) | [Queries](architecture/queries.md) | [Graphics](api/graphics.md) |
 | reuse Buffers and Images across frames from an application-owned completion boundary (no frame scheduler) | [Transient resource pools](architecture/transient_allocator.md) | [Graphics](api/graphics.md) |
 | shorten startup by persisting a pipeline cache (the application does the I/O) | [Pipeline cache](architecture/pipeline_cache.md) | [Graphics](api/graphics.md) |

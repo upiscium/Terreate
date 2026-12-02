@@ -8,6 +8,11 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Architecture page: execution, threads and asynchronous work** (#237; documentation only): `docs/architecture/execution.md` states the
+  module-wide execution policy, defines the synchronous, polling and background modes with the real APIs, records the grep check that no
+  Terreate code creates a thread, lists the callable-taking views and what each page says about the calling thread, states the
+  requirements a future background feature must meet and the decision to build no job system until a demonstrated need, and ends with the
+  places where no thread rule is stated. Audio and Network appear only as future rules. No code changed.
 - **Architecture page: ownership, borrowing and API layers** (#217; documentation only): `docs/architecture/ownership.md` states in one
   place what owning, borrowed and external mean, that a native handle from an accessor is a borrow, the VMA-backed `Buffer`/`Image`
   rule, the real `vk::raii` boundary (only private roots inside Graphics, never in a public signature), the convenience, configurable,
