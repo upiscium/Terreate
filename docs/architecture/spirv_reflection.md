@@ -137,7 +137,7 @@ requirement; the installed package finds SPIRV-Tools again, for this component o
   `spirvReflect`, tag `vulkan-sdk-1.4.363.0`, locked by `flake.lock`, exported as `SPIRV_REFLECT_DIR`) and exports nixpkgs'
   SPIRV-Tools as `SPIRV_TOOLS_DIR`. Both are build-time inputs; only SPIRV-Tools is found again by the installed package.
 - **Without Nix:** `tools/fetch-deps.sh <dir> spirv-reflect` downloads the pinned commit's archive (SHA-256 verified before
-  unpacking) and unpacks it; nothing is built there. SPIRV-Tools comes from the distribution (`libspirv-tools-dev` on Debian,
+  unpacking) and unpacks it; nothing is built there. SPIRV-Tools comes from the distribution (`spirv-tools` on Debian,
   which is **not verified** here, see [Building without Nix](../development/non-nix-build.md)).
 
 ## Public dependencies
