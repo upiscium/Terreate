@@ -1,0 +1,125 @@
+# The data behind tests/cmake/include_boundary.cmake (#227): the allowed dependency direction,
+# the third-party headers that stay private, and the explicit exceptions to the private-header
+# rule. This is the ONE place to edit when a component is added or a rule changes.
+#
+# The dependency table MIRRORS docs/architecture/index.md ("Components and categories" and its
+# dependency-direction rules) and the `target_link_libraries` of each component's
+# CMakeLists.txt. If you change one, change the others in the same commit.
+#
+# A component id is the path that follows `terreate/` in its public include directory:
+#   core                         core/                              (Terreate::Core)
+#   asset, platform, graphics    modules/<id>/                      (Modules)
+#   adapter/<name>               adapters/<name with - for _>/      (Adapters)
+#   integration/<name>           integrations/<name with - for _>/  (Integrations)
+# A `/` in an id becomes `_` in the variable names below.
+
+set(TERREATE_BOUNDARY_COMPONENTS
+  core
+  asset
+  platform
+  graphics
+  adapter/asset_image_stb
+  adapter/asset_gltf_cgltf
+  adapter/asset_draco
+  adapter/asset_meshopt
+  adapter/asset_basisu
+  adapter/graphics_spirv_reflect
+  integration/platform_graphics
+  integration/asset_graphics)
+
+# --- Allowed dependencies (a component may always include its own headers). -------------------
+# Core never depends on a higher category. A Module depends on Core only: Asset (CPU-only) must
+# not see Vulkan, GLFW or Graphics, Graphics must not see Asset or Platform ("Graphics is
+# intentionally independent of Platform"), Platform must not see Graphics.
+set(TERREATE_BOUNDARY_ALLOW_core "")
+set(TERREATE_BOUNDARY_ALLOW_asset core)
+set(TERREATE_BOUNDARY_ALLOW_platform core)
+set(TERREATE_BOUNDARY_ALLOW_graphics core)
+# An Adapter depends on the Module contract it connects (Core comes through it) and nothing else:
+# no Adapter includes another Adapter's headers (the glTF adapter must not include the stb,
+# Draco, meshoptimizer or Basis Universal adapters; the application composes them).
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_image_stb asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_gltf_cgltf asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_draco asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_meshopt asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_basisu asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_spirv_reflect graphics core)
+# An Integration depends only on the public APIs of the components it connects.
+set(TERREATE_BOUNDARY_ALLOW_integration_platform_graphics platform graphics core)
+set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
+# Tests, examples and src/main.cpp are consumers of the installed surface, not components: they
+# may include any component's public header. The private-header and relative-include rules still
+# apply to them.
+
+# --- Third-party headers that must stay where the architecture puts them. --------------------
+# Each entry: the regex of the include text, the components whose sources (any file) may include
+# it, and the components whose PUBLIC headers (include/) may include it. Anything not listed in
+# a component's SRC set is an error; a header that is not listed here is not checked.
+#
+# Evidence for the private entries: each CMakeLists.txt says "<backend> is a private
+# implementation detail" (stb_image, cgltf, Draco, meshoptimizer, SPIRV-Reflect/SPIRV-Tools,
+# Basis Universal: compiled into or linked privately by the Adapter, never a usage requirement),
+# docs/architecture/index.md "Do not leak the backend", and cmake.package_smoke (`no-glfw`).
+# Vulkan-Hpp and VMA are Graphics' stated public backend (the Graphics API exposes vk:: types
+# and a native escape hatch), so only Graphics' public headers carry them.
+set(TERREATE_BOUNDARY_THIRD_PARTY
+  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools cgltf stb)
+
+set(TERREATE_BOUNDARY_TP_REGEX_vulkan "^vulkan/")
+set(TERREATE_BOUNDARY_TP_SRC_vulkan
+  graphics adapter/graphics_spirv_reflect integration/asset_graphics integration/platform_graphics)
+set(TERREATE_BOUNDARY_TP_PUBLIC_vulkan graphics)
+
+set(TERREATE_BOUNDARY_TP_REGEX_vma "^vk_mem_alloc\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_vma graphics)
+set(TERREATE_BOUNDARY_TP_PUBLIC_vma graphics)
+
+# GLFW is Platform's backend; Platform does not expose it (no public header includes it).
+set(TERREATE_BOUNDARY_TP_REGEX_glfw "^GLFW/")
+set(TERREATE_BOUNDARY_TP_SRC_glfw platform integration/platform_graphics)
+set(TERREATE_BOUNDARY_TP_PUBLIC_glfw "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_draco "^draco/")
+set(TERREATE_BOUNDARY_TP_SRC_draco adapter/asset_draco)
+set(TERREATE_BOUNDARY_TP_PUBLIC_draco "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_meshopt "^meshoptimizer\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_meshopt adapter/asset_meshopt)
+set(TERREATE_BOUNDARY_TP_PUBLIC_meshopt "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_basisu "^(basisu|basist)[a-z_]*\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_basisu adapter/asset_basisu)
+set(TERREATE_BOUNDARY_TP_PUBLIC_basisu "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_spirv_reflect "^spirv_reflect\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_spirv_reflect adapter/graphics_spirv_reflect)
+set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_reflect "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_spirv_tools "^spirv-tools/")
+set(TERREATE_BOUNDARY_TP_SRC_spirv_tools adapter/graphics_spirv_reflect)
+set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_tools "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_cgltf "^cgltf\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)
+set(TERREATE_BOUNDARY_TP_PUBLIC_cgltf "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_stb "^stb_[a-z_]+\\.h$")
+set(TERREATE_BOUNDARY_TP_SRC_stb adapter/asset_image_stb)
+set(TERREATE_BOUNDARY_TP_PUBLIC_stb "")
+
+# --- Documented exceptions to "no file reads another component's private headers". ------------
+# Each entry is `<file relative to the repository root>|<the include text as written>`. The rule
+# also rejects `src/` paths, relative includes that leave the component, and a public header that
+# includes a private one; every exception is listed here with its reason, a NEW one fails the
+# test, and an entry that no longer matches any include also fails (the table cannot rot).
+#
+# These three CPU/GPU tests exercise Graphics-internal query helpers that have no public
+# surface. Their executables add `modules/graphics/src` to their private include path in the
+# top-level CMakeLists.txt on purpose.
+set(TERREATE_BOUNDARY_PRIVATE_REACH_EXCEPTIONS
+  # Tests the diagnostic-formatting helpers (not part of the public API).
+  "tests/test_graphics_diagnostics.cpp|graphics_diagnostics.hpp"
+  # Tests the Vulkan instance query helper behind Instance creation.
+  "tests/test_graphics_instance.cpp|instance_query.hpp"
+  # Tests the physical-device query helper behind PhysicalDevice enumeration.
+  "tests/test_graphics_physical_device.cpp|physical_device_query.hpp")

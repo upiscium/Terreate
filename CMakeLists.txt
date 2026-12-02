@@ -2469,6 +2469,25 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       -P ${PROJECT_SOURCE_DIR}/tests/cmake/test_outcomes.cmake)
   set_tests_properties(cmake.test_outcomes PROPERTIES
     PASS_REGULAR_EXPRESSION "cmake\\.test_outcomes: outcome-rule=PASS")
+  # #227: the include boundary (dependency direction, private headers, third-party leakage) is
+  # scanned textually, and its negative controls prove the scanner can fail. Neither needs a compiler.
+  add_test(
+    NAME cmake.include_boundary
+    COMMAND ${CMAKE_COMMAND}
+      -DTERREATE_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+      -P ${PROJECT_SOURCE_DIR}/tests/cmake/include_boundary.cmake)
+  add_test(
+    NAME cmake.include_boundary_selftest
+    COMMAND ${CMAKE_COMMAND}
+      -DTERREATE_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+      -DTERREATE_BOUNDARY_MODE=selftest
+      -DTERREATE_BOUNDARY_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/include-boundary-selftest
+      -P ${PROJECT_SOURCE_DIR}/tests/cmake/include_boundary.cmake)
+  set_tests_properties(cmake.include_boundary PROPERTIES
+    PASS_REGULAR_EXPRESSION
+      "include_boundary: dependency-direction=PASS private-reach=PASS third-party=PASS")
+  set_tests_properties(cmake.include_boundary_selftest PROPERTIES
+    PASS_REGULAR_EXPRESSION "include_boundary selftest: negative-controls=PASS")
   # #285: the external-consumer checks print this marker as the script's last line.
   # The two CMake-driven tests compile whole projects: `just project::check-fast` skips them
   # unless the change touches the build or the package surface; `check` always runs them.
