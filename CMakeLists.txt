@@ -1804,6 +1804,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "graphics\\.query_pool: query-pool=PASS"
       FAIL_REGULAR_EXPRESSION "graphics\\.query_pool.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
+    # #330: PipelineCache, header compatibility, export/import and merge. The CPU mode needs no
+    # device; the GPU mode requires the validation layer and prints `note=SKIP` lines (never a
+    # silent pass) for a capability the device lacks.
+    add_executable(terreate_graphics_pipeline_cache_tests tests/test_graphics_pipeline_cache.cpp)
+    target_link_libraries(terreate_graphics_pipeline_cache_tests PRIVATE Terreate::Graphics)
+    terreate_configure_target(terreate_graphics_pipeline_cache_tests)
+    add_test(NAME graphics.pipeline_cache.cpu COMMAND terreate_graphics_pipeline_cache_tests cpu)
+    set_tests_properties(graphics.pipeline_cache.cpu PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.pipeline_cache\\.cpu: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.pipeline_cache.*: (assertion=FAIL|.*BLOCKED)")
+    add_test(NAME graphics.pipeline_cache COMMAND terreate_graphics_pipeline_cache_tests gpu)
+    set_tests_properties(graphics.pipeline_cache PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.pipeline_cache: pipeline-cache=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.pipeline_cache.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
     # #262: the pure functions that turn reflected metadata into the explicit builders' input,
     # and the ShaderReflection value type. CPU-only (no Vulkan device): hand-built reflections.
     add_executable(terreate_graphics_reflection_conversion_tests

@@ -316,15 +316,16 @@ It also creates a specialized compute pipeline, checks that `data_without_entrie
 is rejected, and must print `package.specialization: runtime=PASS`. It then
 passes a consumer-owned native `VkPipelineCache` through the explicit overload,
 checks the null-cache rejection and the observed cache, and must print
-`package.pipeline_cache: runtime=PASS`.
+`package.pipeline_cache: runtime=PASS`. The #330 `PipelineCache` wrapper is checked
+by the same consumer (`package.pipeline_cache_wrapper: runtime=PASS`).
 The existing Vulkan-free Core-only consumer and isolation checks remain intact.
 
 ## Deferred surface
 
 Graphics pipelines and later descriptor binding (#265) remain separate
 work; B1 only integrates explicit layouts from #266. Pipeline cache creation,
-serialization and persistence (#330) are not provided; only the explicit
-borrowed cache hook above exists. Extension
+export, merge and the compatibility check (#330) are in
+[Pipeline cache](pipeline_cache.md); persistence I/O stays the application's. Extension
 stages/chains, descriptor allocation, reflection,
 pipeline compilation tooling, recording conveniences and execution scheduling
 are not silently provided by these synchronous creation APIs.
