@@ -702,6 +702,24 @@ real transcoder output of the test fixtures), reads every (mip, layer, face) bac
 that every edited plan is refused as `plan_mismatch`. A format the device cannot use is reported as
 `format=... SKIP reason=...`; if no block-compressed format at all could be exercised the test is `compressed=SKIP`.
 
+`integration.asset_graphics.compressed_pixels` (#325, with the Basis Universal Adapter) goes one step further than the byte-exact
+readback: it checks what the blocks **decode to**. The twelve fixtures are transcoded to each block format the device can sample
+and to `rgba8` (the reference), both are uploaded with the explicit steps above (transition `shader_read_only`,
+`consumer_stages` = the compute shader), an `e2DArray` `ImageView` (one layer per face) and a nearest `Sampler` are created for
+each, a compute shader `texelFetch`es every texel of every (level, layer), and the result is compared per channel with bounds
+chosen after measuring, with negative controls (a swapped channel, level, layer or cube face must break a bound). Verified on the
+NVIDIA GeForce RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5 and BC7. **Not verified: ETC2 and ASTC** (neither device
+supports them: `SKIP`, never a pass), other drivers, HDR and XUASTC (not supported). The measurements, bounds and the reasoning
+are in [Basis Universal Adapter: pixel-level verification](asset_basisu.md).
+
+Both GPU tests of this part (`integration.asset_graphics.compressed` and `...compressed_pixels`), and `graphics.image_upload_formats`,
+run on **every** usable device instead of returning after the first one, so a format one device lacks can be exercised on
+another; their summary lines name the device (`device=<name> exercised=...`, `skipped=...`). A test is PASS when every device
+that was used passed (the validation layer must stay silent on each) and SKIP only when no device could exercise anything.
+To run on one device, restrict the Vulkan loader: `VK_LOADER_DRIVERS_SELECT='lvp*' ctest -R integration.asset_graphics.compressed`
+selects llvmpipe (`VK_ICD_FILENAMES` makes instance creation fail in the devShell). The Debian container check has llvmpipe
+only. The loader may list the same driver twice; each listing is run.
+
 ### Compressed convenience: `submitCompressedImageUpload` and `uploadCompressedImageBlocking`
 
 Header: `<terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>` (a separate header, like
