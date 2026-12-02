@@ -23,8 +23,9 @@ cmake_minimum_required(VERSION 3.28)
 #   table                 a component directory without a row in the table, or an exception that
 #                         matches nothing.
 #
-# It checks `#include` lines textually. It does NOT check macros or computed includes, includes
-# inside block comments or `#if 0`, generated headers, transitive link dependencies or the
+# It checks `#include` lines textually: a line that starts with `#include` counts even inside a block
+# comment or `#if 0` (it cannot be excluded). It does NOT check macros or computed includes,
+# generated headers, transitive link dependencies or the
 # installed surface (cmake.component_matrix and cmake.package_smoke check those), nor which
 # components a test or example uses (they are consumers and may include any public header).
 
@@ -63,7 +64,7 @@ function(_terreate_read_includes file prefix)
     math(EXPR _line "${_base} + ${_newline_count} + 1")
     math(EXPR _base "${_base} + ${_newline_count}")
     string(SUBSTRING "${_content}" ${_end} -1 _content)
-    string(REGEX REPLACE "^.*include[ \t]*([<\"])" "\\1" _spec "${_match}")
+    string(REGEX REPLACE "^[^<\"]*" "" _spec "${_match}")
     string(SUBSTRING "${_spec}" 0 1 _open)
     string(LENGTH "${_spec}" _spec_length)
     math(EXPR _inner "${_spec_length} - 2")
@@ -225,7 +226,8 @@ function(terreate_boundary_scan root out)
         set(_reach "the include path names a src/ directory")
       elseif(_spec MATCHES "(^|/)\\.\\./")
         get_filename_component(_resolved "${root}/${_file_dir}/${_spec}" ABSOLUTE)
-        if(NOT _resolved MATCHES "^${root}/${_f_DIR}/")
+        string(FIND "${_resolved}" "${root}/${_f_DIR}/" _inside)
+        if(NOT _inside EQUAL 0)
           set(_reach "the relative include leaves the directory '${_f_DIR}'")
         endif()
       elseif(NOT _spec MATCHES "/")
@@ -462,6 +464,30 @@ _terreate_case(public_header_leaks_stb_and_cgltf
   "third-party: adapters/asset-gltf-cgltf/include/terreate/adapter/asset_gltf_cgltf/d\\.hpp:1: public header .* the cgltf header;third-party: adapters/asset-image-stb/include/terreate/adapter/asset_image_stb/d\\.hpp:1: public header .* the stb header"
   "adapters/asset-gltf-cgltf/include/terreate/adapter/asset_gltf_cgltf/d.hpp" "#include <cgltf.h>"
   "adapters/asset-image-stb/include/terreate/adapter/asset_image_stb/d.hpp" "#include <stb_image.h>")
+
+# The scan covers every root and extension, and the other shapes of an include.
+_terreate_case(core_includes_asset
+  "dependency-direction: core/src/c\\.h:1: component 'core' includes component 'asset'"
+  ${_fx_asset}
+  "core/src/c.h" "#include <terreate/asset/image.hpp>")
+_terreate_case(integration_includes_other_integration
+  "dependency-direction: integrations/asset-graphics/src/i\\.cc:1: component 'integration/asset_graphics' includes component 'integration/platform_graphics'"
+  ${_fx_core}
+  "integrations/asset-graphics/src/i.cc" "#include <terreate/integration/platform_graphics/surface.hpp>")
+_terreate_case(example_reaches_private_header
+  "private-reach: examples/e/main\\.cpp:1: '@examples' includes \"instance_query\\.hpp\""
+  ${_fx_graphics_private}
+  "examples/e/main.cpp" "#include \"instance_query.hpp\"")
+_terreate_case(app_reaches_src_path
+  "private-reach: src/main\\.cpp:1: '@app' includes \"modules/graphics/src/x\\.hpp\""
+  "src/main.cpp" "#include \"modules/graphics/src/x.hpp\"")
+_terreate_case(spacing_and_directory_prefixed_third_party
+  "third-party: modules/asset/src/w\\.cpp:2: component 'asset' includes the stb header 'stb/stb_image\\.h';third-party: modules/asset/src/w\\.cpp:3: component 'asset' includes the cgltf header 'cgltf/cgltf\\.h'"
+  "modules/asset/src/w.cpp" "// w\n  #  include <stb/stb_image.h>\n#include\t<cgltf/cgltf.h>")
+_terreate_case(vma_and_spirv_tools_leak
+  "third-party: modules/asset/src/x\\.cpp:1: component 'asset' includes the vma header;third-party: modules/graphics/src/y\\.cpp:1: component 'graphics' includes the spirv_tools header"
+  "modules/asset/src/x.cpp" "#include <vk_mem_alloc.h>"
+  "modules/graphics/src/y.cpp" "#include <spirv-tools/libspirv.h>")
 
 # The table covers every component directory.
 _terreate_case(component_without_table_row

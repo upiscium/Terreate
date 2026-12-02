@@ -55,6 +55,7 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 # Each entry: the regex of the include text, the components whose sources (any file) may include
 # it, and the components whose PUBLIC headers (include/) may include it. Anything not listed in
 # a component's SRC set is an error; a header that is not listed here is not checked.
+# A regex matches the include text at its start or after any `/` (`<stb/stb_image.h>` counts).
 #
 # Evidence for the private entries: each CMakeLists.txt says "<backend> is a private
 # implementation detail" (stb_image, cgltf, Draco, meshoptimizer, SPIRV-Reflect/SPIRV-Tools,
@@ -65,45 +66,45 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 set(TERREATE_BOUNDARY_THIRD_PARTY
   vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools cgltf stb)
 
-set(TERREATE_BOUNDARY_TP_REGEX_vulkan "^vulkan/")
+set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
   graphics adapter/graphics_spirv_reflect integration/asset_graphics integration/platform_graphics)
 set(TERREATE_BOUNDARY_TP_PUBLIC_vulkan graphics)
 
-set(TERREATE_BOUNDARY_TP_REGEX_vma "^vk_mem_alloc\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_vma "(^|/)vk_mem_alloc\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_vma graphics)
 set(TERREATE_BOUNDARY_TP_PUBLIC_vma graphics)
 
 # GLFW is Platform's backend; Platform does not expose it (no public header includes it).
-set(TERREATE_BOUNDARY_TP_REGEX_glfw "^GLFW/")
+set(TERREATE_BOUNDARY_TP_REGEX_glfw "(^|/)GLFW/")
 set(TERREATE_BOUNDARY_TP_SRC_glfw platform integration/platform_graphics)
 set(TERREATE_BOUNDARY_TP_PUBLIC_glfw "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_draco "^draco/")
+set(TERREATE_BOUNDARY_TP_REGEX_draco "(^|/)draco/")
 set(TERREATE_BOUNDARY_TP_SRC_draco adapter/asset_draco)
 set(TERREATE_BOUNDARY_TP_PUBLIC_draco "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_meshopt "^meshoptimizer\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_meshopt "(^|/)meshoptimizer\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_meshopt adapter/asset_meshopt)
 set(TERREATE_BOUNDARY_TP_PUBLIC_meshopt "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_basisu "^(basisu|basist)[a-z_]*\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_basisu "(^|/)(basisu|basist)[a-z_]*\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_basisu adapter/asset_basisu)
 set(TERREATE_BOUNDARY_TP_PUBLIC_basisu "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_spirv_reflect "^spirv_reflect\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_spirv_reflect "(^|/)spirv_reflect\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_spirv_reflect adapter/graphics_spirv_reflect)
 set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_reflect "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_spirv_tools "^spirv-tools/")
+set(TERREATE_BOUNDARY_TP_REGEX_spirv_tools "(^|/)spirv-tools/")
 set(TERREATE_BOUNDARY_TP_SRC_spirv_tools adapter/graphics_spirv_reflect)
 set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_tools "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_cgltf "^cgltf\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_cgltf "(^|/)cgltf\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)
 set(TERREATE_BOUNDARY_TP_PUBLIC_cgltf "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_stb "^stb_[a-z_]+\\.h$")
+set(TERREATE_BOUNDARY_TP_REGEX_stb "(^|/)stb_[a-z_]+\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_stb adapter/asset_image_stb)
 set(TERREATE_BOUNDARY_TP_PUBLIC_stb "")
 

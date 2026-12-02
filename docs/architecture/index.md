@@ -77,7 +77,9 @@ naming the file, line and the components involved, when:
 `cmake.include_boundary_selftest` runs the same scanner over synthetic trees that violate each
 rule and over a clean tree, so the check is shown to be able to fail.
 
-What it does not check: macro or computed includes, includes inside block comments or `#if 0`,
+What it does not check: macro or computed includes (a line starting with `#include` counts even inside a
+block comment or `#if 0`, and cannot be excluded), that the table matches the CMake link dependencies
+(kept by hand),
 generated headers, transitive link dependencies and compile definitions (the matrix and package
 tests cover the build and the installed package), and which components a test or example uses
 (they are consumers and may include any public header). Rules that need judgment, such as whether
