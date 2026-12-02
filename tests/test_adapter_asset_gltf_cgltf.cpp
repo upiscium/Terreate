@@ -2469,13 +2469,14 @@ void clearcoatAndSheenExtensions() {
              GltfDecodeError::malformed_gltf, "a negative sheen color texture texCoord");
 
   // A coat normal texture without a `scale` keeps the glTF default 1 (cgltf fills it in).
-  const auto unscaled = decodeWith(
       R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatNormalTexture":{"index":2}}}}])");
-  if (decodesValid(unscaled, "a coat normal texture without a scale decodes"))
-    check(unscaled->model.materials[0].clearcoat &&
-              unscaled->model.materials[0].clearcoat->normal_scale == 1.0F &&
-              unscaled->model.materials[0].clearcoat->normal_texture,
+  const auto unscaled = decodeWith(
+  if (decodesValid(unscaled, "a coat normal texture without a scale decodes")) {
+    const asset::ClearcoatData coat =
+        unscaled->model.materials[0].clearcoat.value_or(asset::ClearcoatData{.normal_scale = 7.0F});
+    check(coat.normal_scale == 1.0F && coat.normal_texture.has_value(),
           "a coat normal texture without a scale has the scale 1");
+  }
 
   // Each remaining unsupported material extension is refused on its own when required.
   for (const char *name : {"KHR_materials_iridescence", "KHR_materials_anisotropy",
