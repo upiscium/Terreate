@@ -106,6 +106,8 @@ ones: [configuration](configuration-resolution.md), [errors](error-result.md),
 [Transient resource pools](transient_allocator.md).
 [Queries](queries.md). The explicit pipeline cache owner, its header compatibility check and the persistence
 responsibilities (#330) are described in [Pipeline cache](pipeline_cache.md).
+The meaning of owning, borrowed and external, the VMA and `vk::raii` boundaries and the four API layers (#217) are in
+[Ownership, borrowing and API layers](ownership.md).
 
 ```{toctree}
 :maxdepth: 1

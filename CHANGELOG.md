@@ -8,6 +8,12 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Architecture page: ownership, borrowing and API layers** (#217; documentation only): `docs/architecture/ownership.md` states in one
+  place what owning, borrowed and external mean, that a native handle from an accessor is a borrow, the VMA-backed `Buffer`/`Image`
+  rule, the real `vk::raii` boundary (only private roots inside Graphics, never in a public signature), the convenience, configurable,
+  low-level and native layers with their existing APIs, the C++ versus GPU lifetime rule and the `RetirementQueue::retire` path. Its
+  last section lists where the repository is not uniform (non-owning copyable values, `asset::ResolvedResource` shared bytes, the
+  deliberate leak after a timed-out blocking upload). No code changed.
 - **glTF material extensions, second set, step 2: anisotropy and diffuse transmission** (#506, step 2 of 2; related #289, #476): the glTF
   adapter now applies `KHR_materials_anisotropy` and `KHR_materials_diffuse_transmission` as data only (no shading model, no GPU
   binding). `asset::MaterialData` gets `anisotropy` (`std::optional<AnisotropyData>`: `strength` in 0..1, `rotation` in radians,
