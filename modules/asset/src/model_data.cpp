@@ -119,6 +119,10 @@ std::vector<NamedTextureRef> textureRefs(const MaterialData &m) {
     refs.push_back({&m.specular->texture, "specular.texture"});
     refs.push_back({&m.specular->color_texture, "specular.color_texture"});
   }
+  if (m.transmission)
+    refs.push_back({&m.transmission->texture, "transmission.texture"});
+  if (m.volume)
+    refs.push_back({&m.volume->thickness_texture, "volume.thickness_texture"});
   return refs;
 }
 
@@ -200,6 +204,18 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
     for (const float c : specular.color_factor)
       if (!finite(c) || c < 0.0F)
         return fail(ModelDataError::invalid_material_value, where + ".specular.color_factor");
+  }
+  if (m.transmission && !inUnit(m.transmission->factor))
+    return fail(ModelDataError::invalid_material_value, where + ".transmission.factor");
+  if (m.volume) {
+    const VolumeData &volume = *m.volume;
+    if (!finite(volume.thickness_factor) || volume.thickness_factor < 0.0F)
+      return fail(ModelDataError::invalid_material_value, where + ".volume.thickness_factor");
+    if (volume.attenuation_distance &&
+        (!finite(*volume.attenuation_distance) || *volume.attenuation_distance <= 0.0F))
+      return fail(ModelDataError::invalid_material_value, where + ".volume.attenuation_distance");
+    if (!allInUnit(volume.attenuation_color))
+      return fail(ModelDataError::invalid_material_value, where + ".volume.attenuation_color");
   }
   for (const NamedTextureRef &named : textureRefs(m))
     if (auto r = checkTextureRef(model, *named.ref, index, named.field); !r)

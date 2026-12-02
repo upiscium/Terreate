@@ -156,6 +156,15 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   (info `gltf.attribute.quantized_converted`; the dequantization stays in the file's node transform). Without the
   declaration they are still `invalid_accessor`, `NORMAL`/`TANGENT` stay normalized, and the extension may be listed in
   `extensionsRequired` and is no longer reported as unsupported.
+- **glTF material extensions, third set: transmission and volume** (#476, step 2 of 3; related #289): the glTF adapter now applies
+  `KHR_materials_transmission` and `KHR_materials_volume` as data only (no shading model, no GPU binding). `asset::MaterialData` gets
+  `transmission` (`std::optional<TransmissionData>`: `factor`, `texture`) and `volume` (`std::optional<VolumeData>`: `thickness_factor`,
+  `thickness_texture`, `attenuation_distance`, `attenuation_color`); `asset::validate` checks them (transmission factor and attenuation
+  color in 0..1, thickness finite and non-negative, attenuation distance finite and above 0, texture index range and the
+  `missing_texcoord_set` check). **An empty `attenuation_distance` means infinite** (the extension default; cgltf's absent value
+  `FLT_MAX` is mapped to empty). Both textures are decoded as `linear`. `volume` is only meaningful with `transmission` but the pair
+  is not cross-validated. Both extensions are no longer reported as `material-extension` and may be listed in
+  `extensionsRequired`; clearcoat, sheen and the others are unchanged.
 - **glTF material extensions, second set: IOR and specular** (#476, step 1 of 3; related #289): the glTF adapter now applies
   `KHR_materials_ior` and `KHR_materials_specular` as data only (no shading model, no GPU binding). `asset::MaterialData` gets
   `ior` (`std::optional<float>`, empty = extension absent = glTF default 1.5) and `specular` (`std::optional<SpecularData>`:

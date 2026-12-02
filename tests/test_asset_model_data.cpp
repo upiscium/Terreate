@@ -85,6 +85,11 @@ ModelData makeModel() {
 
 // The specular data of the first material, set to the extension defaults (#476).
 SpecularData &withSpecular(ModelData &model) { return model.materials[0].specular.emplace(); }
+// The transmission and volume data of the first material, set to the extension defaults (#476).
+TransmissionData &withTransmission(ModelData &model) {
+  return model.materials[0].transmission.emplace();
+}
+VolumeData &withVolume(ModelData &model) { return model.materials[0].volume.emplace(); }
 
 template <typename Edit> void expect(ModelDataError error, const char *message, Edit edit) {
   ModelData model = makeModel();
@@ -141,6 +146,52 @@ void validModels() {
         "a specular color texture samples a texcoord set the mesh lacks");
   spec.nodes[1].mesh.reset();
   check(validate(spec).has_value(), "an unreached material's specular textures are not checked");
+
+  // KHR_materials_transmission and KHR_materials_volume (#476): the valid values pass, the
+  // textures are checked for texcoord sets, and the pair is not cross-validated.
+  ModelData glass = makeModel();
+  auto &volume = withVolume(glass);
+  check(validate(glass).has_value(),
+        "a volume without transmission is valid (the pair is not cross-validated)");
+  volume.thickness_factor = 2.5F;
+  volume.attenuation_distance = 0.001F;
+  volume.attenuation_color = {0.0F, 0.5F, 1.0F};
+  volume.thickness_texture = TextureRef{0, 0};
+  auto &transmission = withTransmission(glass);
+  transmission.factor = 1.0F;
+  transmission.texture = TextureRef{0, 0};
+  check(validate(glass).has_value(), "transmission 1, a volume and set 0 textures are valid");
+  transmission.texture = TextureRef{0, 7};
+  check(hasError(validate(glass), ModelDataError::missing_texcoord_set),
+        "a transmission texture samples a texcoord set the mesh lacks");
+  transmission.texture = TextureRef{0, 0};
+  volume.thickness_texture = TextureRef{0, 7};
+  check(hasError(validate(glass), ModelDataError::missing_texcoord_set),
+        "a thickness texture samples a texcoord set the mesh lacks");
+  glass.nodes[1].mesh.reset();
+  check(validate(glass).has_value(), "an unreached material's glass textures are not checked");
+
+  // Equality: presence and every member count, and an empty attenuation distance (infinite)
+  // differs from a set one.
+  check(TransmissionData{} == TransmissionData{}, "default transmission data are equal");
+  TransmissionData other_transmission;
+  other_transmission.factor = 0.5F;
+  check(!(TransmissionData{} == other_transmission), "a different transmission factor differs");
+  check(VolumeData{} == VolumeData{} && !VolumeData{}.attenuation_distance,
+        "default volume data are equal and have an infinite attenuation distance");
+  VolumeData other_volume;
+  other_volume.attenuation_distance = 1.0F;
+  check(!(VolumeData{} == other_volume), "a set attenuation distance differs from infinity");
+  MaterialData plain;
+  MaterialData with_glass;
+  with_glass.volume.emplace();
+  check(!(plain == with_glass), "a material with the volume extension differs from one without");
+  with_glass.volume.reset();
+  with_glass.transmission.emplace();
+  check(!(plain == with_glass),
+        "a material with the transmission extension differs from one without");
+  with_glass.transmission.reset();
+  check(plain == with_glass, "materials without extensions are equal");
 
   // glTF shape: one mesh with two primitives (two MeshData, two materials), used
   // by two instancing nodes; a primitive is also shared by a second mesh.
@@ -230,6 +281,14 @@ void everyError() {
     auto &specular = withSpecular(m);
     specular.color_texture = TextureRef{5, 0};
   });
+  expect(E::index_out_of_range, "transmission texture ref", [](ModelData &m) {
+    auto &transmission = withTransmission(m);
+    transmission.texture = TextureRef{5, 0};
+  });
+  expect(E::index_out_of_range, "volume thickness texture ref", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.thickness_texture = TextureRef{5, 0};
+  });
   expect(E::index_out_of_range, "primitive mesh", [](ModelData &m) { m.primitives[0].mesh = 1; });
   expect(E::index_out_of_range, "primitive material",
          [](ModelData &m) { m.primitives[0].material = 1; });
@@ -304,6 +363,63 @@ void everyError() {
     TextureTransform transform;
     transform.rotation = kNaN;
     specular.texture = TextureRef{0, 0, transform};
+  });
+
+  // KHR_materials_transmission and KHR_materials_volume (#476).
+  expect(E::invalid_material_value, "transmission factor above 1", [](ModelData &m) {
+    auto &transmission = withTransmission(m);
+    transmission.factor = 1.5F;
+  });
+  expect(E::invalid_material_value, "transmission factor negative", [](ModelData &m) {
+    auto &transmission = withTransmission(m);
+    transmission.factor = -0.1F;
+  });
+  expect(E::invalid_material_value, "transmission factor NaN", [](ModelData &m) {
+    auto &transmission = withTransmission(m);
+    transmission.factor = kNaN;
+  });
+  expect(E::invalid_material_value, "thickness negative", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.thickness_factor = -1.0F;
+  });
+  expect(E::invalid_material_value, "thickness infinite", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.thickness_factor = kInf;
+  });
+  expect(E::invalid_material_value, "attenuation distance zero", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_distance = 0.0F;
+  });
+  expect(E::invalid_material_value, "attenuation distance negative", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_distance = -1.0F;
+  });
+  expect(E::invalid_material_value, "attenuation distance infinite (empty means infinite)",
+         [](ModelData &m) {
+           auto &volume = withVolume(m);
+           volume.attenuation_distance = kInf;
+         });
+  expect(E::invalid_material_value, "attenuation distance NaN", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_distance = kNaN;
+  });
+  expect(E::invalid_material_value, "attenuation color above 1", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_color[1] = 1.5F;
+  });
+  expect(E::invalid_material_value, "attenuation color negative", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_color[0] = -0.1F;
+  });
+  expect(E::invalid_material_value, "attenuation color NaN", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    volume.attenuation_color[2] = kNaN;
+  });
+  expect(E::invalid_material_value, "thickness texture transform NaN", [](ModelData &m) {
+    auto &volume = withVolume(m);
+    TextureTransform transform;
+    transform.rotation = kNaN;
+    volume.thickness_texture = TextureRef{0, 0, transform};
   });
 
   expect(E::invalid_transform, "NaN translation",

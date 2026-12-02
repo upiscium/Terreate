@@ -151,6 +151,45 @@ struct SpecularData {
   [[nodiscard]] friend bool operator==(const SpecularData &, const SpecularData &) = default;
 };
 
+/// The data of glTF `KHR_materials_transmission` (#476): the fraction of light that passes through
+/// the surface instead of being reflected or absorbed. A material has it when
+/// `MaterialData::transmission` is set. Data only: how it is shaded (a refraction pass, blending)
+/// is the consumer's.
+struct TransmissionData {
+  /// The fraction of transmitted light, in 0..1 (finite).
+  float factor = 0.0F;
+  /// The transmission texture (linear; the fraction is in the red channel), multiplied with
+  /// `factor`.
+  std::optional<TextureRef> texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const TransmissionData &,
+                                       const TransmissionData &) = default;
+};
+
+/// The data of glTF `KHR_materials_volume` (#476): the thickness of the medium under the surface
+/// and how it absorbs light. A material has it when `MaterialData::volume` is set. It is only
+/// meaningful together with `transmission` (or glTF diffuse transmission): each extension is read
+/// on its own and the pair is not cross-validated, which is the consumer's concern. Data only.
+struct VolumeData {
+  /// The thickness of the volume in the mesh's local space, finite and at least 0 (0 is a
+  /// thin-walled surface without a volume).
+  float thickness_factor = 0.0F;
+  /// The thickness texture (linear; the thickness is in the green channel), multiplied with
+  /// `thickness_factor`.
+  std::optional<TextureRef> thickness_texture;
+  /// The distance light travels in the medium before it is attenuated to `attenuation_color`,
+  /// finite and above 0. **Empty means infinite**, which is the extension's default (no
+  /// attenuation); a decoder never stores infinity or a huge sentinel.
+  std::optional<float> attenuation_distance;
+  /// The linear RGB color that white light turns into after `attenuation_distance`, each
+  /// component in 0..1 (default white).
+  std::array<float, 3> attenuation_color{1.0F, 1.0F, 1.0F};
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const VolumeData &, const VolumeData &) = default;
+};
+
 /// A minimal glTF metallic-roughness material. Defaults are the glTF defaults.
 /// All factors are linear. Texture images carry their own color
 /// interpretation (ImageData::interpretation); a model does not repeat it.
@@ -203,6 +242,13 @@ struct MaterialData {
   /// `KHR_materials_specular` (#476); empty means the extension is not used (the glTF defaults
   /// are those of `SpecularData`). Kept, but without effect, on an `unlit` material.
   std::optional<SpecularData> specular;
+  /// `KHR_materials_transmission` (#476); empty means the extension is not used. Kept, but
+  /// without effect, on an `unlit` material.
+  std::optional<TransmissionData> transmission;
+  /// `KHR_materials_volume` (#476); empty means the extension is not used. Only meaningful with
+  /// `transmission`, but not cross-validated with it. Kept, but without effect, on an `unlit`
+  /// material.
+  std::optional<VolumeData> volume;
 
   /// Materials are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const MaterialData &, const MaterialData &) = default;
