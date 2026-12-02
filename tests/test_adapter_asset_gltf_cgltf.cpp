@@ -2467,6 +2467,27 @@ void clearcoatAndSheenExtensions() {
              GltfDecodeError::malformed_gltf, "a clearcoat normal texture index out of range");
   failedWith(bad(R"({"KHR_materials_sheen":{"sheenColorTexture":{"index":0,"texCoord":-1}}})"),
              GltfDecodeError::malformed_gltf, "a negative sheen color texture texCoord");
+
+  // A coat normal texture without a `scale` keeps the glTF default 1 (cgltf fills it in).
+  const auto unscaled = decodeWith(
+      R"([{"extensions":{"KHR_materials_clearcoat":{"clearcoatNormalTexture":{"index":2}}}}])");
+  if (decodesValid(unscaled, "a coat normal texture without a scale decodes"))
+    check(unscaled->model.materials[0].clearcoat &&
+              unscaled->model.materials[0].clearcoat->normal_scale == 1.0F &&
+              unscaled->model.materials[0].clearcoat->normal_texture,
+          "a coat normal texture without a scale has the scale 1");
+
+  // Each remaining unsupported material extension is refused on its own when required.
+  for (const char *name : {"KHR_materials_iridescence", "KHR_materials_anisotropy",
+                           "KHR_materials_diffuse_transmission", "KHR_materials_dispersion",
+                           "KHR_materials_pbrSpecularGlossiness"}) {
+    const std::string list = std::string{"[\""} + name + "\"]";
+    Doc single = materialDoc(R"([{}])", list);
+    single.set("extensionsRequired", list);
+    failedWith(decodeText(single.str(), {}, ImageDecoderView::bind(images)),
+               GltfDecodeError::unsupported_required_extension,
+               "a required unsupported material extension is refused");
+  }
 }
 
 // #476: KHR_mesh_quantization. Integer POSITION and TEXCOORD that are not normalized are read as
