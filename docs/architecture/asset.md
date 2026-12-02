@@ -612,7 +612,7 @@ optional `emissive_texture`, an optional `occlusion_texture` with `occlusion_str
 the texcoord set that samples it (`TEXCOORD_n` is the `MeshData` attribute `texcoord` with set `n`) and an
 optional `TextureTransform` (#476).
 
-Five glTF extensions have a representation (#476), each with the default of a file that does not use it:
+Seven glTF extensions have a representation (#476), each with the default of a file that does not use it:
 
 | Extension | Representation | Meaning and validation |
 | --- | --- | --- |
@@ -621,11 +621,13 @@ Five glTF extensions have a representation (#476), each with the default of a fi
 | `KHR_materials_unlit` | `MaterialData::unlit` (default false) | the surface shows its base color without lighting. The glTF extension does not say more, so alpha and the other fields stay the consumer's decision |
 | `KHR_materials_ior` | `MaterialData::ior`, a `std::optional<float>` | the index of refraction. **Empty means the extension is absent, which glTF defines as 1.5** (consumers read `ior.value_or(1.5F)`); the glTF adapter stores 1.5 explicitly when the extension is present without a value (cgltf's `has_ior`), so presence is not lost. Finite and at least 1 (`invalid_material_value`); the extension's schema minimum is 1, and no special value (such as 0) is accepted |
 | `KHR_materials_specular` | `MaterialData::specular`, a `std::optional<SpecularData>`; present means the extension is used | `factor` (0..1, default 1) with `texture` (linear; strength in the alpha channel), `color_factor` (each component finite and at least 0, default white; **may exceed 1**) with `color_texture` (sRGB). The textures are checked like the core ones: index range (`index_out_of_range`) and texcoord sets (`missing_texcoord_set`). The data is kept on an `unlit` material but has no effect there |
+| `KHR_materials_transmission` | `MaterialData::transmission`, a `std::optional<TransmissionData>`; present means the extension is used | `factor` (0..1, default 0; the extension without a value stores 0) with `texture` (linear; the fraction is in the red channel): the share of light that passes through the surface. Factor finite and in 0..1 (`invalid_material_value`); the texture is checked like the core ones (`index_out_of_range`, `missing_texcoord_set`). The data is kept on an `unlit` material but has no effect there |
+| `KHR_materials_volume` | `MaterialData::volume`, a `std::optional<VolumeData>`; present means the extension is used | `thickness_factor` (finite, at least 0, default 0) with `thickness_texture` (linear; thickness in the green channel), `attenuation_distance` (`std::optional<float>`, finite and above 0; **empty means infinite**, the extension default, so no attenuation) and `attenuation_color` (each component in 0..1, default white). cgltf stores an absent distance as `FLT_MAX`; the adapter maps that to empty, and a distance of 0 or below is `invalid_material_value`, never clamped. **`volume` is only meaningful together with `transmission` (or diffuse transmission)**; each is read on its own and the pair is **not cross-validated**, which is the consumer's concern. The data is kept on an `unlit` material but has no effect there |
 
 - **Mapping**: core glTF 2.0 PBR (no extensions) maps to these fields without loss: every core material property has a
   field with the same meaning, and the factor ranges follow core glTF.
-- **Deliberately out of scope**: the other glTF material extensions (clearcoat, transmission, specular, sheen, IOR
-  and others; only texture transform, emissive strength, unlit, IOR and specular are represented so far, #476) and the legacy specular-glossiness model; a
+- **Deliberately out of scope**: the other glTF material extensions (clearcoat, sheen, iridescence
+  and others; only texture transform, emissive strength, unlit, IOR, specular, transmission and volume are represented so far, #476) and the legacy specular-glossiness model; a
   decoder lists each it meets in `unsupported`. Rendering the material (shaders, lighting) is the PBR work
   of #250, not part of Asset.
 - The color interpretation of a texture image (`srgb` for base color and emissive, `linear` or
@@ -652,7 +654,7 @@ itself is not passed through, so test a model with `ModelDataError`.
 | `index_out_of_range` | any index past the end of its list, including a default scene without scenes |
 | `invalid_mesh` / `invalid_image` | a mesh or image fails its own `validate` |
 | `invalid_enum` | a sampler or alpha-mode enumerator is not a declared value |
-| `invalid_material_value` | base color, metallic, roughness, emissive or occlusion strength outside 0..1 or not finite; `normal_scale` not finite; `alpha_cutoff` negative or not finite; `ior` below 1 or not finite; a specular factor outside 0..1 or a specular color component negative or not finite |
+| `invalid_material_value` | base color, metallic, roughness, emissive or occlusion strength outside 0..1 or not finite; `normal_scale` not finite; `alpha_cutoff` negative or not finite; `ior` below 1 or not finite; a specular factor outside 0..1 or a specular color component negative or not finite; a transmission factor or a volume attenuation color component outside 0..1 or not finite; a volume thickness negative or not finite; an attenuation distance that is not finite or not above 0 |
 | `invalid_transform` | a non-finite TRS or matrix value, or a quaternion whose length is not within 1e-3 of 1 |
 | `node_cycle` | a node is its own ancestor |
 | `multiple_parents` | a node is a child more than once (of two nodes or twice of one) |

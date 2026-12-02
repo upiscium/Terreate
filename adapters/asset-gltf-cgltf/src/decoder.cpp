@@ -60,6 +60,9 @@ constexpr std::string_view unlit_extension_name = "KHR_materials_unlit";
 // KHR_materials_ior and KHR_materials_specular (#476) are data only: read into MaterialData.
 constexpr std::string_view ior_extension_name = "KHR_materials_ior";
 constexpr std::string_view specular_extension_name = "KHR_materials_specular";
+// KHR_materials_transmission and KHR_materials_volume (#476) are data only as well.
+constexpr std::string_view transmission_extension_name = "KHR_materials_transmission";
+constexpr std::string_view volume_extension_name = "KHR_materials_volume";
 // KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
 // normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
@@ -74,7 +77,8 @@ constexpr std::string_view texture_basisu_extension_name = "KHR_texture_basisu";
 constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
          name == unlit_extension_name || name == ior_extension_name ||
-         name == specular_extension_name || name == mesh_quantization_extension_name ||
+         name == specular_extension_name || name == transmission_extension_name ||
+         name == volume_extension_name || name == mesh_quantization_extension_name ||
          name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
@@ -2222,6 +2226,29 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       slots.push_back({&native.specular_color_texture, Use::srgb, &specular.color_texture,
                        "extensions.KHR_materials_specular.specularColorTexture"});
     }
+    // KHR_materials_transmission: the fraction texture is linear (red channel).
+    asset::TransmissionData transmission;
+    if (material.has_transmission != 0) {
+      const cgltf_transmission &native = material.transmission;
+      transmission.factor = native.transmission_factor;
+      slots.push_back({&native.transmission_texture, Use::linear, &transmission.texture,
+                       "extensions.KHR_materials_transmission.transmissionTexture"});
+    }
+    // KHR_materials_volume: the thickness texture is linear (green channel). cgltf stores an
+    // absent `attenuationDistance` as FLT_MAX (the extension's default is infinity), so a value
+    // that large means infinite and is stored as empty; any other value goes to `validate`
+    // (finite and above 0), so a 0 or a negative distance is refused.
+    asset::VolumeData volume;
+    if (material.has_volume != 0) {
+      const cgltf_volume &native = material.volume;
+      volume.thickness_factor = native.thickness_factor;
+      std::copy(std::begin(native.attenuation_color), std::end(native.attenuation_color),
+                volume.attenuation_color.begin());
+      if (!(native.attenuation_distance >= std::numeric_limits<float>::max()))
+        volume.attenuation_distance = native.attenuation_distance;
+      slots.push_back({&native.thickness_texture, Use::linear, &volume.thickness_texture,
+                       "extensions.KHR_materials_volume.thicknessTexture"});
+    }
     for (const Slot &slot : slots) {
       auto reference = textureRef(*slot.view, slot.use, path + "." + slot.name);
       if (!reference)
@@ -2230,16 +2257,18 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
     }
     if (material.has_specular != 0)
       out.specular = specular;
+    if (material.has_transmission != 0)
+      out.transmission = transmission;
+    if (material.has_volume != 0)
+      out.volume = volume;
 
     struct Flag {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 9> flags{{
+    const std::array<Flag, 7> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
         {material.has_clearcoat, "KHR_materials_clearcoat"},
-        {material.has_transmission, "KHR_materials_transmission"},
-        {material.has_volume, "KHR_materials_volume"},
         {material.has_sheen, "KHR_materials_sheen"},
         {material.has_iridescence, "KHR_materials_iridescence"},
         {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},

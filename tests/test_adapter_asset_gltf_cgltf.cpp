@@ -1312,10 +1312,12 @@ void requiredExtensionsAndVersions() {
   Doc applied = triangleDoc(dataUri(triangleBin()));
   applied.set("extensionsUsed",
               R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform",)"
-              R"("KHR_materials_ior","KHR_materials_specular"])");
+              R"("KHR_materials_ior","KHR_materials_specular","KHR_materials_transmission",)"
+              R"("KHR_materials_volume"])");
   applied.set("extensionsRequired",
               R"(["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform",)"
-              R"("KHR_materials_ior","KHR_materials_specular"])");
+              R"("KHR_materials_ior","KHR_materials_specular","KHR_materials_transmission",)"
+              R"("KHR_materials_volume"])");
   decodesValid(decodeText(applied.str()), "applied material extensions may be required");
   // One that is not applied next to applied ones is still refused, and named alone.
   applied.set("extensionsRequired", R"(["KHR_materials_unlit","KHR_materials_sheen"])");
@@ -2175,6 +2177,129 @@ void iorAndSpecularExtensions() {
              GltfDecodeError::malformed_gltf, "a negative specular texture texCoord");
 }
 
+// #476: KHR_materials_transmission and KHR_materials_volume are read into MaterialData (data only):
+// the values, the defaults, presence, an absent or infinite attenuation distance (empty), the
+// linear texture slots with their KHR_texture_transform, and refusal of bad values. The pair is
+// read independently (a volume without transmission is kept).
+void transmissionAndVolumeExtensions() {
+  const auto materialDoc = [](const std::string &materials, const std::string &used) {
+    Doc doc = triangleDoc(dataUri(triangleBin()));
+    doc.set("extensionsUsed", used);
+    doc.set("materials", materials);
+    doc.set("textures", R"([{"source":0},{"source":1}])");
+    doc.set("images",
+            R"([{"uri":"data:image/png;base64,YWJj"},{"uri":"data:image/png;base64,ZGVm"}])");
+    return doc;
+  };
+  const std::string both_used = R"(["KHR_materials_transmission","KHR_materials_volume",)"
+                                R"("KHR_texture_transform"])";
+  StubImages images;
+  const auto decodeWith = [&](const std::string &materials, const std::string &used = "") {
+    return decodeText(materialDoc(materials, used.empty() ? both_used : used).str(), {},
+                      ImageDecoderView::bind(images));
+  };
+  const auto result = decodeWith(
+      R"([{"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.75,)"
+      R"("transmissionTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,2]}}}},)"
+      R"("KHR_materials_volume":{"thicknessFactor":1.5,"attenuationDistance":0.25,)"
+      R"("attenuationColor":[1,0.5,0],"thicknessTexture":{"index":1,"texCoord":1}}}},)"
+      R"({"extensions":{"KHR_materials_transmission":{},"KHR_materials_volume":{}}},)"
+      R"({"extensions":{"KHR_materials_volume":{"thicknessFactor":3}}},{}])");
+  if (!decodesValid(result, "materials with transmission and volume decode"))
+    return;
+  const auto &model = result->model;
+  check(model.materials.size() == 4, "all four materials are kept");
+  const auto &full = model.materials[0];
+  check(full.transmission && full.transmission->factor == 0.75F, "the transmission factor is read");
+  check(full.transmission && full.transmission->texture &&
+            full.transmission->texture->texture == 0 && full.transmission->texture->transform &&
+            full.transmission->texture->transform->scale[0] == 2.0F,
+        "the transmission texture keeps its KHR_texture_transform");
+  check(full.volume && full.volume->thickness_factor == 1.5F && full.volume->attenuation_distance &&
+            *full.volume->attenuation_distance == 0.25F &&
+            full.volume->attenuation_color == std::array<float, 3>{1.0F, 0.5F, 0.0F},
+        "the volume values are read");
+  check(full.volume && full.volume->thickness_texture &&
+            full.volume->thickness_texture->texture == 1 &&
+            full.volume->thickness_texture->texcoord == 1,
+        "the thickness texture is read with its texCoord");
+  const auto &defaults = model.materials[1];
+  check(defaults.transmission && *defaults.transmission == asset::TransmissionData{},
+        "the transmission extension without values is present with the extension defaults");
+  check(defaults.volume && *defaults.volume == asset::VolumeData{} &&
+            !defaults.volume->attenuation_distance,
+        "the volume extension without values is present, with an infinite (empty) distance");
+  const auto &volume_only = model.materials[2];
+  check(!volume_only.transmission && volume_only.volume &&
+            volume_only.volume->thickness_factor == 3.0F &&
+            !volume_only.volume->attenuation_distance,
+        "a volume without transmission is kept and not cross-validated");
+  const auto &plain = model.materials[3];
+  check(!plain.transmission && !plain.volume, "a material without the extensions has neither");
+  check(!hasUnsupported(model, "material-extension") && !hasUnsupported(model, "extension"),
+        "the extensions are not reported as unsupported");
+  check(images.seen.size() == 2 &&
+            images.seen[0].interpretation == asset::ColorInterpretation::linear &&
+            images.seen[1].interpretation == asset::ColorInterpretation::linear,
+        "the transmission and thickness textures are decoded as linear");
+  check(asset::validate(model).has_value(), "the decoded model validates");
+
+  // Both may be required: the data needs no decoder.
+  Doc required = materialDoc(R"([{}])", both_used);
+  required.set("extensionsRequired", both_used);
+  decodesValid(decodeText(required.str(), {}, ImageDecoderView::bind(images)),
+               "applied transmission and volume may be required");
+
+  // Unsupported material extensions next to them are still reported, by name.
+  const std::string mixed_used =
+      R"(["KHR_materials_transmission","KHR_materials_volume","KHR_materials_clearcoat",)"
+      R"("KHR_materials_sheen"])";
+  const auto mixed = decodeWith(
+      R"([{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1},)"
+      R"("KHR_materials_volume":{},"KHR_materials_clearcoat":{},"KHR_materials_sheen":{}}}])",
+      mixed_used);
+  if (decodesValid(mixed, "transmission next to unsupported extensions decodes")) {
+    check(hasUnsupported(mixed->model, "material-extension", "KHR_materials_clearcoat") &&
+              hasUnsupported(mixed->model, "material-extension", "KHR_materials_sheen") &&
+              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_transmission") &&
+              !hasUnsupported(mixed->model, "material-extension", "KHR_materials_volume") &&
+              mixed->model.materials[0].transmission && mixed->model.materials[0].volume,
+          "only the remaining unsupported extensions are reported");
+  }
+  Doc mixed_required = materialDoc(R"([{}])", mixed_used);
+  mixed_required.set("extensionsRequired", mixed_used);
+  const auto refused = decodeText(mixed_required.str(), {}, ImageDecoderView::bind(images));
+  if (failedWith(refused, GltfDecodeError::unsupported_required_extension,
+                 "a required unsupported extension next to transmission is refused"))
+    check(refused.error().detail().find("KHR_materials_clearcoat") != std::string::npos &&
+              refused.error().detail().find("KHR_materials_transmission") == std::string::npos &&
+              refused.error().detail().find("KHR_materials_volume") == std::string::npos,
+          "only the unsupported extensions are named");
+
+  // Bad values are refused, never clamped.
+  const auto bad = [&](const std::string &extensions) {
+    return decodeWith(R"([{"extensions":)" + extensions + "}]");
+  };
+  failedWith(bad(R"({"KHR_materials_transmission":{"transmissionFactor":1.5}})"),
+             asset::ModelDataError::invalid_material_value, "a transmission factor above 1");
+  failedWith(bad(R"({"KHR_materials_transmission":{"transmissionFactor":-0.5}})"),
+             asset::ModelDataError::invalid_material_value, "a negative transmission factor");
+  failedWith(bad(R"({"KHR_materials_volume":{"thicknessFactor":-1}})"),
+             asset::ModelDataError::invalid_material_value, "a negative thickness");
+  failedWith(bad(R"({"KHR_materials_volume":{"attenuationDistance":0}})"),
+             asset::ModelDataError::invalid_material_value, "an attenuation distance of 0");
+  failedWith(bad(R"({"KHR_materials_volume":{"attenuationDistance":-2}})"),
+             asset::ModelDataError::invalid_material_value, "a negative attenuation distance");
+  failedWith(bad(R"({"KHR_materials_volume":{"attenuationColor":[1,2,1]}})"),
+             asset::ModelDataError::invalid_material_value, "an attenuation color above 1");
+  failedWith(bad(R"({"KHR_materials_volume":{"attenuationColor":[1,-0.1,1]}})"),
+             asset::ModelDataError::invalid_material_value, "a negative attenuation color");
+  failedWith(bad(R"({"KHR_materials_transmission":{"transmissionTexture":{"index":9}}})"),
+             GltfDecodeError::malformed_gltf, "a transmission texture index out of range");
+  failedWith(bad(R"({"KHR_materials_volume":{"thicknessTexture":{"index":0,"texCoord":-1}}})"),
+             GltfDecodeError::malformed_gltf, "a negative thickness texture texCoord");
+}
+
 // #476: KHR_mesh_quantization. Integer POSITION and TEXCOORD that are not normalized are read as
 // they are, only when the file declares the extension; the other attributes keep the core rules.
 void meshQuantization() {
@@ -2663,6 +2788,7 @@ void runAll() {
   meshQuantization();
   appliedMaterialExtensions();
   iorAndSpecularExtensions();
+  transmissionAndVolumeExtensions();
   materialDefaults();
   referenceTriangle();
   boxWithResolverAndImages();
