@@ -63,6 +63,9 @@ constexpr std::string_view specular_extension_name = "KHR_materials_specular";
 // KHR_materials_transmission and KHR_materials_volume (#476) are data only as well.
 constexpr std::string_view transmission_extension_name = "KHR_materials_transmission";
 constexpr std::string_view volume_extension_name = "KHR_materials_volume";
+// KHR_materials_clearcoat and KHR_materials_sheen (#476) are data only as well.
+constexpr std::string_view clearcoat_extension_name = "KHR_materials_clearcoat";
+constexpr std::string_view sheen_extension_name = "KHR_materials_sheen";
 // KHR_mesh_quantization (#476): POSITION and TEXCOORD may be 8 or 16-bit integers that are not
 // normalized, and NORMAL and TANGENT normalized 8 or 16-bit integers (which core glTF also allows
 // for TEXCOORD and COLOR). The values are converted to float32 as they are; the dequantization the
@@ -78,7 +81,8 @@ constexpr bool appliedExtension(std::string_view name) noexcept {
   return name == texture_transform_extension_name || name == emissive_strength_extension_name ||
          name == unlit_extension_name || name == ior_extension_name ||
          name == specular_extension_name || name == transmission_extension_name ||
-         name == volume_extension_name || name == mesh_quantization_extension_name ||
+         name == volume_extension_name || name == clearcoat_extension_name ||
+         name == sheen_extension_name || name == mesh_quantization_extension_name ||
          name == lights_punctual_extension_name || name == texture_basisu_extension_name;
 }
 
@@ -2249,6 +2253,36 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       slots.push_back({&native.thickness_texture, Use::linear, &volume.thickness_texture,
                        "extensions.KHR_materials_volume.thicknessTexture"});
     }
+    // KHR_materials_clearcoat: the intensity (red) and roughness (green) textures are linear and
+    // the coat normal map is a normal map. cgltf sets a view's scale to 1 only when the view is in
+    // the file, so the scale is read like the base material's `normal_scale`.
+    asset::ClearcoatData clearcoat;
+    if (material.has_clearcoat != 0) {
+      const cgltf_clearcoat &native = material.clearcoat;
+      clearcoat.factor = native.clearcoat_factor;
+      clearcoat.roughness_factor = native.clearcoat_roughness_factor;
+      if (native.clearcoat_normal_texture.texture != nullptr)
+        clearcoat.normal_scale = native.clearcoat_normal_texture.scale;
+      slots.push_back({&native.clearcoat_texture, Use::linear, &clearcoat.texture,
+                       "extensions.KHR_materials_clearcoat.clearcoatTexture"});
+      slots.push_back({&native.clearcoat_roughness_texture, Use::linear,
+                       &clearcoat.roughness_texture,
+                       "extensions.KHR_materials_clearcoat.clearcoatRoughnessTexture"});
+      slots.push_back({&native.clearcoat_normal_texture, Use::normal_map, &clearcoat.normal_texture,
+                       "extensions.KHR_materials_clearcoat.clearcoatNormalTexture"});
+    }
+    // KHR_materials_sheen: the color texture is sRGB, the roughness texture is linear (alpha).
+    asset::SheenData sheen;
+    if (material.has_sheen != 0) {
+      const cgltf_sheen &native = material.sheen;
+      std::copy(std::begin(native.sheen_color_factor), std::end(native.sheen_color_factor),
+                sheen.color_factor.begin());
+      sheen.roughness_factor = native.sheen_roughness_factor;
+      slots.push_back({&native.sheen_color_texture, Use::srgb, &sheen.color_texture,
+                       "extensions.KHR_materials_sheen.sheenColorTexture"});
+      slots.push_back({&native.sheen_roughness_texture, Use::linear, &sheen.roughness_texture,
+                       "extensions.KHR_materials_sheen.sheenRoughnessTexture"});
+    }
     for (const Slot &slot : slots) {
       auto reference = textureRef(*slot.view, slot.use, path + "." + slot.name);
       if (!reference)
@@ -2261,15 +2295,17 @@ auto Decoder::buildMaterials() -> terreate::Result<void> {
       out.transmission = transmission;
     if (material.has_volume != 0)
       out.volume = volume;
+    if (material.has_clearcoat != 0)
+      out.clearcoat = clearcoat;
+    if (material.has_sheen != 0)
+      out.sheen = sheen;
 
     struct Flag {
       cgltf_bool present;
       const char *name;
     };
-    const std::array<Flag, 7> flags{{
+    const std::array<Flag, 5> flags{{
         {material.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness"},
-        {material.has_clearcoat, "KHR_materials_clearcoat"},
-        {material.has_sheen, "KHR_materials_sheen"},
         {material.has_iridescence, "KHR_materials_iridescence"},
         {material.has_diffuse_transmission, "KHR_materials_diffuse_transmission"},
         {material.has_anisotropy, "KHR_materials_anisotropy"},

@@ -123,6 +123,15 @@ std::vector<NamedTextureRef> textureRefs(const MaterialData &m) {
     refs.push_back({&m.transmission->texture, "transmission.texture"});
   if (m.volume)
     refs.push_back({&m.volume->thickness_texture, "volume.thickness_texture"});
+  if (m.clearcoat) {
+    refs.push_back({&m.clearcoat->texture, "clearcoat.texture"});
+    refs.push_back({&m.clearcoat->roughness_texture, "clearcoat.roughness_texture"});
+    refs.push_back({&m.clearcoat->normal_texture, "clearcoat.normal_texture"});
+  }
+  if (m.sheen) {
+    refs.push_back({&m.sheen->color_texture, "sheen.color_texture"});
+    refs.push_back({&m.sheen->roughness_texture, "sheen.roughness_texture"});
+  }
   return refs;
 }
 
@@ -216,6 +225,22 @@ terreate::Result<void> checkMaterial(const ModelData &model, std::size_t index) 
       return fail(ModelDataError::invalid_material_value, where + ".volume.attenuation_distance");
     if (!allInUnit(volume.attenuation_color))
       return fail(ModelDataError::invalid_material_value, where + ".volume.attenuation_color");
+  }
+  if (m.clearcoat) {
+    const ClearcoatData &coat = *m.clearcoat;
+    if (!inUnit(coat.factor))
+      return fail(ModelDataError::invalid_material_value, where + ".clearcoat.factor");
+    if (!inUnit(coat.roughness_factor))
+      return fail(ModelDataError::invalid_material_value, where + ".clearcoat.roughness_factor");
+    if (!finite(coat.normal_scale))
+      return fail(ModelDataError::invalid_material_value, where + ".clearcoat.normal_scale");
+  }
+  if (m.sheen) {
+    const SheenData &sheen = *m.sheen;
+    if (!allInUnit(sheen.color_factor))
+      return fail(ModelDataError::invalid_material_value, where + ".sheen.color_factor");
+    if (!inUnit(sheen.roughness_factor))
+      return fail(ModelDataError::invalid_material_value, where + ".sheen.roughness_factor");
   }
   for (const NamedTextureRef &named : textureRefs(m))
     if (auto r = checkTextureRef(model, *named.ref, index, named.field); !r)

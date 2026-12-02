@@ -190,6 +190,44 @@ struct VolumeData {
   [[nodiscard]] friend bool operator==(const VolumeData &, const VolumeData &) = default;
 };
 
+/// The data of glTF `KHR_materials_clearcoat` (#476): a thin glossy layer on top of the base
+/// material. A material has it when `MaterialData::clearcoat` is set. Data only: how the layer is
+/// shaded is the consumer's.
+struct ClearcoatData {
+  /// The clearcoat intensity, in 0..1 (finite); 0 is no coat.
+  float factor = 0.0F;
+  /// The clearcoat intensity texture (linear; the red channel), multiplied with `factor`.
+  std::optional<TextureRef> texture;
+  /// The roughness of the coat, in 0..1 (finite).
+  float roughness_factor = 0.0F;
+  /// The coat roughness texture (linear; the green channel), multiplied with `roughness_factor`.
+  std::optional<TextureRef> roughness_texture;
+  /// The tangent-space normal map of the coat (`ColorInterpretation::normal_map`).
+  std::optional<TextureRef> normal_texture;
+  /// The scale applied to the x and y of `normal_texture`'s normal, finite (default 1). Like the
+  /// base material's `normal_scale`, it is 1 when the file has no coat normal texture.
+  float normal_scale = 1.0F;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const ClearcoatData &, const ClearcoatData &) = default;
+};
+
+/// The data of glTF `KHR_materials_sheen` (#476): a soft fuzzy layer such as cloth. A material has
+/// it when `MaterialData::sheen` is set. Data only.
+struct SheenData {
+  /// The sheen color (linear RGB), each component in 0..1 (default black, no sheen).
+  std::array<float, 3> color_factor{0.0F, 0.0F, 0.0F};
+  /// The sheen color texture (sRGB), multiplied with `color_factor`.
+  std::optional<TextureRef> color_texture;
+  /// The sheen roughness, in 0..1 (finite).
+  float roughness_factor = 0.0F;
+  /// The sheen roughness texture (linear; the alpha channel), multiplied with `roughness_factor`.
+  std::optional<TextureRef> roughness_texture;
+
+  /// Equal when all members are equal.
+  [[nodiscard]] friend bool operator==(const SheenData &, const SheenData &) = default;
+};
+
 /// A minimal glTF metallic-roughness material. Defaults are the glTF defaults.
 /// All factors are linear. Texture images carry their own color
 /// interpretation (ImageData::interpretation); a model does not repeat it.
@@ -249,6 +287,12 @@ struct MaterialData {
   /// `transmission`, but not cross-validated with it. Kept, but without effect, on an `unlit`
   /// material.
   std::optional<VolumeData> volume;
+  /// `KHR_materials_clearcoat` (#476); empty means the extension is not used. Kept, but without
+  /// effect, on an `unlit` material.
+  std::optional<ClearcoatData> clearcoat;
+  /// `KHR_materials_sheen` (#476); empty means the extension is not used. Kept, but without
+  /// effect, on an `unlit` material.
+  std::optional<SheenData> sheen;
 
   /// Materials are equal when all members are equal.
   [[nodiscard]] friend bool operator==(const MaterialData &, const MaterialData &) = default;
