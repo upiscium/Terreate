@@ -102,7 +102,9 @@ vendor and device id and cannot tell two Mesa drivers of the same device apart. 
 listed twice when the host driver and the Nix shell's Mesa both expose it (the same UUID): that is handled by the
 tests (the library refuses an explicit UUID that names two candidates as ambiguous) but it makes device lists longer.
 A host driver built against a newer glibc than the Nix shell's can fail to load inside the shell: record it and use
-the Nix shell's own driver for that device. Record the device
+the Nix shell's own driver for that device. For the software device (llvmpipe), `VK_DRIVER_FILES` pointing at the host's
+`lvp_icd` failed this way during the verification of v0.2.0-rc.1 (the host Mesa 26.3 needs glibc 2.44, the shell has 2.42) and made
+56 GPU tests fail; `VK_LOADER_DRIVERS_SELECT='lvp*'` (it matches the driver manifest file name) selects the shell's llvmpipe and works. Record the device
 each run used (the example prints `device=`).
 
 ## 6. Report
