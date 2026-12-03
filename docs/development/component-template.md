@@ -23,8 +23,12 @@ in its page under `docs/architecture/`. A new component is not complete without 
 ## Checklist for a new component
 
 1. Category (Core, Module, Adapter, Integration, Extension), responsibility and non-goals.
-2. Allowed dependencies, checked against the dependency direction.
-3. Public and internal boundary: `include/terreate/<name>/` and `src/`.
+2. Allowed dependencies, checked against the dependency direction. Add the component's row
+   (its id, its allowed components, the third-party headers it may include and whether any
+   public header may expose them) to `tests/cmake/include_boundary_rules.cmake`; the test
+   `cmake.include_boundary` fails for a component directory without a row.
+3. Public and internal boundary: `include/terreate/<name>/` and `src/`. `cmake.include_boundary`
+   checks that nothing includes another component's private headers or a `src/` path.
 4. Ownership, borrowing and lifetime; C++ lifetime versus GPU execution lifetime where
    it applies.
 5. Execution and threading authority: who calls what, and who waits.
@@ -35,7 +39,10 @@ in its page under `docs/architecture/`. A new component is not complete without 
 10. Independent build, test and package behavior (an option, a target, a component in
     `find_package`).
 
-This template and checklist are review conventions; the build does not check them.
+This template and checklist are review conventions; the build does not check them, except
+items 2 and 3 as far as `#include` lines show them (see
+[Architecture](../architecture/index.md): `cmake.include_boundary`) and item 10 through
+`cmake.component_matrix` and `cmake.package_smoke`.
 
 A minimal example in the page is compiled and run as a test where practical, so it cannot
 drift from the code.

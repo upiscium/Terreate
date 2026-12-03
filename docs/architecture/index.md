@@ -52,9 +52,38 @@ Adapter -----------> Module
 
 What the build enforces: the options (a contradictory request is a configure error, and
 each Integration needs the components it connects), the `find_package` diagnostic for a disabled
-component, and that documentation tooling is never exported. The dependency-direction
-rules above and the private-header rule are review conventions: nothing in the repository
-checks them yet.
+component, and that documentation tooling is never exported. The installed surface is
+checked by `cmake.package_smoke` and `cmake.component_matrix`.
+
+The `#include` rules are checked by the CTest test `cmake.include_boundary` (a CMake script, no
+compiler, part of `just project::check`). It reads every `#include` line of the sources and headers
+of `core/`, `modules/`, `adapters/`, `integrations/`, `tests/`, `examples/` and `src/`, and fails,
+naming the file, line and the components involved, when:
+
+- a component includes `<terreate/<component>/...>` of a component it may not depend on (the table
+  of allowed dependencies is `tests/cmake/include_boundary_rules.cmake` and mirrors this page and
+  each component's `target_link_libraries`: for example Asset includes only Core, Graphics neither
+  Asset nor Platform, an Adapter only its Module and Core, never another Adapter), or of an unknown
+  component;
+- a file includes a `src/` path, a relative path that leaves its component directory, a bare
+  header name that is another component's private header, or a public header includes a private
+  header (the only exceptions are three Graphics tests, listed with their reason in the rules file;
+  a new exception, or one that matches nothing any more, fails);
+- a third-party backend header (Vulkan-Hpp, VMA, GLFW, Draco, meshoptimizer, Basis Universal,
+  SPIRV-Reflect, SPIRV-Tools, cgltf, stb_image) is included by a component that does not own it, or
+  by a public header of a component that keeps it private (only Graphics' public headers expose
+  Vulkan-Hpp and VMA).
+
+`cmake.include_boundary_selftest` runs the same scanner over synthetic trees that violate each
+rule and over a clean tree, so the check is shown to be able to fail.
+
+What it does not check: macro or computed includes (a line starting with `#include` counts even inside a
+block comment or `#if 0`, and cannot be excluded), that the table matches the CMake link dependencies
+(kept by hand),
+generated headers, transitive link dependencies and compile definitions (the matrix and package
+tests cover the build and the installed package), and which components a test or example uses
+(they are consumers and may include any public header). Rules that need judgment, such as whether
+a Module-to-Module dependency has a reason, stay a review matter.
 
 ## Public and internal boundary
 

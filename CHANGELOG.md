@@ -121,6 +121,18 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 
 ### Added
 
+- **Include boundary test** (#227, related #454): the dependency direction and the public/internal boundary of
+  `docs/architecture/index.md` are now checked by CTest, not only by review. `cmake.include_boundary` (a CMake script, no
+  compiler, run by `just project::check`) reads the `#include` lines of every source and header and fails, naming file, line and
+  components, on an include of a component the including component may not depend on (Asset sees only Core, Graphics neither Asset nor
+  Platform, an Adapter only its Module and Core and never another Adapter, an Integration only the components it connects), on a
+  `src/` path, an include that leaves its component directory or another component's private header (three Graphics tests that
+  test internal query helpers are the listed exceptions), and on a third-party backend header (GLFW, Draco, meshoptimizer, Basis
+  Universal, SPIRV-Reflect, SPIRV-Tools, cgltf, stb_image, Vulkan-Hpp, VMA) included by a component that does not own it or exposed
+  by a public header that keeps it private. The rules are data in `tests/cmake/include_boundary_rules.cmake`;
+  `cmake.include_boundary_selftest` runs the scanner over synthetic violating and clean trees so it is shown to be able to fail.
+  The scan is textual (no macros, generated headers or transitive link dependencies; those stay with `cmake.component_matrix` and
+  `cmake.package_smoke`). The architecture page and the component checklist state what is and is not checked. No code changed.
 - **Documentation: effective query capability and coexistence with GPU debuggers** (#235; documentation only): `queries.md` now says how an
   application observes the effective capability state (`queryTimestampCapabilities`, the Device plan's enabled features,
   `MemoryBudgets::source`, `InstancePlan::debugUtilsEnabled()`) and has a section on coexistence with external GPU debuggers and
