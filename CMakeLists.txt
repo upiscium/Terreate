@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Terreate VERSION 0.1.0 LANGUAGES CXX)
+project(Terreate VERSION 0.2.0 LANGUAGES CXX)
 
 # The repository build is intentionally GCC-only.  clangd/clang-tidy may still
 # consume the generated compilation database, but they are not the build

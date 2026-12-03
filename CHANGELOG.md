@@ -6,6 +6,119 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
+## [0.2.0] - Unreleased
+
+The date is set by the commit that tags `v0.2.0` (this section is final at `v0.2.0-rc.1`; later candidates add their fixes to it).
+Compared with `v0.1.0` this release adds the CPU-only Asset component, the Asset-Graphics Integration, five Adapters
+(stb_image, cgltf, Draco, meshoptimizer, Basis Universal) and a SPIR-V reflection Adapter, and extends Graphics. A minor version may change the public API, but **no source-level breaking change relative to `v0.1.0` was found** (see
+"Breaking changes" below). The installed package is still compatible only within `0.2.x`.
+
+### Highlights
+
+- **Asset** (CPU-only): `ImageData`, `ModelData`, `MeshData`, primitive generators, mip chain generation (CPU), KTX2 parser,
+  decode contracts and a resource resolver.
+- **Decoding Adapters**: PNG/JPEG/BMP/TGA/HDR (stb_image), glTF 2.0 and GLB with many `KHR_*` extensions (cgltf), Draco and
+  meshoptimizer compressed geometry, Basis Universal (KTX2 UASTC/ETC1S) transcoding to BC1/BC3/BC4/BC5/BC7/ETC2/ASTC 4x4.
+- **Asset-Graphics Integration**: mesh and image upload (explicit steps and beginner-level convenience calls), compressed
+  image upload.
+- **Graphics**: SPIR-V reflection (with the SPIRV-Reflect Adapter), pipeline cache persistence utilities, transient Buffer/Image
+  pools, GPU timestamp/query and memory-statistics primitives, `recordBlitImage` and GPU mip generation, cube-compatible
+  Images and cube ImageViews, and more Image upload formats (uncompressed single-plane and block-compressed).
+- **Building without Nix** on Debian 13 (`docs/development/non-nix-build.md`, `tools/fetch-deps.sh`,
+  `tools/verify-non-nix.sh`).
+
+### New components (CMake `Terreate::` targets)
+
+All of them are optional and static libraries. `find_package(Terreate COMPONENTS <component>)` names the component.
+
+| Component / target | Option | `find_package` component | Default |
+| --- | --- | --- | --- |
+| `Terreate::Asset` | `TERREATE_BUILD_ASSET` | `Asset` | ON |
+| `Terreate::IntegrationAssetGraphics` | `TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS` | `IntegrationAssetGraphics` | ON when Asset and Graphics are on |
+| `Terreate::AdapterAssetImageStb` | `TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB` | `AdapterAssetImageStb` | ON when Asset is on and `stb_image.h` is found |
+| `Terreate::AdapterAssetGltfCgltf` | `TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF` | `AdapterAssetGltfCgltf` | ON when Asset is on and `cgltf.h` is found |
+| `Terreate::AdapterAssetDraco` | `TERREATE_BUILD_ADAPTER_ASSET_DRACO` | `AdapterAssetDraco` | ON when Asset is on and Draco >= 1.5.8 is found |
+| `Terreate::AdapterAssetMeshopt` | `TERREATE_BUILD_ADAPTER_ASSET_MESHOPT` | `AdapterAssetMeshopt` | ON when Asset is on and meshoptimizer >= 1.2 is found |
+| `Terreate::AdapterAssetBasisu` | `TERREATE_BUILD_ADAPTER_ASSET_BASISU` | `AdapterAssetBasisu` | ON when Asset is on and a Basis Universal >= 2.50 source tree is given |
+| `Terreate::AdapterGraphicsSpirvReflect` | `TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT` | `AdapterGraphicsSpirvReflect` | ON when Graphics is on and the SPIRV-Reflect tree and SPIRV-Tools are found |
+
+The Graphics additions (reflection types, pipeline cache, transient pools, query pool, memory statistics, blit) are part of
+`Terreate::Graphics`; the Asset-Graphics Integration and the SPIR-V reflection Adapter need Graphics and, in the installed
+package, are found again with the same required-or-optional strength.
+
+### New optional third-party dependencies
+
+Every dependency is needed only by the component named; a missing or too old one leaves that component off by default, and
+asking for it explicitly (`-DTERREATE_BUILD_...=ON`) is a configure error. CMake never downloads anything.
+
+| Dependency | Component | Minimum | Nix (devShell) | Without Nix |
+| --- | --- | --- | --- | --- |
+| stb_image (single header) | `AdapterAssetImageStb` | any `stb_image.h` | `STB_INCLUDE` | `TERREATE_STB_INCLUDE_DIR`, or a distribution package (`libstb-dev` on Debian) |
+| cgltf (single header) | `AdapterAssetGltfCgltf` | the pinned revision | pinned flake input, `CGLTF_INCLUDE` | `tools/fetch-deps.sh <dir> cgltf`, `TERREATE_CGLTF_INCLUDE_DIR` |
+| Draco (compiled, found again by the installed package) | `AdapterAssetDraco` | 1.5.8 (older versions allow a hostile file to allocate up to 256 MiB) | Draco 1.5.9 override, `DRACO_DIR` | `tools/fetch-deps.sh <dir> draco` (1.5.9; Debian 13 ships 1.5.6, too old), `TERREATE_DRACO_DIR` |
+| meshoptimizer (compiled, found again by the installed package) | `AdapterAssetMeshopt` | 1.2 | nixpkgs `meshoptimizer.dev`, `MESHOPT_DIR` | `tools/fetch-deps.sh <dir> meshoptimizer` (1.2; Debian 13 ships 0.22, too old), `TERREATE_MESHOPT_DIR` |
+| Basis Universal (source tree, compiled into the Adapter) | `AdapterAssetBasisu` | 2.50 | pinned flake input `v2_50`, `BASISU_DIR` | `tools/fetch-deps.sh <dir> basisu` (about 190 MB), `TERREATE_BASISU_DIR` |
+| SPIRV-Reflect (source tree, compiled into the Adapter) | `AdapterGraphicsSpirvReflect` | the API of Vulkan SDK `vulkan-sdk-1.4.363.0` (checked by name, not by version) | pinned flake input, `SPIRV_REFLECT_DIR` | `tools/fetch-deps.sh <dir> spirv-reflect`, `TERREATE_SPIRV_REFLECT_DIR` |
+| SPIRV-Tools (validator, compiled, found again by the installed package) | `AdapterGraphicsSpirvReflect` | a `libspirv.h` with SPIR-V 1.6 validation (checked by name) | nixpkgs `spirv-tools.dev`, `SPIRV_TOOLS_DIR` | the distribution package (`spirv-tools` on Debian), `TERREATE_SPIRV_TOOLS_DIR` |
+
+Not new, but raised: building Graphics without Nix needs Vulkan-Hpp 1.4.321 or newer (`tools/fetch-deps.sh <dir> vulkan-headers`
+when the distribution ships less; Debian 13 has 1.4.309). See `docs/development/non-nix-build.md` for the full table.
+
+### Breaking changes
+
+Audit of `v0.1.0..main` over every public header (`core`, `modules/*`, `integrations/*`, `adapters/*`
+`include/` directories; also checked: the installed CMake package and the behavior of the touched sources).
+
+**No source-level breaking change relative to `v0.1.0` was found.** 29 public headers are new (every header of Asset, the
+Asset-Graphics Integration and the Adapters, and `shader_reflection`, `reflection_conversion`, `pipeline_cache`,
+`transient_allocator`, `query_pool`, `memory_statistics` and `measurement` of Graphics). Core, Platform and the
+Platform-Graphics Integration headers are unchanged. Only five existing headers changed, all of them compatibly:
+
+- `graphics/image.hpp`: `ImageDescription::flags` and `ImageConfiguration::flags` (`vk::ImageCreateFlags`, empty by default)
+  are appended as the last member, so existing aggregate and designated initializers keep their meaning. This changes the
+  size and layout of the two structs: the library is static, so rebuild against the new headers (there is no ABI promise
+  before 1.0). `createImage` still refuses every flag but `eCubeCompatible`, with `unsupported_configuration`.
+- `graphics/image_view.hpp`: documentation only; `createImageView` now accepts `eCube` and `eCubeArray` for a cube-compatible
+  Image (these were refused before).
+- `graphics/transfer_commands.hpp`: `recordBlitImage` is added and `TransferCommandError::invalid_filter` is appended after
+  `out_of_bounds` (existing values unchanged). Code with an exhaustive `switch` over `TransferCommandError` and no `default`
+  gets a new "enumerator not handled" warning.
+- `graphics/format_properties.hpp`: `FormatProperties::supportsBlit` is added.
+- `graphics/upload_batch.hpp`: `prepareUploadBatch` and `recordUploadBatch` accept more Image formats (uncompressed
+  single-plane and 14 block-compressed formats) than the former `R8G8B8A8_UNORM` only. Every input that was valid stays
+  valid with the same footprint and staging offsets; the text of `UploadError::unsupported_image` changed (its enumerator did not).
+
+Behavior changes to know about, none of them a break: more inputs are accepted (the formats above, cube Images and views);
+the `UploadError::unsupported_image` message is different; a build now has the new default-ON options (`Asset`,
+`IntegrationAssetGraphics`, and the Adapters whose inputs are found), so a default configure builds more targets than
+`0.1.0` did.
+
+The `Changed` entry "Breaking, Asset (`TextureData`)" below (`TextureData::image` became `std::optional`, `compressed_image` was
+added) is breaking only against earlier states of `main`: Asset did not exist in `v0.1.0`, so it is not a break for a user of
+`0.1.0`. It is kept because `0.2.0` is the first release that contains Asset.
+
+### Known limits
+
+- **ETC2 and ASTC 4x4 compressed texture paths are not verified on hardware** (tracked in #505): neither the NVIDIA GeForce
+  RTX 4080 nor Mesa llvmpipe supports them, so the pixel-level test reports `SKIP`, never a pass. Their comparison bound is
+  provisional and was never measured. BC1 RGB, BC3, BC4, BC5 and BC7 are verified at pixel level on those two devices only.
+- Other drivers (AMD, Intel, Apple, mobile GPUs, other Mesa versions) and other fixtures than the twelve small gradient images
+  of the Basis Universal tests are not verified. HDR and XUASTC KTX2 files are not supported (refused by name).
+- `KHR_materials_pbrSpecularGlossiness` is not supported by design: the glTF Adapter reports it, refuses it when required,
+  and keeps the metallic-roughness defaults, because converting it would fix a quality policy.
+- Compressed texture convenience (`submitCompressedImageUpload`, `uploadCompressedImageBlocking`): the format is the one the
+  application transcoded to (no conversion or fallback), the support decision comes from the caller (`FormatProperties` is a
+  required parameter), and no `ImageView` or `Sampler` is created. An upload batch refuses compressed formats other than BC1
+  RGB, BC3, BC4 and BC5 (unorm), BC7, ETC2 RGB8/RGBA8 and ASTC 4x4, and all multi-plane, 3D, depth/stencil, packed and integer
+  formats. `eCubeArray` views need the `imageCubeArray` device feature.
+- `PipelineCache`: the provenance of a cache passed to a pipeline creation is not verified (Vulkan has no query for it); a
+  cache from another Device is a caller error.
+- Building without Nix is promised only on Debian 13 with the pinned downloads, and the container check runs on a software
+  Vulkan device (llvmpipe) only. Other distributions, `spirv-tools` from Debian for `AdapterGraphicsSpirvReflect` and GCC older
+  than 14 are not verified.
+- The limits of `0.1.0` remain (no hosted CI, window-system coverage that is checked by hand, `platform.native_events` skipped
+  on Wayland, native Vulkan calls in the examples).
+
 ### Added
 
 - **Include boundary test** (#227, related #454): the dependency direction and the public/internal boundary of
@@ -20,6 +133,22 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `cmake.include_boundary_selftest` runs the scanner over synthetic violating and clean trees so it is shown to be able to fail.
   The scan is textual (no macros, generated headers or transitive link dependencies; those stay with `cmake.component_matrix` and
   `cmake.package_smoke`). The architecture page and the component checklist state what is and is not checked. No code changed.
+- **Documentation: effective query capability and coexistence with GPU debuggers** (#235; documentation only): `queries.md` now says how an
+  application observes the effective capability state (`queryTimestampCapabilities`, the Device plan's enabled features,
+  `MemoryBudgets::source`, `InstancePlan::debugUtilsEnabled()`) and has a section on coexistence with external GPU debuggers and
+  `debug_utils.md` points to it.
+
+- **Architecture page: execution, threads and asynchronous work** (#237; documentation only): `docs/architecture/execution.md` states the
+  module-wide execution policy, defines the synchronous, polling and background modes with the real APIs, records the grep check that no
+  Terreate code creates a thread, lists the callable-taking views and what each page says about the calling thread, states the
+  requirements a future background feature must meet and the decision to build no job system until a demonstrated need, and ends with the
+  places where no thread rule is stated. Audio and Network appear only as future rules. No code changed.
+- **Architecture page: ownership, borrowing and API layers** (#217; documentation only): `docs/architecture/ownership.md` states in one
+  place what owning, borrowed and external mean, that a native handle from an accessor is a borrow, the VMA-backed `Buffer`/`Image`
+  rule, the real `vk::raii` boundary (only private roots inside Graphics, never in a public signature), the convenience, configurable,
+  low-level and native layers with their existing APIs, the C++ versus GPU lifetime rule and the `RetirementQueue::retire` path. Its
+  last section lists where the repository is not uniform (non-owning copyable values, `asset::ResolvedResource` shared bytes, the
+  deliberate leak after a timed-out blocking upload). No code changed.
 - **glTF material extensions, second set, step 2: anisotropy and diffuse transmission** (#506, step 2 of 2; related #289, #476): the glTF
   adapter now applies `KHR_materials_anisotropy` and `KHR_materials_diffuse_transmission` as data only (no shading model, no GPU
   binding). `asset::MaterialData` gets `anisotropy` (`std::optional<AnisotropyData>`: `strength` in 0..1, `rotation` in radians,
