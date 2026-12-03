@@ -121,6 +121,22 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 
 ### Added
 
+- **Documentation: effective query capability and coexistence with GPU debuggers** (#235; documentation only): `queries.md` now says how an
+  application observes the effective capability state (`queryTimestampCapabilities`, the Device plan's enabled features,
+  `MemoryBudgets::source`, `InstancePlan::debugUtilsEnabled()`) and has a section on coexistence with external GPU debuggers and
+  `debug_utils.md` points to it.
+
+- **Architecture page: execution, threads and asynchronous work** (#237; documentation only): `docs/architecture/execution.md` states the
+  module-wide execution policy, defines the synchronous, polling and background modes with the real APIs, records the grep check that no
+  Terreate code creates a thread, lists the callable-taking views and what each page says about the calling thread, states the
+  requirements a future background feature must meet and the decision to build no job system until a demonstrated need, and ends with the
+  places where no thread rule is stated. Audio and Network appear only as future rules. No code changed.
+- **Architecture page: ownership, borrowing and API layers** (#217; documentation only): `docs/architecture/ownership.md` states in one
+  place what owning, borrowed and external mean, that a native handle from an accessor is a borrow, the VMA-backed `Buffer`/`Image`
+  rule, the real `vk::raii` boundary (only private roots inside Graphics, never in a public signature), the convenience, configurable,
+  low-level and native layers with their existing APIs, the C++ versus GPU lifetime rule and the `RetirementQueue::retire` path. Its
+  last section lists where the repository is not uniform (non-owning copyable values, `asset::ResolvedResource` shared bytes, the
+  deliberate leak after a timed-out blocking upload). No code changed.
 - **glTF material extensions, second set, step 2: anisotropy and diffuse transmission** (#506, step 2 of 2; related #289, #476): the glTF
   adapter now applies `KHR_materials_anisotropy` and `KHR_materials_diffuse_transmission` as data only (no shading model, no GPU
   binding). `asset::MaterialData` gets `anisotropy` (`std::optional<AnisotropyData>`: `strength` in 0..1, `rotation` in radians,

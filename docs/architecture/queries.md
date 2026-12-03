@@ -130,6 +130,41 @@ normalized away).
 results and nowhere else: no registry, no driver call (use [Debug utils](debug_utils.md) for native
 object names).
 
+## Observing the effective capability state
+
+Every error above names a capability that was missing. The state those checks read is observable
+before any call, so an application can decide itself instead of waiting for an error (nothing is cached
+or polled; each line is a value read at the call):
+
+| Question | Where to read it |
+| --- | --- |
+| Does a queue family write timestamps, how many bits, at what period? | `queryTimestampCapabilities(device, queue_family)` (or from a `PhysicalDeviceCapabilities` snapshot): `valid_bits` (`supported()`), `period_ns`, `compute_and_graphics`. Zero bits is an observation, not an error. |
+| Is `pipelineStatisticsQuery` enabled? Is `hostQueryReset` enabled? Is `synchronization2` enabled? | The Device's plan: `device.plan()->enabledFeatures10().pipelineStatisticsQuery`, `enabledFeatures12().hostQueryReset`, `enabledFeatures13().synchronization2` (`plan()` is null for a moved-from Device). These are the **enabled** features, which the errors above check, not the supported ones. |
+| Is the memory budget a driver figure or a VMA estimate? | `MemoryBudgets::source` of `queryMemoryBudgets` (`memory_budget_extension` or `vma_estimate`); the request side is `Allocator::effectiveFlags()` and `Allocator::configuration()`. |
+| Is `VK_EXT_debug_utils` enabled (for names that profilers read)? | `instance.plan()->debugUtilsEnabled()`, see [Debug utils](debug_utils.md#enabling). |
+
+Requested state stays separate from effective state as in
+[configuration](configuration-resolution.md): `DeviceDescription` is the request, the plan is what the Device
+was created with.
+
+## Coexistence with external GPU debuggers and profilers
+
+Terreate adds no API layer and no function hooks between the application and the driver, keeps no
+global state in the query, Debug Utils or Allocator budget code, and adds no implicit names or labels. The Debug
+Utils entry points are loaded through `vkGetInstanceProcAddr` into a value the application holds. Timestamps,
+pipeline statistics and the memory budget are ordinary `vkCmdWriteTimestamp2`, `vkCmdBeginQuery`,
+`vkGetQueryPoolResults` and `vmaGetHeapBudgets` calls, made only when the application calls the function.
+Names and labels are plain `VK_EXT_debug_utils` calls the application chooses to make ([Debug utils](debug_utils.md)).
+
+The one thing Terreate installs is a Debug Utils messenger: `createInstance` creates it whenever
+`InstancePlan::debugUtilsEnabled()` is true, and its callback forwards to the application's `DiagnosticSinkView`
+([diagnostics](diagnostics.md)). A messenger of an external tool is a separate Vulkan object; this page does not
+claim how a given tool treats two messengers.
+
+**Not verified:** no run with RenderDoc, Nsight, or any other capture or profiling tool has been done for
+these primitives or for the messenger. The statements above follow from what the code does and does not call, not
+from a test against a tool.
+
 ## Not offered
 
 No automatic frame profiler, no per-frame scheduling, no UI, no occlusion queries, no partial

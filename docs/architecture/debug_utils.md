@@ -100,6 +100,14 @@ queue.
 - Object tags (`vkSetDebugUtilsObjectTagEXT`), automatic naming at creation
   and scoped (RAII) labels are out of scope.
 
+## Coexistence with external GPU debuggers and profilers
+
+Names and labels are plain `VK_EXT_debug_utils` calls that the application makes; Terreate adds no layer, no
+hook, no global state and no implicit labels, which is why RenderDoc, Nsight and the validation layer can read
+them. The `createInstance` messenger and the statement that no run with an external tool has been done are in
+[Queries](queries.md#coexistence-with-external-gpu-debuggers-and-profilers). How an application observes whether
+Debug Utils is effectively enabled is `InstancePlan::debugUtilsEnabled()` (see [Enabling](#enabling)).
+
 ## Native escape hatch
 
 `DebugUtils::nativeFunctions()` returns the seven loaded function pointers and
