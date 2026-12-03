@@ -6,9 +6,9 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-03
 
-The date is set by the commit that tags `v0.2.0` (this section is final at `v0.2.0-rc.1`; later candidates add their fixes to it).
+This section was final at `v0.2.0-rc.1`; the release commit only sets the date and records the real-hardware verification (the report is on #515) in the known limits.
 Compared with `v0.1.0` this release adds the CPU-only Asset component, the Asset-Graphics Integration, five Adapters
 (stb_image, cgltf, Draco, meshoptimizer, Basis Universal) and a SPIR-V reflection Adapter, and extends Graphics. A minor version may change the public API, but **no source-level breaking change relative to `v0.1.0` was found** (see
 "Breaking changes" below). The installed package is still compatible only within `0.2.x`.
@@ -99,11 +99,14 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 
 ### Known limits
 
-- **ETC2 and ASTC 4x4 compressed texture paths are not verified on hardware** (tracked in #505): neither the NVIDIA GeForce
-  RTX 4080 nor Mesa llvmpipe supports them, so the pixel-level test reports `SKIP`, never a pass. Their comparison bound is
-  provisional and was never measured. BC1 RGB, BC3, BC4, BC5 and BC7 are verified at pixel level on those two devices only.
-- Other drivers (AMD, Intel, Apple, mobile GPUs, other Mesa versions) and other fixtures than the twelve small gradient images
-  of the Basis Universal tests are not verified. HDR and XUASTC KTX2 files are not supported (refused by name).
+- **ETC2 and ASTC 4x4 compressed texture paths: run on one device, with an unmeasured bound** (tracked in #505): the NVIDIA
+  GPUs tested (GeForce RTX 4080, RTX 4070 Laptop) and Mesa llvmpipe do not support them (the pixel-level test reports `SKIP`,
+  never a pass). During the release verification an Intel RPL-S (Mesa 26.2/26.3) exercised all 14 compressed
+  formats and the gate, including `integration.asset_graphics.compressed` and `compressed_pixels`, passed on it. Their
+  comparison bound is still the provisional one (140 / 24 for UASTC sources, 90 / 10 for ETC1S), not a measured one. BC1 RGB, BC3,
+  BC4, BC5 and BC7 are verified at pixel level on the RTX 4080, the RTX 4070 Laptop GPU, the Intel RPL-S and llvmpipe.
+- Other drivers (AMD, Apple, mobile GPUs, other NVIDIA and Mesa versions than those named) and other fixtures than the twelve
+  small gradient images of the Basis Universal tests are not verified. HDR and XUASTC KTX2 files are not supported (refused by name).
 - `KHR_materials_pbrSpecularGlossiness` is not supported by design: the glTF Adapter reports it, refuses it when required,
   and keeps the metallic-roughness defaults, because converting it would fix a quality policy.
 - Compressed texture convenience (`submitCompressedImageUpload`, `uploadCompressedImageBlocking`): the format is the one the
