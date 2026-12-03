@@ -18,7 +18,7 @@ commands below either inside `nix develop` (an interactive shell) or as `nix dev
 `unset DISPLAY` in that shell only, so that GLFW uses Wayland and not XWayland.
 
 ```sh
-git checkout v0.1.0-rc.1          # or the commit named on the release Issue, before the tag exists
+git checkout vX.Y.Z-rc.1          # or the commit named on the release Issue, before the tag exists
 nix develop                       # the pinned shell; then, inside it:
 unset DISPLAY
 vulkaninfo --summary              # GPU, driver and Vulkan version: record them
@@ -110,7 +110,7 @@ each run used (the example prints `device=`).
 Post one comment on the release Issue:
 
 ```text
-Release verification of v0.1.0-rc.N (commit <hash>)
+Release verification of vX.Y.Z-rc.N (commit <hash>)
 Environment: <GPU, driver, Vulkan>, <compositor and version>, session type, xwayland: <0|1>, window rule: <syntax used>
 Real GPU confirmed (device= is not llvmpipe): <yes/no>
 2. Gate on Wayland: <pass / fail>; skipped: <list>; log: <where>

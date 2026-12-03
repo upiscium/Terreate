@@ -25,7 +25,7 @@ Errors are values: functions return `terreate::Result<T>` instead of throwing ([
 
 | You need | Notes |
 | --- | --- |
-| Linux, GCC/g++ (C++23), CMake 3.28+, Ninja | Other platforms and compilers are not verified for 0.1 |
+| Linux, GCC/g++ (C++23), CMake 3.28+, Ninja | Other platforms and compilers are not verified for 0.2 |
 | The Vulkan loader and headers (Vulkan-Hpp from Vulkan-Headers 1.4.321 or newer), a Vulkan 1.3 driver | A software driver (Mesa lavapipe) is enough to run the headless example |
 | GLFW 3.4+ | Only for the Platform component and the windowed examples |
 | VulkanMemoryAllocator | For Graphics |
@@ -63,7 +63,7 @@ target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
 
 Configure your project with `-DCMAKE_PREFIX_PATH=$HOME/terreate-install`. The package is compatible
-within the same `MAJOR.MINOR` version (`0.1.x`). Pick only the components you use: a program that links
+within the same `MAJOR.MINOR` version (`0.2.x`). Pick only the components you use: a program that links
 `Terreate::Core` does not receive the Vulkan dependency.
 
 ## 2. Your first program: bring Vulkan up, headless
