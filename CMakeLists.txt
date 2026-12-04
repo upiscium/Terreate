@@ -1441,6 +1441,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.font: font=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.font: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_glyph_atlas_tests tests/test_asset_glyph_atlas.cpp)
+    target_link_libraries(terreate_asset_glyph_atlas_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_glyph_atlas_tests)
+    add_test(NAME asset.glyph_atlas COMMAND terreate_asset_glyph_atlas_tests)
+    set_tests_properties(asset.glyph_atlas PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.glyph_atlas: glyph-atlas=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.glyph_atlas: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)

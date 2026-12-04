@@ -97,12 +97,32 @@ enum class FontError : std::uint8_t {
   size_overflow,
   /// A face's glyph count is 0 (a face has at least `.notdef`).
   invalid_glyph_count,
-  /// A count is above its FontLimits value.
+  /// A count is above its FontLimits value (or its AtlasLimits value, glyph_atlas.hpp).
   limit_exceeded,
   /// A FallbackSelector was used without a bound callable.
   selector_not_bound,
   /// No font of the set covers the requested code point.
   no_font_covers_codepoint,
+  /// A GlyphRasterKind is not an enumerator, the pixel format, interpretation or alpha mode is
+  /// not allowed for the kind, or an entry's kind differs from its atlas's (glyph_atlas.hpp).
+  invalid_raster_kind,
+  /// A distance-field kind has no DistanceFieldInfo.
+  missing_distance_field_info,
+  /// A DistanceFieldInfo breaks a documented rule, or is present for a kind without a field.
+  invalid_distance_field_info,
+  /// A GlyphBitmap's image is invalid (the underlying ImageData error is in the message) or is
+  /// not a single 2D layer.
+  invalid_bitmap,
+  /// An atlas rectangle is empty, reaches past its page, or its content is not inside it.
+  atlas_rect_out_of_bounds,
+  /// Two entries of the same page reserve overlapping areas.
+  atlas_rect_overlap,
+  /// A page extent, a page image or a pack policy's page numbers are invalid.
+  invalid_atlas_page,
+  /// Two atlas entries have the same RasterKey.
+  duplicate_atlas_entry,
+  /// A pack policy asks for rotation (`allow_rotate`), which no contract supports yet.
+  rotation_not_supported,
 };
 
 /// The category of FontError codes (name "terreate.asset.font").

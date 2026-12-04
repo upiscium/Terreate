@@ -103,7 +103,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -254,7 +254,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode font compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode font glyph_atlas compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -1968,6 +1968,7 @@ terreate_package_configure_and_install(asset_only OFF OFF ON)
 set(_asset_source [=[
 #include <terreate/asset/decode.hpp>
 #include <terreate/asset/font.hpp>
+#include <terreate/asset/glyph_atlas.hpp>
 #include <terreate/asset/image_convert.hpp>
 #include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
@@ -2106,6 +2107,34 @@ int main() {
   const auto no_id = asset::validate(latin, asset::defaultFontLimits());
   if (no_id || no_id.error().code() != asset::make_error_code(asset::FontError::invalid_font_id))
     return 44;
+  // #342 part 2: an installed two-entry atlas validates with an explicit overlap option, the UV
+  // of a content rect is derived from integers, a 26.6 key is built, and an overlap is reported
+  // with the named category.
+  asset::GlyphAtlas atlas;
+  atlas.kind = asset::GlyphRasterKind::coverage;
+  atlas.page_extent = {64, 64};
+  const auto key_a = asset::makeRasterKey({{1}, {10}}, asset::GlyphRasterKind::coverage, 16.0F);
+  const auto key_b = asset::makeRasterKey({{1}, {11}}, asset::GlyphRasterKind::coverage, 16.0F);
+  if (!key_a || !key_b || key_a->em_q6 != 1024) return 45;
+  asset::GlyphAtlasEntry first;
+  first.raster = *key_a;
+  first.rect = {0, 0, 20, 20};
+  first.content = {2, 2, 16, 16};
+  asset::GlyphAtlasEntry second = first;
+  second.raster = *key_b;
+  second.rect = {20, 0, 20, 20};
+  second.content = {22, 2, 16, 16};
+  atlas.entries = {first, second};
+  const asset::AtlasValidateOptions strict{asset::defaultAtlasLimits(), true};
+  if (!asset::validate(atlas, strict)) return 46;
+  const asset::GlyphAtlasEntry *found = atlas.find(*key_b);
+  if (found == nullptr || found->page != 0) return 47;
+  const auto uv = asset::uvFromRect(found->content, atlas.page_extent, 0.0F);
+  if (!uv || uv->u0 != 0.34375F || uv->v1 != 0.28125F) return 48;
+  atlas.entries[1].rect = {19, 0, 20, 20};
+  const auto overlap = asset::validate(atlas, strict);
+  if (overlap || overlap.error().code() != asset::make_error_code(asset::FontError::atlas_rect_overlap))
+    return 49;
   // #276 part 2: an installed ModelData with a two-node hierarchy validates, and
   // a cycle is reported with the named category.
   asset::ModelData model;

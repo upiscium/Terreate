@@ -1420,8 +1420,9 @@ no I/O of its own. An application that already has the bytes passes a `MemoryRes
 
 `<terreate/asset/font.hpp>` defines what a font face and a glyph look like in memory, before any
 parser, rasterizer, shaper or GPU exists. It includes no third-party and no Graphics header: every type
-is CPU data, tested with hand-built values and no font file. This is part 1 of #342; the atlas types
-(rectangles, UV metadata, glyph bitmaps) are added by part 2 in a separate header and are not described here.
+is CPU data, tested with hand-built values and no font file. This is part 1 of #342; the glyph bitmap and atlas
+types (part 2) are in a separate header and are described in
+[Glyph bitmaps and atlas contracts](#glyph-bitmaps-and-atlas-contracts-342).
 
 ### Types
 
@@ -1469,7 +1470,7 @@ list, so a chain that returns to an earlier entry, or names the same face again,
 | `invalid_custom_entry` | an empty or repeated `custom` key, an `unsupported` entry with an empty kind |
 | `size_overflow` | a box edge (`bearing_x + width`, `bearing_y + height`) or a converted length that does not fit its type |
 | `invalid_glyph_count` | `glyph_count == 0` (a face has at least `.notdef`) |
-| `limit_exceeded` | face, glyph or coverage-range count above its `FontLimits` value |
+| `limit_exceeded` | face, glyph or coverage-range count above its `FontLimits` value; page, entry or policy page count above its `AtlasLimits` value |
 | `selector_not_bound` | `FallbackSelector::select` on an unbound selector |
 | `no_font_covers_codepoint` | `selectFallbackByCoverage` found no covering face |
 
@@ -1501,11 +1502,143 @@ skips unknown chain entries.
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.
 - **#343 (SDF/MSDF)** generators consume glyph data by `GlyphKey` and `GlyphMetrics`; they add no type here.
-- **#344 (GPU glyph atlas)** is the Asset-Graphics side. It uploads what part 2's atlas types (`glyph_atlas.hpp`)
+- **#344 (GPU glyph atlas)** is the Asset-Graphics side. It uploads what the atlas types (`glyph_atlas.hpp`)
   describe; this header holds no GPU handle.
 
 ### Out of scope
 
 Reading font files and rasterizing glyphs (#527), glyph outlines (`GlyphOutline` may be added append-only later),
-shaping (#301), GPU resources (#344), SDF/MSDF generation (#343), and the atlas and glyph bitmap types (part 2 of
-#342, `glyph_atlas.hpp`). Names are not validated beyond what is listed; `family` and `style` may be empty.
+shaping (#301), GPU resources (#344), SDF/MSDF generation (#343). The glyph bitmap and atlas types are part 2 of
+#342 (`glyph_atlas.hpp`, below). Names are not validated beyond what is listed; `family` and `style` may be empty.
+
+## Glyph bitmaps and atlas contracts (#342)
+
+`<terreate/asset/glyph_atlas.hpp>` completes #342: what a rasterized glyph and a glyph atlas look like in
+memory. Like `font.hpp` it is CPU-only (no Vulkan, Graphics or third-party include), tested with hand-built values,
+and reports failures as `FontError` (category `terreate.asset.font`, new values appended after the existing ones).
+It is a contract, not an implementation: there is no packer, no rasterizer and no SDF generator here.
+
+### Types
+
+| Type | What it is |
+| --- | --- |
+| `GlyphRasterKind` | What pixels MEAN: `coverage` (A8-like mask), `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`. Separate from `PixelFormat`. |
+| `DistanceFieldInfo` | EXPLICIT, no plausible defaults: `range_px` (distance that saturates, finite, above 0), `em_pixels` (generation size, finite, above 0), `is_signed`, `edge_value` (0..1, finite; 0.5 is the usual outline), `pad_px` (border of the bitmap that holds field values outside the glyph box). A value-initialized one is invalid (`edge_value` defaults to NaN). |
+| `GlyphBitmap` | `key` (`GlyphKey`), `kind`, `image` (an `ImageData`, one 2D layer, one mip), `bearing_x_px`, `bearing_y_px` (bitmap top-left from the pen origin, y DOWN, like `GlyphMetrics`), `df` (required for the four distance-field kinds), `custom`. A glyph without ink has no bitmap. |
+| `AtlasExtent`, `AtlasRect` | A page size and an integer pixel rectangle `{x, y, w, h}`, top-left origin, half-open (`x <= px < x + w`). `right()`/`bottom()` are 64-bit. `contains` and `overlaps` are free functions (touching rectangles do not overlap). **The rectangle is the source of truth.** |
+| `AtlasUv`, `uvFromRect` | Texture coordinates derived from a rectangle; stored nowhere (see below). |
+| `RasterKey` | `{GlyphKey glyph, GlyphRasterKind kind, uint32 em_q6}`: what names one rasterized glyph. All integers, so `==`, `<=>` and `std::hash` never depend on float bits. `makeRasterKey(glyph, kind, em_pixels)` builds one. |
+| `GlyphAtlasEntry` | `raster`, `rect` (the whole reserved area, padding included), `content` (the glyph's own pixels, inside `rect`), `page`, `bearing_x_px`/`bearing_y_px` (of `content`), `custom`. No advance: the advance is shaping/metrics data, not bitmap data. |
+| `GlyphAtlas` | `kind` (one kind per atlas), `page_extent`, `pages` (owning `ImageData`, may be EMPTY), `entries`, `df`, `custom`, and `find(const RasterKey &) const -> const GlyphAtlasEntry *`. |
+| `AtlasPackPolicy` | `padding_px`, `allow_rotate` (must be false), `page_extent`, `max_pages`. A type and a `validate` only. |
+| `AtlasLimits`, `AtlasValidateOptions` | Explicit bounds (`max_pages` 64, `max_entries` 1048576, `max_page_dimension` 16384, `defaultAtlasLimits()`) and the validation options `{limits, check_overlap}`. |
+
+`AtlasLimits` is a separate struct and not new members of `FontLimits`: `FontLimits` is a merged public type
+describing faces, and adding members would change it for every font check. `AtlasValidateOptions` has no default
+constructor: the cost of the overlap check is always the caller's decision.
+
+### Kind and format
+
+Kind and storage are separate, so the legal combinations are listed; `rasterKindAllows(kind, format, interpretation,
+alpha)` and `validate` refuse everything else (`invalid_raster_kind`).
+
+| Kind | `PixelFormat` | Interpretation | Alpha |
+| --- | --- | --- | --- |
+| `coverage` | `r8` | `linear` | `none` |
+| `sdf`, `psdf` | `r8`, `r32f` | `linear` | `none` |
+| `msdf` | `rgb8`, `rgba8`, `rgba32f` | `linear` | `none` |
+| `mtsdf` | `rgba8`, `rgba32f` | `linear` | `none` |
+| `color_bgra` | `rgba8`, bytes in memory order B, G, R, A | `srgb` or `linear` | `straight` or `premultiplied` |
+
+`PixelFormat` has no BGRA enumerator, so for `color_bgra` the first component slot of `rgba8` holds blue and the
+third holds red; the Asset-Graphics side maps the bytes to a BGRA format or swizzles. There is no `rgb32f` format, so
+`msdf` in floats uses `rgba32f`. Fourteen combinations are legal in total.
+
+The reference reading of a distance value for a signed distance `d` in bitmap pixels (positive inside) is
+`v = clamp(edge_value + d / (2 * range_px), 0, 1)`; for edge 0.5 the field saturates at `+-range_px`. For an unsigned field `d`
+is `|d|`. The library never evaluates it: it is the meaning a generator (#343) and a shader agree on.
+
+### Atlas rectangles and UV
+
+Positions are integers (`AtlasRect`); UV is derived by the pure function
+`uvFromRect(rect, page_extent, inset_texels) -> Result<AtlasUv>`:
+
+```text
+u0 = (x + inset) / W        v0 = (y + inset) / H
+u1 = (x + w - inset) / W    v1 = (y + h - inset) / H
+```
+
+W and H are the page size and `inset` is `inset_texels`. These are pixel EDGES: no half-texel offset unless the
+caller passes one, and there is no default for `inset_texels` (0 is the exact rectangle; 0.5 keeps bilinear filtering
+off the neighbour). `v` runs top to bottom, like `ImageData` rows, so `v = 0` is the first row. Numerators and the
+division are evaluated in IEEE binary64 and each coordinate is rounded once to float (to nearest, ties to even): the
+result is the same on every platform, with inset 0 a rectangle on the page border gives exactly 0 or 1, and a rectangle that fills the page gives
+`{0, 0, 1, 1}`. Failures: a zero page dimension (`invalid_atlas_page`), an empty rectangle, one that reaches past the page or
+an inset that empties it (`atlas_rect_out_of_bounds`), a negative or non-finite inset (`invalid_scale`). Padding: the sample
+area of an entry is its `content`; `uvFromRect(entry.content, ...)` equals `uvFromRect(entry.rect, ..., padding)` when the
+padding is uniform.
+
+### RasterKey and em_q6
+
+`em_q6` is the pixels-per-em in 26.6 fixed point: `quantizeEmPixels(em) = floor(em * 64 + 0.5)` (half up, evaluated
+in binary64, where the product is exact). 16.0 is 1024, 12.5 is 800, and `16 + 1/128` (1024.5) rounds up to 1025. Two sizes
+less than 1/64 px apart usually share a key. It fails with `invalid_scale` (not finite, not above 0, or below
+1/128 so the result would be 0) and `size_overflow` (above 2^32 - 1, em of 2^26 or more). `dequantizeEmPixels(q6)` is `q6 / 64`
+rounded once to float. For distance-field atlases `em_q6` is by convention the generation size, `df.em_pixels` quantized;
+that is documented, not checked.
+
+### Validation
+
+`validate(const DistanceFieldInfo &)`, `validate(const GlyphBitmap &)`, `validate(const AtlasPackPolicy &, const
+AtlasLimits &)` and `validate(const GlyphAtlas &, const AtlasValidateOptions &)` return `Result<void>`, report the
+first violation with the field or entry index in the message, and never repair. The `ImageData` of a bitmap or a
+page is checked by the existing `validate(ImageData)`; its error is reported as `invalid_bitmap` or `invalid_atlas_page` with the
+underlying message and detail inside the text.
+
+| `FontError` (added by this part, values 15 to 23, in this order) | Raised for |
+| --- | --- |
+| `invalid_raster_kind` | an unknown kind; kind x format x interpretation x alpha not in the table; an entry whose kind differs from its atlas |
+| `missing_distance_field_info` | a distance-field kind without `df` (bitmap or atlas) |
+| `invalid_distance_field_info` | `range_px`, `em_pixels` or `edge_value` out of range; `pad_px` with `2 * pad_px >= width` or `height`; `df` on a kind without a field |
+| `invalid_bitmap` | an invalid image; more than one layer, mip level or depth |
+| `atlas_rect_out_of_bounds` | an empty `rect` or `content`; `rect` past the page; `content` not inside `rect` |
+| `atlas_rect_overlap` | two `rect`s of one page share a pixel (only with `check_overlap`) |
+| `invalid_atlas_page` | a page extent of 0 or above the limit; an invalid, layered or mipped page image; a page whose extent or format differs from `page_extent` / page 0; an entry's `page` past the page count (without pixels: past `max_pages`); a policy whose padding fills the page or whose `max_pages` is 0 |
+| `duplicate_atlas_entry` | two entries with the same `RasterKey` (the message names both) |
+| `rotation_not_supported` | `AtlasPackPolicy::allow_rotate` is true |
+
+The existing values are reused: `invalid_font_id` (an entry or bitmap font id of 0), `invalid_scale` (`em_q6` 0, a bad inset),
+`invalid_custom_entry` (an empty or repeated key), `size_overflow` (bearing plus size past `int32`), `limit_exceeded`
+(too many pages or entries). Order of checks for an atlas: kind, page extent, `df`, custom keys, page and entry counts, each page,
+each entry in index order, duplicates, then (when requested) overlap.
+
+**Overlap** is checked per page on the reserved `rect`s with a sweep line: events are sorted by left edge (ends before starts at
+an equal x, because rectangles are half-open), and the rectangles crossing the sweep line are kept in an ordered set by top edge. While no overlap
+has been found those rectangles are pairwise disjoint in y, so a new rectangle only needs to be compared with its two neighbours. That
+is O(n log n) in time and O(n) in memory. It reports the first overlap the sweep meets (the later-starting entry and the earlier one it hits,
+both by index), deterministically; this is not necessarily the lowest index pair. `AtlasValidateOptions::check_overlap` is a required
+option: with it off, the other rules (bounds, duplicates, pages) are still checked.
+
+### Ownership and threading
+
+`GlyphBitmap`, `GlyphAtlas`, `GlyphAtlasEntry` and the rest are owning, copyable plain data: no pointer, no GPU type, no hidden
+cache. `GlyphAtlas::pages` owns its pixels and may be empty, so a pack plan without pixels is legal. `find` returns a pointer to the stored
+entry (nothing is copied), valid until the atlas is changed; it is a linear search, so an application with many lookups builds
+its own `std::unordered_map<RasterKey, std::size_t>` with the provided hash. Const reads and `validate` are thread-safe; writing needs
+external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
+
+### How other work plugs in
+
+- **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
+  an `AtlasPackPolicy` and returns a `GlyphAtlas`; it validates the result with `validate(GlyphAtlas)`. A packer needs no type change: pack
+  results are `entries` with `rect`/`content`, backend facts go into `custom`. Rotation needs a new, append-only field later.
+- **#344 (GPU glyph atlas)** uploads each `pages[i]` (an `ImageData`) with the existing Asset-Graphics image upload and samples with
+  `uvFromRect(entry.content, page_extent, inset)`. The `kind` and the `ImageData` format tell it the Vulkan format and the shader, `df` the shader constants.
+- **#527 (rasterization and decoding)** returns `GlyphBitmap` values and checks them with `validate(GlyphBitmap)`.
+- **#301 (shaping)** reports `GlyphKey` values; the renderer builds a `RasterKey` with `makeRasterKey(key, kind, em_pixels)` and calls
+  `GlyphAtlas::find`.
+
+### Not covered
+
+The packing algorithm, SDF/MSDF generation (#343), rasterization and font decoding (#527), GPU upload and glyph quads (#344), and shaping (#301). There
+is no atlas index type, no eviction or growth policy, no rotation, and no check that `padding` of entries matches an `AtlasPackPolicy`.
