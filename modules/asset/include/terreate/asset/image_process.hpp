@@ -7,8 +7,8 @@
 namespace terreate::asset {
 
 /// The failures that CPU image processing reports itself, shared by every
-/// processing function of Asset (`resizeImage` today; format and cubemap
-/// conversion are planned in #324). Failures of the input image are
+/// processing function of Asset (`resizeImage`, `convertImage`; cubemap
+/// conversion is planned in #324). Failures of the input image are
 /// `ImageDataError` (unchanged, from `validate`); a requested size beyond the
 /// `DecodeLimits` is `DecodeError::dimension_exceeded` or `pixel_count_exceeded`
 /// (unchanged, from `checkImageSize`); a size that does not fit `std::size_t` is
@@ -34,6 +34,19 @@ enum class ImageProcessError : std::uint8_t {
   /// A dimension above 2^30, or a size computation of the operation that does not
   /// fit `std::uint64_t`.
   size_overflow,
+  /// `ConvertOptions::format` is empty: Asset never chooses the target format.
+  format_not_selected,
+  /// A target format, interpretation or alpha mode is not an enumerator of its type.
+  invalid_target,
+  /// The target has more components than the source and `ConvertOptions::added_color` is
+  /// empty: Asset has no default for the added components.
+  fill_not_selected,
+  /// `ConvertOptions::added_color` is not an enumerator of `AddedColor`.
+  invalid_fill,
+  /// The conversion is not defined (between `normal_map` and another interpretation).
+  unsupported_conversion,
+  /// The result would be larger than `ConvertOptions::max_output_bytes`.
+  output_too_large,
 };
 
 /// The category of ImageProcessError codes (name "terreate.asset.image_process").
