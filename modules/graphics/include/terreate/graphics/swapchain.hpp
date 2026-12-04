@@ -182,6 +182,18 @@ struct SwapchainConfiguration {
 /// after the GPU has finished with its images (the caller owns that
 /// synchronization), and do not destroy the images. Acquire and present are in
 /// swapchain_frame.hpp; recreation is `recreateSwapchain` below.
+///
+/// Threading: no thread affinity. The Swapchain is externally synchronized, which is
+/// also what Vulkan requires of vkAcquireNextImageKHR, vkDestroySwapchainKHR and the
+/// `oldSwapchain` of vkCreateSwapchainKHR: acquire, present, creation with this
+/// Swapchain as `old_swapchain`, recreateSwapchain, move and destruction must not
+/// overlap on one Swapchain. The observers (configuration(), images(), owns(), generation(),
+/// lineage(), nativeHandle(), correlatedWith()) only read state fixed at creation and may
+/// overlap each other. retired() is different: createSwapchain and recreateSwapchain write
+/// the flag of the *old* Swapchain although they take it by `const` reference, so a
+/// `const Swapchain &` is not safe to read while a recreation that names it runs; the
+/// generation counter that makes identities unique is a process-wide atomic, so Swapchains
+/// may be created concurrently for different Surfaces without sharing anything else.
 class Swapchain final {
 public:
   Swapchain() = delete;

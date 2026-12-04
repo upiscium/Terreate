@@ -66,6 +66,14 @@ validatePipelineLayoutSetLayouts(std::span<const DescriptorSetLayoutDescription>
 /// Device does not change that native lifetime. All native observers are borrowed;
 /// never destroy their handles. Host synchronization and completion of GPU use
 /// are application-owned. No hidden waits, submission or shared ownership.
+///
+/// Threading: no thread affinity. Destruction and move are externally synchronized
+/// (vkDestroyPipelineLayout). The observers only read state fixed at creation. Using
+/// the layout as a parameter of recording or creation (recordBindDescriptorSets,
+/// recordPushConstants, pipeline creation) is a read: Vulkan marks only the command
+/// buffer (and its pool) as externally synchronized there, so one layout may be used
+/// by recorders on different threads that record into different pools (checked in the
+/// source, not tested). Terreate adds no lock and tracks no use.
 class PipelineLayout final {
 public:
   PipelineLayout() = delete;

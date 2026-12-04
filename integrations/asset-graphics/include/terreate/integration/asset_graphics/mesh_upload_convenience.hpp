@@ -155,6 +155,17 @@ struct MeshUploadResult {
 /// using the staging memory, the buffers and the helper objects, so none of
 /// them is destroyed: they are deliberately leaked (destroying them would be
 /// undefined) and the application should treat the device as lost or hung.
+///
+/// Threading: no thread affinity, no thread started, and it holds no lock. The creation of the
+/// fence, pool and buffers, the recording, the submit and the fence wait all run on the calling
+/// thread. The submit is the one call on `queue`, which Vulkan requires to be externally
+/// synchronized, and the helper cannot take the application's lock for it; an application that
+/// shares `queue` with other threads must therefore hold its queue lock for the whole call,
+/// including a wait of up to `timeout_ns`, or not call this helper while another thread submits
+/// to that queue. `allocator` is used as for createBuffer/createImage (externally synchronized by
+/// Terreate's rule). The list of leaked helpers after a timeout is a lock-free stack with
+/// an atomic head (one per upload kind, not shared between them): concurrent calls may push to it
+/// safely, nothing reads it, and nothing ever frees it.
 [[nodiscard]] auto uploadMeshBlocking(const graphics::Device &device,
                                       const graphics::Allocator &allocator, graphics::Queue queue,
                                       const asset::MeshData &mesh, std::uint64_t timeout_ns,

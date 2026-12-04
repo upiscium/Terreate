@@ -91,6 +91,9 @@ struct ImageDecodeRequest {
 /// a temporary, not a const object), like asset::ResourceResolverView. The target is called as
 /// `Result<ImageData>(const ImageDecodeRequest &)`; its errors are returned by the glTF decoder
 /// unchanged, and an exception is reported as GltfDecodeError::image_decoder_failed.
+///
+/// Threading: the target is called synchronously, one call at a time per decodeGltf call, on the
+/// thread that called decodeGltf; the view itself is a plain value with no shared state.
 class ImageDecoderView {
 private:
   using Callback = terreate::Result<asset::ImageData> (*)(const ImageDecodeRequest &, void *);
@@ -141,6 +144,7 @@ public:
 /// errors are returned by the glTF decoder unchanged and an exception is reported as
 /// GltfDecodeError::draco_decoder_failed. The Draco Adapter's `decodeDracoMesh` has exactly
 /// that signature, so the wrapping is a one-line callable (see the architecture page).
+/// Threading: as ImageDecoderView (synchronously, on the calling thread of decodeGltf).
 class DracoDecoderView {
 private:
   using Callback = terreate::Result<asset::CompressedMeshResult> (*)(
@@ -191,6 +195,7 @@ public:
 /// errors are returned by the glTF decoder unchanged and an exception is reported as
 /// GltfDecodeError::meshopt_decoder_failed. The meshoptimizer Adapter's `decodeMeshoptBuffer` has
 /// exactly that signature, so the wrapping is a one-line callable (see the architecture page).
+/// Threading: as ImageDecoderView (synchronously, on the calling thread of decodeGltf).
 class MeshoptDecoderView {
 private:
   using Callback =
@@ -400,6 +405,14 @@ enum class GltfDecodeError : std::uint8_t {
 /// `asset::ImageDataError`, `asset::MeshDataError` or `asset::ModelDataError`. The function is
 /// thread-safe: it uses no global state; `input.bytes` must stay alive and unchanged during the
 /// call (the result owns everything and does not borrow it).
+///
+/// Callables and threads: the resolver, the image decoder, the Draco decoder and the meshopt
+/// decoder are each called synchronously, one call at a time, on the thread that called
+/// decodeGltf (this repository starts no thread, and one call decodes sequentially), and none of
+/// them is called after decodeGltf returns. "No global state" holds per call: two concurrent
+/// decodeGltf calls that are given the same bound target call that target concurrently, and then
+/// the target must be safe for that. An exception thrown by a callable is caught and reported as
+/// the matching error (std::bad_alloc becomes GltfDecodeError::out_of_memory).
 [[nodiscard]] auto
 decodeGltf(const asset::DecodeInput &input, asset::ResourceResolverView resolver = {},
            ImageDecoderView image_decoder = {}, const GltfDecodeOptions &options = {},
