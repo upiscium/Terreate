@@ -68,7 +68,7 @@ the application's resolver returned (shaderc then uses the identity as the `sour
   (`a.glsl` includes itself) ends at `max_include_depth` this way, the hook having been called at most depth plus the fallback
   retries times.
 * An exception in the application's resolver is turned into `include_failed` by the session; the includer itself catches
-  everything (nothing is thrown through shaderc's C interface).
+  every exception (nothing is thrown through shaderc's C interface).
 
 ### Backend options (the documented subset)
 

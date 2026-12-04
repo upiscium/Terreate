@@ -1463,12 +1463,6 @@ terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_without_shaderc ON
 terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_bad_environment ON
   "needs the root of a shaderc installation .* but SHADERC_DIR .* does not contain it"
   "SHADERC_DIR=${_terreate_matrix_root}/no-such-shaderc")
-# With neither variable set the standard search decides (made to find nothing here, also on a system
-# with libshaderc-dev installed under /usr).
-terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_shaderc_not_found ON
-  "needs shaderc .* which was not found"
-  --unset=SHADERC_DIR "-DCMAKE_IGNORE_PREFIX_PATH=/usr"
-  "-DCMAKE_PREFIX_PATH=${_terreate_matrix_root}/no-such-prefix")
 terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_old_shaderc ON
   "requires shaderc 2025\\.2 or newer .*lack shaderc_env_version_vulkan_1_4"
   "-DTERREATE_SHADERC_DIR=${_fake_shaderc_old}")

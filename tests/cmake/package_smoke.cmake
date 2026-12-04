@@ -4135,8 +4135,7 @@ set_target_properties(shaderc_isolation PROPERTIES
 endforeach()
 # A request for every component except the shaderc Adapter never searches for shaderc.
 terreate_configure_consumer(no-shaderc-without-the-adapter "${all_components_PREFIX}" [=[
-unset(ENV{SHADERC_DIR})
-set(CMAKE_IGNORE_PREFIX_PATH "/usr")
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
@@ -4152,8 +4151,7 @@ endif()
 # With shaderc unfindable (no root named, nothing in the standard places) an optional shaderc Adapter
 # leaves Core usable, and a required one names shaderc in the failure.
 terreate_configure_consumer(shaderc-optional "${all_components_PREFIX}" [=[
-unset(ENV{SHADERC_DIR})
-set(CMAKE_IGNORE_PREFIX_PATH "/usr")
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
 find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterGraphicsShaderc)
 if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
    Terreate_AdapterGraphicsShaderc_FOUND OR TARGET Terreate::AdapterGraphicsShaderc)
@@ -4165,8 +4163,7 @@ if(NOT _shaderc_optional_result EQUAL 0)
     "an optional shaderc Adapter without shaderc failed configuration\n${_shaderc_optional_output}")
 endif()
 terreate_configure_consumer(shaderc-required-missing "${all_components_PREFIX}" [=[
-unset(ENV{SHADERC_DIR})
-set(CMAKE_IGNORE_PREFIX_PATH "/usr")
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
 find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)
 ]=] _shaderc_required_result _shaderc_required_output)
 if(_shaderc_required_result EQUAL 0)

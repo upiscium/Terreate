@@ -749,7 +749,7 @@ if(_Terreate_adapter_graphics_shaderc_built AND _Terreate_graphics_available AND
     if(DEFINED TERREATE_SHADERC_DIR AND NOT "${TERREATE_SHADERC_DIR}" STREQUAL "")
       list(APPEND _Terreate_shaderc_roots "${TERREATE_SHADERC_DIR}")
     endif()
-    if(DEFINED ENV{SHADERC_DIR} AND NOT "$ENV{SHADERC_DIR}" STREQUAL "")
+    if(NOT _Terreate_shaderc_roots AND DEFINED ENV{SHADERC_DIR} AND NOT "$ENV{SHADERC_DIR}" STREQUAL "")
       list(APPEND _Terreate_shaderc_roots "$ENV{SHADERC_DIR}")
     endif()
     if(_Terreate_shaderc_roots)
@@ -759,8 +759,9 @@ if(_Terreate_adapter_graphics_shaderc_built AND _Terreate_graphics_available AND
         HINTS ${_Terreate_shaderc_roots} PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
         NO_DEFAULT_PATH NO_CACHE)
     endif()
-    # No root named (or it holds nothing): the standard search, like Debian's libshaderc-dev.
-    if(NOT _Terreate_shaderc_include_dir_found OR NOT _Terreate_shaderc_library_found)
+    # No root named: the standard search, like Debian's libshaderc-dev. A named root that holds nothing
+    # is not replaced by it (the same rule as the build).
+    if(NOT _Terreate_shaderc_roots)
       find_path(_Terreate_shaderc_include_dir_found NAMES shaderc/shaderc.hpp NO_CACHE)
       find_library(_Terreate_shaderc_library_found NAMES shaderc_shared shaderc NO_CACHE)
     endif()

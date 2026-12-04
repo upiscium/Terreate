@@ -6,7 +6,7 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -14,7 +14,9 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -272,7 +274,7 @@ public:
                                      std::size_t include_depth) override {
     try {
       return include(requested_source, type, requesting_source, include_depth);
-    } catch (const std::exception &) {
+    } catch (...) {
       keep(terreate::Error{make_error_code(ShaderCompileError::allocation_failed),
                            std::string{operation_compile}, "an include ran out of memory"});
       return failure("the include could not be handled");
@@ -522,7 +524,8 @@ terreate::Result<ShaderCompileResult> compileChecked(const shaderc::Compiler &co
   options.SetOptimizationLevel(optimizationLevel(request.optimization));
   for (const auto &macro : request.macros) {
     const std::string_view value = macro.value.value_or(std::string_view{});
-    options.AddMacroDefinition(macro.name.data(), macro.name.size(), value.data(), value.size());
+    options.AddMacroDefinition(macro.name.data(), macro.name.size(),
+                               value.empty() ? "" : value.data(), value.size());
   }
   auto reports = applyBackendOptions(options, request);
 

@@ -179,7 +179,8 @@ struct RecordingSink {
 
 // --- SPIR-V checks ------------------------------------------------------------------------------
 /// The words are a SPIR-V binary (header check) of the version asked for, and, when the reflection
-/// Adapter is built, a valid module (its validator gate runs first).
+/// Adapter is built, a valid module (its validator gate runs first). Without it only the header and
+/// the version are checked here; the ShaderModule of the gpu mode is the other check.
 bool checkSpirv(const ShaderCompileResult &result, std::uint32_t expected_version_word,
                 const char *what) {
   const auto binary = result.spirv();
