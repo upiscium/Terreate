@@ -79,6 +79,17 @@ pointer used during creation; the configuration copy clears it).
 What the library does for an external object: nothing beyond the stated checks. It does not
 destroy it (unless adopted), extend its lifetime, track its state or its GPU use.
 
+## CPU-only Asset data
+
+Asset values hold no native object, so the table below is about memory, not destruction
+([Asset](asset.md#font-and-glyph-data-contracts-342)).
+
+| Type | Kind | Who keeps what alive |
+| --- | --- | --- |
+| Font: `FontFace`, `FontSet`, `GlyphMetrics`, `FontCoverage`, `FontMetrics`, `FontId`, `GlyphId`, `GlyphKey` | Owning, copyable plain data | Nothing outside the value: no pointer into font bytes, no backend object. Const reads are thread-safe. |
+| Font: `FontSource` | Borrowed view (`std::span<const std::byte>` plus identity) | The caller keeps the bytes alive for the parse call; nothing derived from it retains them. |
+| Font: `FallbackSelector` | Borrowed, non-owning type-erased view of an application callable | The caller keeps the callable alive for as long as the selector is used. |
+
 ## Move-only RAII is the default
 
 A new owning type is a move-only RAII value whose destructor releases exactly once. The reasons

@@ -8,6 +8,20 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU font and glyph data contracts (#342, part 1 of 2)**: `<terreate/asset/font.hpp>` adds `FontId`, `GlyphId` and
+  `GlyphKey` (strong ids, ordering, `std::hash`), `FontUnits`, `FontMetrics`, `FontScale`, `FontContainer`, the borrowed
+  `FontSource`, `FontFlags`, `FontCoverage` (sorted non-overlapping `CodepointRange` list, `covers`), the owning `FontFace`,
+  `GlyphMetrics` (font units, top-left origin, y down) and `FontSet` (faces plus a flat fallback chain). `validate` for
+  `FontFace`, `FontSet`, `GlyphMetrics`, `FontScale` and `FontCoverage` reports the first violation and never repairs;
+  limits are explicit (`FontLimits`, `defaultFontLimits()`). `fontUnitsToPixels` / `fontUnitsToPixelsRounded` convert with
+  IEEE binary64 and round half up. Fallback is the application's: a non-owning `FallbackSelector::bind(callable)` view, plus
+  the reference `selectFallbackByCoverage` (requested face, then the chain in order). `FontError` (category
+  `terreate.asset.font`): `invalid_font_id`, `zero_units_per_em`, `invalid_font_metrics`, `invalid_coverage`,
+  `invalid_fallback_chain`, `glyph_out_of_range`, `invalid_glyph_metrics`, `invalid_scale`, `invalid_custom_entry`,
+  `size_overflow`, `invalid_glyph_count`, `limit_exceeded`, `selector_not_bound`, `no_font_covers_codepoint`. No Vulkan,
+  Graphics or third-party include; font parsing (#527), shaping (#301), SDF (#343), GPU (#344) and the atlas types (part 2)
+  are not included. Tests: `asset.font`.
+
 - **CPU cubemap conversion (#324, step 3 of 3)**: `<terreate/asset/image_cube.hpp>` adds `CubeFace` (the Vulkan order
   `+X -X +Y -Y +Z -Z`, layer `6c + f`), `cubeFaceCoordinate` / `cubeDirection` (the Vulkan cube face selection, ties prefer
   x, y, z), `CubeLayout` (`cross_horizontal`, `cross_vertical` with `-Z` rotated by 180 degrees, `strip_horizontal`,

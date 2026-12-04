@@ -103,7 +103,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -254,7 +254,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode font compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -1967,6 +1967,7 @@ terreate_build_consumer(core_only_runtime "${core_only_PREFIX}" Core
 terreate_package_configure_and_install(asset_only OFF OFF ON)
 set(_asset_source [=[
 #include <terreate/asset/decode.hpp>
+#include <terreate/asset/font.hpp>
 #include <terreate/asset/image_convert.hpp>
 #include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
@@ -2083,6 +2084,28 @@ int main() {
   if (no_filter ||
       no_filter.error().code() != asset::make_error_code(asset::ImageProcessError::filter_not_selected))
     return 40;
+  // #342: an installed FontSet validates, the reference fallback selects the second face for a
+  // code point only it covers, and a zero face id is refused with the named category.
+  asset::FontFace latin;
+  latin.id = {1};
+  latin.units = {1000};
+  latin.glyph_count = 2;
+  latin.coverage.ranges = {{0x20, 0x7E}};
+  asset::FontFace kana = latin;
+  kana.id = {2};
+  kana.coverage.ranges = {{0x3040, 0x309F}};
+  asset::FontSet fonts;
+  fonts.faces = {latin, kana};
+  fonts.fallback_chain = {{2}};
+  if (!asset::validate(fonts, asset::defaultFontLimits())) return 41;
+  const auto chosen = asset::selectFallbackByCoverage(0x3042, {1}, fonts);
+  if (!chosen || chosen->value != 2) return 42;
+  const auto scaled = asset::fontUnitsToPixelsRounded(500, latin.units, {.em_pixels = 16.0F});
+  if (!scaled || *scaled != 8) return 43;
+  latin.id = {};
+  const auto no_id = asset::validate(latin, asset::defaultFontLimits());
+  if (no_id || no_id.error().code() != asset::make_error_code(asset::FontError::invalid_font_id))
+    return 44;
   // #276 part 2: an installed ModelData with a two-node hierarchy validates, and
   // a cycle is reported with the named category.
   asset::ModelData model;
