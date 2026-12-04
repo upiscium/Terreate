@@ -1009,7 +1009,7 @@ int main() {
         no_backend_as_error.error().code() != make_error_code(ShaderCompileError::no_backend) ||
         source_error_result.succeeded)
       return 99;
-    if (make_error_code(ShaderCompileError::compile_failed).value() != 10) return 100;
+    if (make_error_code(ShaderCompileError::compile_failed).value() != 11) return 100;
   }
 
   using terreate::graphics::PipelineLayout;

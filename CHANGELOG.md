@@ -45,7 +45,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 - **Shader compiler contract (#261, #521)**: the caller can choose how a **source error** is returned. New
   `ShaderCompileRequest::source_error_policy` (`ShaderSourceErrorPolicy::in_result`, the default and every earlier behavior, or
-  `as_error`), new `ShaderCompileError::compile_failed` (value 10, appended) whose detail is the first error diagnostic with its
+  `as_error`), new `ShaderCompileError::compile_failed` (value 11, appended) whose detail is the first error diagnostic with its
   location and the counts, and a fourth, defaulted parameter of `compileShader`, `ShaderCompileResult *source_error_result`, that
   receives the complete result when the policy turns a source error into an error (diagnostics are still forwarded to the sink in
   both modes). `compileShader` applies it for every backend; a backend never returns `compile_failed`. The contract page also now says
