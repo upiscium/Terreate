@@ -32,7 +32,8 @@ namespace terreate::graphics {
 /// The rule that separates them from compile diagnostics: an error in the SHADER SOURCE (syntax,
 /// types, a missing `#include` target) is a normal ShaderCompileResult with `succeeded == false`,
 /// error diagnostics and no SPIR-V. A failure of the request, the limits, the adapter or the
-/// backend itself is a Result error with one of these codes.
+/// backend itself is a Result error with one of these codes. The one exception is chosen by the
+/// caller: with ShaderSourceErrorPolicy::as_error a source error is returned as `compile_failed`.
 enum class ShaderCompileError : std::uint8_t {
   /// The request is malformed (empty source or name, bad entry point, bad macro, ...).
   invalid_request = 1,
@@ -58,6 +59,11 @@ enum class ShaderCompileError : std::uint8_t {
   no_backend,
   /// Memory for the request, the result or a copy of it could not be allocated.
   allocation_failed,
+  /// The shader source did not compile and the request chose ShaderSourceErrorPolicy::as_error.
+  /// Only compileShader returns it (never a backend: a backend that returns it is wrapped as
+  /// backend_failure). The detail names the first error diagnostic and the counts; the full
+  /// result is reachable through compileShader's `source_error_result` argument.
+  compile_failed,
 };
 
 /// The category of ShaderCompileError codes (name "terreate.graphics.shader_compiler").
@@ -199,6 +205,20 @@ struct ShaderCompileLimits {
   std::size_t max_diagnostics = 256;
 };
 
+/// What compileShader does with an error in the SHADER SOURCE (a syntax or type error, a missing
+/// `#include` target). The default keeps the contract's rule: a source error is plain data.
+enum class ShaderSourceErrorPolicy : std::uint8_t {
+  /// A source error is a ShaderCompileResult value with `succeeded == false`, error
+  /// diagnostics and no SPIR-V (the default).
+  in_result = 0,
+  /// A source error is a Result error `ShaderCompileError::compile_failed` whose detail
+  /// summarizes the first error diagnostic ("source:line:column: message") and the counts. The
+  /// diagnostics are still forwarded to the sink, and the complete result is still reachable
+  /// through the `source_error_result` argument of compileShader. A succeeded compile (warnings
+  /// included) is unaffected.
+  as_error,
+};
+
 /// A compile request. Everything it points to is borrowed for the duration of the call only: a
 /// backend must not keep a pointer into it, and the result owns all its data.
 struct ShaderCompileRequest {
@@ -221,6 +241,10 @@ struct ShaderCompileRequest {
   /// Forwarded untouched, in order.
   std::span<const ShaderBackendOption> backend_options{};
   ShaderCompileLimits limits{};
+  /// How compileShader returns a source error (see ShaderSourceErrorPolicy). It applies to every
+  /// backend and a backend never sees a different behavior; a direct call of
+  /// ShaderCompilerView::compile is unaffected.
+  ShaderSourceErrorPolicy source_error_policy = ShaderSourceErrorPolicy::in_result;
 };
 
 /// Views the bytes of a string (for example GLSL text) as a shader source.
@@ -424,10 +448,17 @@ std::size_t emitShaderCompileDiagnostics(terreate::DiagnosticSinkView sink,
 /// calls the backend (an exception becomes ShaderCompileError::backend_failure, or
 /// allocation_failed for std::bad_alloc), validates the result, caps its diagnostics at
 /// `limits.max_diagnostics` (errors first, order kept), and forwards them to `sink` when it is
-/// bound. A source error is a Result value with `succeeded == false`. Creates nothing on a GPU
-/// and never reads a file.
+/// bound. Creates nothing on a GPU and never reads a file.
+///
+/// A source error is a Result value with `succeeded == false`, unless
+/// `request.source_error_policy` is `as_error`: then it is a `compile_failed` Result error (after
+/// the diagnostics were forwarded to `sink`), and when `source_error_result` is not null the
+/// complete result (diagnostics, includes, options, backend; no SPIR-V) is moved into it so that
+/// no data is lost. `*source_error_result` is left untouched in every other case (a succeeded
+/// compile, another error, the `in_result` policy).
 [[nodiscard]] auto compileShader(ShaderCompilerView compiler, const ShaderCompileRequest &request,
-                                 terreate::DiagnosticSinkView sink = {})
+                                 terreate::DiagnosticSinkView sink = {},
+                                 ShaderCompileResult *source_error_result = nullptr)
     -> terreate::Result<ShaderCompileResult>;
 
 } // namespace terreate::graphics

@@ -208,6 +208,10 @@ struct FakeCompiler {
       state.hard_error.emplace(make_error_code(ShaderCompileError::include_failed), "fake",
                                "wrong code");
       state.stop = true;
+    } else if (line == "fail_compile_failed") {
+      state.hard_error.emplace(make_error_code(ShaderCompileError::compile_failed), "fake",
+                               "a backend may not return this");
+      state.stop = true;
     } else if (line == "fail_named") {
       state.hard_error.emplace(make_error_code(ShaderCompileError::unsupported_target), "fake",
                                "no such target");
@@ -655,6 +659,91 @@ void sourceErrorVersusBackendFailure() {
              "the backend declines the language");
 }
 
+void sourceErrorPolicy() {
+  FakeCompiler fake;
+  const auto view = ShaderCompilerView::bind(fake);
+  RecordingSink recorder;
+  const auto sink = terreate::DiagnosticSinkView::bind(recorder);
+  auto request = requestFor("warning careful\nerror undeclared identifier\nnote hint\n");
+
+  // The default policy is in_result: unchanged behavior, a failed result value.
+  check(request.source_error_policy == ShaderSourceErrorPolicy::in_result,
+        "the default policy is in_result");
+  auto in_result = compileShader(view, request);
+  check(in_result && !in_result->succeeded && in_result->errorCount() == 1,
+        "in_result: a source error is a failed result value");
+
+  // as_error: a compile_failed Result error whose detail summarizes the first error.
+  request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  auto as_error = compileShader(view, request, sink);
+  if (failedWith(as_error, ShaderCompileError::compile_failed, "as_error: compile_failed")) {
+    check(contains(as_error.error().detail(), "shader.glsl:2:1: undeclared identifier") &&
+              contains(as_error.error().detail(), "1 error(s), 1 warning(s)"),
+          "as_error: the detail names the first error with its location and the counts");
+    check(as_error.error().context() == "compileShader", "as_error: the operation is named");
+  }
+  check(recorder.events.size() == 3, "as_error: the diagnostics are still forwarded to the sink");
+
+  // The full result is reachable through the out argument, and nothing else touches it.
+  ShaderCompileResult kept;
+  recorder.events.clear();
+  as_error = compileShader(view, request, sink, &kept);
+  failedWith(as_error, ShaderCompileError::compile_failed, "as_error with an out result");
+  check(!kept.succeeded && kept.spirv_words.empty() && kept.diagnostics.size() == 3 &&
+            kept.errorCount() == 1 && kept.backend.name == "fake-compiler" &&
+            !kept.options.empty() && recorder.events.size() == 3,
+        "as_error: the complete result is moved into the out argument");
+  ShaderCompileResult untouched;
+  untouched.backend.name = "marker";
+  auto ok = compileShader(view, requestFor("warning w\nemit\n"), sink, &untouched);
+  check(ok && ok->succeeded && untouched.backend.name == "marker",
+        "a succeeded compile leaves the out argument alone");
+  request.source_error_policy = ShaderSourceErrorPolicy::in_result;
+  in_result = compileShader(view, request, sink, &untouched);
+  check(in_result && !in_result->succeeded && untouched.backend.name == "marker",
+        "the in_result policy leaves the out argument alone");
+
+  // A succeeded compile with the as_error policy, warnings included, is still a value.
+  auto success_request = requestFor("warning w\nemit\n");
+  success_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  ok = compileShader(view, success_request);
+  check(ok && ok->succeeded && ok->diagnostics.size() == 1, "as_error: a warning is not an error");
+
+  // The other failures keep their codes; the summary of a located include error.
+  success_request = requestFor("fail_named\n");
+  success_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  failedWith(compileShader(view, success_request, sink, &untouched),
+             ShaderCompileError::unsupported_target, "as_error: a backend error keeps its code");
+  check(untouched.backend.name == "marker", "another error leaves the out argument alone");
+  success_request = requestFor("note only\n");
+  success_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  auto synthesized = compileShader(view, success_request);
+  if (failedWith(synthesized, ShaderCompileError::compile_failed, "a synthesized error"))
+    check(contains(synthesized.error().detail(), "1 error(s)"), "the synthesized error is counted");
+
+  auto wrapped_request = requestFor("fail_compile_failed\n");
+  wrapped_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  failedWith(compileShader(view, wrapped_request), ShaderCompileError::backend_failure,
+             "a backend cannot return compile_failed: it is wrapped");
+  // An invalid policy value is an invalid request, and a backend cannot return compile_failed.
+  auto bad = requestFor("emit\n");
+  bad.source_error_policy = rawEnum<ShaderSourceErrorPolicy>(7);
+  failedWith(compileShader(view, bad), ShaderCompileError::invalid_request,
+             "an unknown source error policy");
+
+  // A very long message is cut in the summary and kept whole in the result.
+  const std::string long_text = "error " + std::string(2000, 'x') + "\n";
+  auto long_request = requestFor(long_text);
+  long_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+  ShaderCompileResult full;
+  auto long_error = compileShader(view, long_request, {}, &full);
+  if (failedWith(long_error, ShaderCompileError::compile_failed, "long message")) {
+    check(long_error.error().detail().size() < 700, "the summary is bounded");
+    check(full.diagnostics.size() == 1 && full.diagnostics[0].message.size() == 2000,
+          "the full message stays in the result");
+  }
+}
+
 void exceptionMapping() {
   FakeCompiler fake;
   const auto view = ShaderCompilerView::bind(fake);
@@ -1049,7 +1138,7 @@ void errorCategory() {
   const auto code = make_error_code(ShaderCompileError::include_failed);
   check(std::string_view{code.category().name()} == "terreate.graphics.shader_compiler",
         "category name");
-  for (int value = 1; value <= static_cast<int>(ShaderCompileError::allocation_failed); ++value)
+  for (int value = 1; value <= static_cast<int>(ShaderCompileError::compile_failed); ++value)
     check(!code.category().message(value).empty() &&
               code.category().message(value) != "unknown shader compile error",
           "every error has a message");
@@ -1062,6 +1151,7 @@ int cpuTest() {
   unboundAndSuccess();
   requestValidation();
   sourceErrorVersusBackendFailure();
+  sourceErrorPolicy();
   exceptionMapping();
   includes();
   optionsForwarding();
