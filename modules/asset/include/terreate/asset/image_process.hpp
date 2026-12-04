@@ -7,8 +7,8 @@
 namespace terreate::asset {
 
 /// The failures that CPU image processing reports itself, shared by every
-/// processing function of Asset (`resizeImage`, `convertImage`; cubemap
-/// conversion is planned in #324). Failures of the input image are
+/// processing function of Asset (`resizeImage`, `convertImage` and the cubemap functions of
+/// `image_cube.hpp`). Failures of the input image are
 /// `ImageDataError` (unchanged, from `validate`); a requested size beyond the
 /// `DecodeLimits` is `DecodeError::dimension_exceeded` or `pixel_count_exceeded`
 /// (unchanged, from `checkImageSize`); a size that does not fit `std::size_t` is
@@ -47,6 +47,16 @@ enum class ImageProcessError : std::uint8_t {
   unsupported_conversion,
   /// The result would be larger than `ConvertOptions::max_output_bytes`.
   output_too_large,
+  /// The layer count (or the number of face images) of a cube is not a positive multiple of 6.
+  invalid_cube_layers,
+  /// A cube face is not square.
+  cube_not_square,
+  /// The extent of an image does not match the requested `CubeLayout`, or the layout value is
+  /// not an enumerator.
+  invalid_layout,
+  /// The face images of a list differ in format, interpretation, alpha mode or extent, or have
+  /// more than one layer or a depth above 1.
+  face_mismatch,
 };
 
 /// The category of ImageProcessError codes (name "terreate.asset.image_process").

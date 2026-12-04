@@ -1441,6 +1441,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.image_convert: image-convert=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.image_convert: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_image_cube_tests tests/test_asset_image_cube.cpp)
+    target_link_libraries(terreate_asset_image_cube_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_image_cube_tests)
+    add_test(NAME asset.image_cube COMMAND terreate_asset_image_cube_tests)
+    set_tests_properties(asset.image_cube PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.image_cube: image-cube=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.image_cube: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_primitives_tests tests/test_asset_primitives.cpp)
     target_link_libraries(terreate_asset_primitives_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_primitives_tests)

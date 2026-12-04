@@ -8,6 +8,18 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU cubemap conversion (#324, step 3 of 3)**: `<terreate/asset/image_cube.hpp>` adds `CubeFace` (the Vulkan order
+  `+X -X +Y -Y +Z -Z`, layer `6c + f`), `cubeFaceCoordinate` / `cubeDirection` (the Vulkan cube face selection, ties prefer
+  x, y, z), `CubeLayout` (`cross_horizontal`, `cross_vertical` with `-Z` rotated by 180 degrees, `strip_horizontal`,
+  `strip_vertical`) with byte-exact `facesToCube` / `cubeToFaces` (also a list of face images; cube arrays; unused cross
+  cells are zero), and the resampling `equirectangularToCube` / `cubeToEquirectangular` (centre of the panorama is `+Z`, `+X`
+  to its right, `+Y` up): one sample per output pixel centre, the explicit `ResizeFilter` point-evaluated without area
+  scaling (required, no default), longitude wraps and latitude clamps in the panorama, taps beyond a face edge read the
+  neighbouring face (a documented 24-entry table; a corner tap is the mean of two texels), float data never clamped. Errors:
+  `invalid_cube_layers`, `cube_not_square`, `invalid_layout`, `face_mismatch` added to `ImageProcessError`. No libm: `sin`,
+  `cos` and `atan2` are series in the private math header. Environment filtering (IBL, #290) is not part of it. Tests:
+  `asset.image_cube` (golden hashes, seam continuity, round trips).
+
 - **CPU image format conversion (#324, step 2 of 3)**: `<terreate/asset/image_convert.hpp>` adds
   `asset::convertImage(image, ConvertOptions) -> Result<ImageData>`. The target `format` is required (`format_not_selected`);
   `interpretation` and `alpha` default to keeping the source value (metadata preserved, never guessed). Rules: unorm width

@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize and format conversion (#324)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -526,8 +526,7 @@ and that every output validates.
 ### CPU image processing (#324)
 
 Besides `generateMipChain`, Asset has an explicit, CPU-only family of image processing functions. Step 1 of #324 is
-`resizeImage` ([below](#image-resize-324)), step 2 is `convertImage` ([format conversion](#format-conversion-324)); cubemap
-face/environment conversion is planned in #324 and not implemented ([cubemap conversion](#cubemap-conversion-planned-in-324-not-implemented)). They share one model, so that the second and
+`resizeImage` ([below](#image-resize-324)), step 2 is `convertImage` ([format conversion](#format-conversion-324)) and step 3 is cubemap face/environment conversion ([cubemap conversion](#cubemap-conversion-324)). They share one model, so that the second and
 third function look like the first.
 
 - **Value semantics.** A processing function takes `const ImageData &` and an options struct and returns
@@ -548,7 +547,8 @@ third function look like the first.
 - **Errors.** `ImageProcessError` (`<terreate/asset/image_process.hpp>`, category `terreate.asset.image_process`) names the
   failures that belong to processing: `invalid_extent`, `invalid_filter`, `filter_not_selected`, `unsupported_format`,
   `unsupported_volume`, `intermediate_too_large`, `size_overflow`, and for format conversion `format_not_selected`,
-  `invalid_target`, `fill_not_selected`, `invalid_fill`, `unsupported_conversion`, `output_too_large`. Everything else keeps its own category, unchanged: an
+  `invalid_target`, `fill_not_selected`, `invalid_fill`, `unsupported_conversion`, `output_too_large`, and for cubemap conversion `invalid_cube_layers`, `cube_not_square`,
+  `invalid_layout`, `face_mismatch`. Everything else keeps its own category, unchanged: an
   invalid input is its `ImageDataError`, an excessive requested size is `DecodeError::dimension_exceeded` or
   `pixel_count_exceeded` (the limits of `DecodeLimits`, checked with `checkImageSize`) and a result that does not fit
   `std::size_t` is `ImageDataError::size_overflow` (from `packedLayout`). All size checks run before the result or any
@@ -673,7 +673,7 @@ assumes:
    code; nothing is reordered, vectorized across a sum, or run in parallel.
 2. **Double accumulation**, with IEEE binary64 basic operations only (`+ - * /`, `sqrt`, `floor`, `frexp`,
    `ldexp`), which are exactly specified.
-3. **No libm transcendental functions** in `resizeImage` and `convertImage` (one shared private header, `image_math.hpp`): `sin` (Lanczos), `pow` (sRGB transfer function) and `log`/`exp`
+3. **No libm transcendental functions** in `resizeImage`, `convertImage` and the cubemap functions (one shared private header, `image_math.hpp`): `sin` (Lanczos), `pow` (sRGB transfer function) and `log`/`exp`
    are implemented with fixed series of basic operations in the source, because the results of the library functions may
    differ in the last bit between C libraries. (`generateMipChain` still calls `std::pow`; it is not changed here.) The
    series are accurate to about 1e-15 relative; accuracy matters less than that they are identical everywhere.
@@ -819,15 +819,222 @@ above (8 -> 16 -> 8, 8 -> float -> 8, 16 -> float -> 16 for all 65536 values, sR
 (8/16-bit, float, sRGB, with a simultaneous interpretation change, alpha 0 and 255), normal maps, layers, mip levels, padded
 pitches and slices, metadata, identity copies including NaN payloads, every error, and the golden hashes.
 
-### Cubemap conversion (planned in #324, not implemented)
+### Cubemap conversion (#324)
 
-Design note for step 3 of #324; nothing here exists yet. A cube map stays "a 2D image with a multiple of 6 layers" (layer
-order +X, -X, +Y, -Y, +Z, -Z, as `ImageData` and Vulkan define it). The conversion functions will follow the model above:
-a cross/strip/list of faces <-> six layers (pure rearrangement, with documented per-face orientation: texture rows top
-first, the Vulkan cube face coordinate convention), and an equirectangular image <-> cube faces (a resampling step that
-takes an explicit `ResizeFilter`; no default) with a documented sample-direction convention and, for the float formats, no
-clamping. Environment *filtering* (irradiance, prefiltered specular) is not part of this proposal. Open questions are
-listed in the pull request of step 1.
+`<terreate/asset/image_cube.hpp>`: conversions between the layouts of a cube map, and between a cube map and an
+equirectangular (latitude-longitude) panorama. A cube map stays what `ImageData` says it is: **a 2D image with a multiple of 6
+layers**, layer `c * 6 + f` being face `f` of cube `c` (a cube array has several cubes; the compressed upload documents
+the same order). The functions follow the [model above](#cpu-image-processing-324): new, tightly packed, validated images, the
+input only read, no default for anything that is a policy.
+
+```cpp
+#include <terreate/asset/image_cube.hpp>
+
+namespace asset = terreate::asset;
+
+// A horizontal cross image (4N x 3N) -> a cube of six N x N layers, byte for byte.
+auto cube = terreate::unwrap(asset::facesToCube(cross, asset::CubeLayout::cross_horizontal));
+// A panorama -> a cube, then back; the filter is the application's choice.
+auto faces = terreate::unwrap(asset::equirectangularToCube(
+    panorama, {.face_size = 512, .filter = asset::ResizeFilter::lanczos3}));
+auto pano = terreate::unwrap(asset::cubeToEquirectangular(
+    faces, {.width = 2048, .height = 1024, .filter = asset::ResizeFilter::catmull_rom}));
+```
+
+**Face order and orientation: the Vulkan convention.** Faces are `+X, -X, +Y, -Y, +Z, -Z` = layers 0..5 (`CubeFace`).
+Image rows run top to bottom, columns left to right; the pixel `(x, y)` of an `N x N` face has its centre at
+`u = (x + 0.5) / N`, `v = (y + 0.5) / N`. The direction `(rx, ry, rz)` selects the face of its largest component and the
+position by the cube map face selection of the Vulkan specification (`cubeFaceCoordinate` computes it, `cubeDirection`
+inverts it):
+
+| Face | selected when | `sc` | `tc` | `ma` |
+| --- | --- | --- | --- | --- |
+| `+X` | `rx` largest, `rx >= 0` | `-rz` | `-ry` | `rx` |
+| `-X` | `rx` largest, `rx < 0` | `+rz` | `-ry` | `rx` |
+| `+Y` | `ry` largest, `ry >= 0` | `+rx` | `+rz` | `ry` |
+| `-Y` | `ry` largest, `ry < 0` | `+rx` | `-rz` | `ry` |
+| `+Z` | `rz` largest, `rz >= 0` | `+rx` | `-ry` | `rz` |
+| `-Z` | `rz` largest, `rz < 0` | `-rx` | `-ry` | `rz` |
+
+    u = (sc / |ma| + 1) / 2        v = (tc / |ma| + 1) / 2
+
+"Largest" is by magnitude; **ties prefer x, then y, then z** (the Vulkan specification leaves ties open; this is the rule
+here). The inverse, for `sc = 2u - 1`, `tc = 2v - 1`: `+X (1, -tc, -sc)`, `-X (-1, -tc, sc)`, `+Y (sc, 1, tc)`,
+`-Y (sc, -1, -tc)`, `+Z (sc, -tc, 1)`, `-Z (-sc, -tc, -1)`. The side faces `+X -X +Z -Z` have `+Y` at the top of the image;
+the view is left-handed (looking at `+Z`, `+X` is on the right), as in Vulkan, OpenGL and KTX2. Hand-computed examples (all in
+the test): `(1, 0.5, -0.5)` is `+X` at `u = 0.75, v = 0.25`; `(0.5, -0.25, -2)` is `-Z` at `u = 0.375, v = 0.5625`;
+`(1, 1, 1)` is `+X` at `(0, 0)`; the zero vector and non-finite directions have no face (`nullopt`).
+
+#### Layouts (pure rearrangement)
+
+`facesToCube(image, layout)`, `facesToCube(span<ImageData>)` (a list of separate faces), `cubeToFaces(cube, layout)` and
+`cubeToFaces(cube) -> vector<ImageData>` move pixels without reading them: **byte-exact**, no filtering, no conversion, every
+`PixelFormat`. Each face keeps the orientation of its layer: it is copied as it is, with one exception below. Cells (column,
+row, counted from the top left; `N` is the face size):
+
+| `CubeLayout` | Extent | Cells |
+| --- | --- | --- |
+| `cross_horizontal` | `4N x 3N` | `+Y` (1,0); `-X` (0,1), `+Z` (1,1), `+X` (2,1), `-Z` (3,1); `-Y` (1,2) |
+| `cross_vertical` | `3N x 4N` | `+Y` (1,0); `-X` (0,1), `+Z` (1,1), `+X` (2,1); `-Y` (1,2); `-Z` (1,3) **rotated by 180 degrees** |
+| `strip_horizontal` | `6N x N` | face `f` at (f, 0) |
+| `strip_vertical` | `N x 6N` | face `f` at (0, f) |
+
+With the faces in the orientation of the face table, the horizontal cross is a proper net: the edge between two neighbouring
+cells is the edge the two faces share, so no face is flipped. In the vertical cross the `-Z` cell attaches to the bottom
+of `-Y` and is stored upside down (rotated by 180 degrees: face pixel `(x, y)` is cell pixel `(N-1-x, N-1-y)`), as every
+tool writes it. The cells that a cross does not use are **written as zero bytes** and ignored when reading.
+
+- A layout image with `n` layers is `n` cubes (`6n` layers); `cubeToFaces` gives one layout image per cube. The list form takes a
+  positive multiple of 6 images (`faces[6c + f]` is face `f` of cube `c`) and the list result has `6n` single-layer images.
+- **Mip levels are dropped**: only level 0 is read, the result has one level (as in `resizeImage`); the result has the format,
+  interpretation, alpha mode, `custom` and `unsupported` of the input (of `faces[0]` for a list).
+- Round trips are byte exact for every layout (tested for several formats, a cube array, and padded pitches on input):
+  `cubeToFaces` then `facesToCube` gives back the pixels of level 0.
+- Errors: `invalid_layout` (the extent is not that of the layout: `9 x 6` is no cross; or a layout that is no enumerator),
+  `invalid_cube_layers` (not a positive multiple of 6 layers or faces), `cube_not_square`, `face_mismatch` (list faces that differ in
+  format, interpretation, alpha mode or extent, or have several layers), `unsupported_volume` (depth above 1), the
+  `ImageDataError` of `validate`, `ImageDataError::size_overflow` (a result that does not fit `std::size_t` is reported before any
+  allocation; the result has at most twice the pixels of the input, which already exists in memory, so these functions have no
+  size limit option).
+
+#### Equirectangular panoramas (resampling)
+
+`equirectangularToCube(image, EquirectToCubeOptions)` and `cubeToEquirectangular(cube, CubeToEquirectOptions)` resample.
+**Exactly one sample per output pixel, at the pixel centre** (no supersampling option): the result of every output pixel is the
+source image evaluated at one continuous position with the filter. There is no area average over the output pixel; when the
+source is much larger than the result the result aliases (resize the source first with `resizeImage` and a `box` or other
+area-aware filter if that matters).
+
+**Direction convention.** The panorama has column `x` of `W` and row `y` of `H` (top row 0); the pixel centre is
+`u = (x + 0.5) / W`, `v = (y + 0.5) / H`. Longitude `lambda = (2u - 1) pi`, latitude `phi = (0.5 - v) pi`; the direction is
+
+    d = (sin lambda cos phi, sin phi, cos lambda cos phi)
+
+So the **centre of the panorama (`u = 0.5`) looks at `+Z`, `+X` is at `u = 0.75` (to the right), `-X` at `u = 0.25`, `-Z` at the
+left and right edges, `+Y` (up) at the top row and `-Y` at the bottom row** (the same left-handed view as the face table; a
+horizontal sweep from left to right is `-Z, -X, +Z, +X, -Z`). The inverse is `lambda = atan2(rx, rz)`, `phi = atan2(ry, sqrt(rx^2 + rz^2))`,
+with `atan2(0, 0) = 0` (the poles). A panorama need not be 2:1. Hand-computed examples (in the test): the equator row of an `8 x 3` panorama of a
+cube with constant faces is `-Z, -X, -X, +Z, +Z, +X, +X, -Z`; the top row is `+Y` and the bottom row `-Y`; for a `7 x 3`
+panorama the six one-pixel faces take the pixels `(5,1) (1,1) (3,0) (3,2) (3,1) (0,1)` (`+X -X +Y -Y +Z -Z`).
+
+**Output pixel to source position.**
+
+- `equirectangularToCube`: face pixel `(x, y)` has `sc = (2x + 1 - N) / N`, `tc = (2y + 1 - N) / N`; its direction is the inverse
+  table above; the panorama is evaluated at the continuous pixel position `p = (lambda / 2pi + 0.5) W - 0.5`,
+  `q = (0.5 - phi / pi) H - 0.5` (the centre of panorama pixel `i` is at `p = i`).
+- `cubeToEquirectangular`: the direction of the pixel centre is converted with the face table to a face and
+  `(s, t) = (sc / |ma|, tc / |ma|)` in [-1, 1]; the face (side `N`) is evaluated at `p = (s + 1) N / 2 - 0.5`,
+  `q = (t + 1) N / 2 - 0.5` (the centre of face pixel `i` is at `p = i`).
+
+**Evaluating a filter at a point.** The filters are those of `resizeImage` (the same kernels, the `nearest`, `box`, `triangle`,
+`catmull_rom`, `mitchell` and `lanczos3` formulas), but **point-evaluated, without area scaling**: at the position `p` the taps are
+the integers `j` with `|j - p| < radius` and the weight `k(j - p)`, the kernel is never widened by a scale factor, weights of exactly 0 are
+dropped and the rest are normalized to sum 1 per axis (taps in increasing `j`); the 2D result is the sum over the `y` taps of
+`wy` times the sum over the `x` taps of `wx` times the texel (inner sum first, in this order, in binary64). So `triangle` is bilinear
+interpolation and `catmull_rom` is bicubic. `nearest` and `box` coincide when sampling at a point (a box has no area to
+average): the texel containing `p`, which is `floor(p + 0.5)`, ties (an exact half position) going to the higher index. The filter
+is **required**: empty is `filter_not_selected`, a non-enumerator `invalid_filter`. Colors are handled as in `resizeImage`: `srgb` in
+linear light unless `filter_in_stored_space`, straight alpha filtered premultiplied (alpha <= 0 uses the plain filtered color),
+normal maps renormalized unless `renormalize_normals` is false (the vectors are resampled, **not rotated** into the
+new frame), integer results rounded half up and clamped, **float results never clamped** (HDR environments keep their range, kernels with
+negative lobes may overshoot); NaN and infinity follow IEEE and reach every output pixel whose taps weigh them with non-zero
+weight.
+
+**Edges of the panorama.** Longitude **wraps around** (`x` taps are taken modulo `W`); latitude is **clamped** (a `y` tap outside
+`0 .. H-1` reads the first or last row; a simple rule that the poles of a panorama, whose rows are
+single points stretched over `W` pixels, do not need to be better than).
+
+**Edges of a cube face: the neighbouring face is read.** A tap `(ix, iy)` of a face that lies outside `0 .. N-1` in one coordinate
+does not clamp to the face: it reads the neighbouring face at the same position along the shared edge, `k` texels beyond it,
+so a seam is not a boundary. `k` is the depth beyond the edge (0 for the first texel beyond it), `a` the index along the edge
+(the row `iy` for the left and right sides, the column `ix` for top and bottom). The texel of the neighbour is `(x', y')`:
+
+| Face | Side | Neighbour | `x'` | `y'` |
+| --- | --- | --- | --- | --- |
+| `+X` | left | `+Z` | `N-1-k` | `a` |
+| `+X` | right | `-Z` | `k` | `a` |
+| `+X` | top | `+Y` | `N-1-k` | `N-1-a` |
+| `+X` | bottom | `-Y` | `N-1-k` | `a` |
+| `-X` | left | `-Z` | `N-1-k` | `a` |
+| `-X` | right | `+Z` | `k` | `a` |
+| `-X` | top | `+Y` | `k` | `a` |
+| `-X` | bottom | `-Y` | `k` | `N-1-a` |
+| `+Y` | left | `-X` | `a` | `k` |
+| `+Y` | right | `+X` | `N-1-a` | `k` |
+| `+Y` | top | `-Z` | `N-1-a` | `k` |
+| `+Y` | bottom | `+Z` | `a` | `k` |
+| `-Y` | left | `-X` | `N-1-a` | `N-1-k` |
+| `-Y` | right | `+X` | `a` | `N-1-k` |
+| `-Y` | top | `+Z` | `a` | `N-1-k` |
+| `-Y` | bottom | `-Z` | `N-1-a` | `N-1-k` |
+| `+Z` | left | `-X` | `N-1-k` | `a` |
+| `+Z` | right | `+X` | `k` | `a` |
+| `+Z` | top | `+Y` | `a` | `N-1-k` |
+| `+Z` | bottom | `-Y` | `a` | `k` |
+| `-Z` | left | `+X` | `N-1-k` | `a` |
+| `-Z` | right | `-X` | `k` | `a` |
+| `-Z` | top | `+Y` | `N-1-a` | `k` |
+| `-Z` | bottom | `-Y` | `N-1-a` | `N-1-k` |
+
+Each row follows from the face table: the two faces of an edge share two components of the direction, the third runs along
+the edge, and each face's own coordinate along the edge is a signed copy of it (for example `+Z` right and `+X` left: both
+have `ry = -tc`, so the row is kept, and the depth `k` beyond `+Z`'s right edge is the column `k` of `+X`). The table is the
+unfolding of the cube into the plane of the sampled face: a neighbour's texels continue the face's own grid, at the same spacing.
+Two rules complete it:
+
+- **A tap beyond two sides** (a corner: `ix` and `iy` both outside) has no texel in the unfolding (three faces meet at a cube vertex, the
+  fourth quadrant is missing). It reads the **mean of two texels**: the texel across the `x` side with the along index clamped to `0 .. N-1`, and
+  the texel across the `y` side with its along index clamped, each with weight 1/2.
+- **A face smaller than the reach** (`k >= N`) reads the far edge of the neighbour (`k` is limited to `N-1`).
+
+**Continuity at the seams, measured.** The kernels are continuous (except `nearest` and `box`, which are step functions and have
+no seam behavior to speak of), the table makes the taps on both sides of an edge the same texels with the same weights, so the sampled function is
+continuous across an edge, also when the data are not (a bilinear sample exactly on an edge is half of each face's edge
+texel). Test `asset.image_cube`: a cube whose faces have different offsets (0, 0.2 .. 1.0, so the data jump by 0.2 to 1.0 across edges) and
+gradients is converted to a `1536 x 768` panorama with `triangle`, `catmull_rom`, `mitchell` and `lanczos3`; the largest difference between
+adjacent output pixels on the two faces of each of the 12 edges (all 12 are crossed), away from cube vertices, is at most 0.25 of the jump of the data
+at that edge (bounded by the test; measured 0.157 to 0.195); a clamp-to-edge sampler gives 1 or more. Within four texels of a cube vertex the unfolding is missing a quadrant, so the
+continuity is approximate: the largest step is at most 0.3 of the data range there (bounded by the test; measured 0.157 to 0.205) and still no
+jump of the data size. A smooth function of the direction sampled into a `32 x 32` cube comes back in the `256 x 128` panorama with a
+largest error of 0.0048 (`triangle`), 0.0034 (`catmull_rom`), 0.0040 (`mitchell`), 0.0034 (`lanczos3`), also at edges and corners (the error
+of the unfolding itself: a neighbour's texel is at net distance `k` where the sphere would put it at a slightly different angle; second
+order in `k / N`). Changing one entry of the table raises that error above 0.08.
+
+**Round trips, measured.** A smooth panorama (`128 x 64`) to a `64 x 64` cube and back with the same filter: largest error 0.0015
+(`triangle`), 0.0010 (`catmull_rom`), 0.0012 (`lanczos3`) for data in [-1, 1]; bounded in the test with a margin. A round trip
+through the cube is not the identity for real, detailed images (one sample per pixel centre, a cube of another resolution); it
+is the identity of the *function* up to the interpolation error of the filters used twice. `nearest` only produces values that exist in the source.
+
+**Cube arrays and panorama layers.** A cube (array) with `6n` layers gives `n` panoramas, cube `c` from layers `6c .. 6c+5`;
+a panorama image with `n` layers gives `6n` layers, layer `c` becoming cube `c`. Each cube is converted on its own and equals
+the conversion of that cube as a single image. A layer count that is not a positive multiple of 6 is `invalid_cube_layers`; a
+cube that is not square is `cube_not_square`; depth above 1 is `unsupported_volume`. Mip levels of the input are dropped
+(level 0 is read, the result has one level; regenerate with `generateMipChain`).
+
+**Limits and errors.** `face_size`, `width` and `height` are at least 1 (`invalid_extent`) and are checked with `checkImageSize`
+and `options.limits` before anything is allocated (`DecodeError::dimension_exceeded` / `pixel_count_exceeded`; a dimension of the source above
+2^30 is `size_overflow`); the whole result (all faces of all cubes) must not exceed `max_output_bytes` (default 1 GiB:
+`output_too_large`); `ImageDataError::size_overflow` for a result that does not fit `std::size_t`. There is no intermediate buffer
+(every output pixel is computed on its own), so there is no other temporary memory limit. Errors are checked in this order: `validate`;
+`filter_not_selected`; `invalid_filter`; `invalid_extent`; the `DecodeLimits`; `size_overflow`; the cube shape
+(`unsupported_volume`, `invalid_cube_layers`, `cube_not_square`); `ImageDataError::size_overflow`; `output_too_large`.
+
+**Not part of this function: environment filtering.** Radiance, irradiance and prefiltered-specular filtering of an environment
+(IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* implemented here; they are the subject of #290. These
+functions only change the representation of an environment: layout, projection and resolution.
+
+**Determinism.** Same rules as [resize](#determinism-of-the-cpu-baseline): binary64, fixed order, **no libm transcendental
+function**. The directions need `sin`, `cos` and `atan2`, which are not exactly specified across C libraries: the source has
+`sin(pi x)` and `cos(pi x)` (the series of resize with exact argument reduction, exactly 0 where the true value is 0) and
+`atan2` (two argument halvings and a series, using only `+ - * /` and `sqrt`, which is correctly rounded), accurate to about 1e-15.
+The golden hashes of the test (all six filters, an 8-bit sRGB straight-alpha panorama and a float one, both directions) come from the Nix GCC build and must hold on the
+Debian GCC build of the verification container.
+
+Tests: `asset.image_cube` checks the face table against hand-computed `(face, u, v)` and its inverse, every layout (cells, the
+rotation of the vertical cross, unused cells, round trips for four formats and a cube array, padded input, mips dropped, lists),
+every layout and shape error, the panorama mapping against hand-computed pixels and an `atan2` oracle, bilinear sampling with wrap-around and pole
+clamping by hand, the hand-computed use of the neighbour table, the seam and smooth-function measurements above, round trips, cube arrays and
+panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit, the golden hashes, and that the input is not changed.
 
 ## ModelData (#276 part 2)
 
