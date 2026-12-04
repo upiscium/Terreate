@@ -115,6 +115,18 @@ on the same recording command buffer.
 - Package smoke records bind, push constants and dispatch from the installed
   package (`package.pipeline_commands: runtime=PASS`) without submitting.
 
+## Threading
+
+No thread affinity, no lock and no state of their own: the recorders keep no bound-pipeline, bound-set or pushed-value
+tracking and no cache or global (checked in `pipeline_commands.cpp`). Each recorder reads the `CommandBuffer` wrapper state
+(`state()`, to require `recording`) and issues one `vkCmd*` call. Vulkan marks the command buffer, and the
+command pool it was allocated from, as externally synchronized for that call, and so does Terreate
+([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)): **externally synchronized** means the
+application serializes every call on one command buffer and its pool, including `begin`, `end`, `reset`, moves and
+destruction. Two recorders on different pools may overlap. The `Device` (its immutable plan), the `ComputePipeline`, the
+`PipelineLayout` and the `DescriptorSet` views passed in are only read, so they may be shared by recorders on different
+threads; destroying or moving any of them must not overlap those reads. Not tested concurrently.
+
 ## Later phases
 
 Dynamic Rendering (`beginRendering`/`endRendering`, attachments, viewport and

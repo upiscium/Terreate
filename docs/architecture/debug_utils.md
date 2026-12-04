@@ -124,3 +124,21 @@ labeled compute dispatch inside a labeled queue region around a real submit,
 and checks the exact native calls, object types, handles, names and colors. All
 rejections make no native call. With the validation layer, the run must be free
 of warnings. Without `VK_EXT_debug_utils` the test reports SKIP, never PASS.
+
+## Threading
+
+`DebugUtils` is a plain copyable value (a `VkDevice`, queue views and seven function pointers, all fixed at creation); reading or
+copying one shares only read access to the Device's queue list (a borrowed span), so it is invalid after the Device is destroyed, and Terreate keeps no other state behind it. No function here has a thread affinity or takes a lock.
+`createDebugUtils` only reads the Instance and Device.
+
+- **Object names.** `setObjectName` makes one `vkSetDebugUtilsObjectNameEXT` call on the calling thread. `vk.xml` marks
+  `pNameInfo->objectHandle` as externally synchronized, so naming an object must not overlap any other use of that same object,
+  or another naming of it, on another thread; naming different objects may overlap. The name is copied during the call.
+- **Command buffer labels.** `recordBeginDebugLabel`, `recordEndDebugLabel` and `recordInsertDebugLabel` are recorders: they read the
+  `CommandBuffer` state and are externally synchronized with that buffer and its pool, like every `vkCmd*` recorder
+  ([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)).
+- **Queue labels.** `beginQueueDebugLabel`, `endQueueDebugLabel` and `insertQueueDebugLabel` use the `VkQueue`, which is externally
+  synchronized by the application, aliases included, as for `submit` ([gpu_submission](gpu_submission.md#threading)).
+- **The messenger callback** that feeds a `DiagnosticSinkView` is a separate thing, installed by `createInstance`; its thread is
+  not chosen by Terreate ([diagnostics](diagnostics.md#threads)). Labels attached by the validation layer to its messages are
+  not copied into events (above).

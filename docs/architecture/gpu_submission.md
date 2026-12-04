@@ -122,3 +122,31 @@ that the application later resets (the frame loop's) cannot serve as the evidenc
 neither can a command buffer it reuses; if `retire` itself fails the owner is still the caller's, so the caller must
 wait for the GPU (one `vkQueueWaitIdle`) before it lets go. `examples/textured_quad` uses this
 pattern.
+
+## Threading
+
+No call here has a thread affinity, starts a thread or holds a lock. **Externally synchronized** means the
+application serializes the calls on one object, moves and destruction included.
+
+- **`submit` / `submitFenced`.** One `vkQueueSubmit2` on the calling thread. The `Queue` is externally
+  synchronized by the application, **including aliases** (two `Queue` values naming one `VkQueue`), and so are the
+  fence passed to it (`vkQueueSubmit2` marks it so) and the command buffers and their pools. The call never waits.
+  The command buffers are read, not changed (`submit` does not touch their wrapper state).
+- **`Fence`.** `status()` and `wait()` read only the handle fixed at creation and make one native call; `vkGetFenceStatus` and
+  `vkWaitForFences` have no externally synchronized parameter in `vk.xml` (Vulkan-Headers 1.4.350), and Terreate keeps no
+  state they could race on, so a wait on one thread does not race with `status()` on another (not tested). `reset()`, move and
+  destruction must not overlap any other use, **including a wait that is still blocked**. The header's wording ("host
+  access to one Fence is externally synchronized") is the conservative form of this.
+- **`Semaphore` host operations.** `counterValue()`, `wait()` and `signal()` are `const`, read only the handle and make
+  one native call (`vkGetSemaphoreCounterValue`, `vkWaitSemaphores`, `vkSignalSemaphore`; none has an externally
+  synchronized parameter in `vk.xml`). A host wait for a timeline value on one thread may therefore run while another thread
+  signals the same Semaphore, which is the usual use of a timeline wait; Terreate does not serialize or order them (not
+  tested). Move, move assignment and destruction (`vkDestroySemaphore`) must not overlap any call, including a blocked wait.
+  A *binary* Semaphore is only ever used through its handle by `submit`, acquire and present, whose own rules apply.
+- **`SubmissionReceipt`.** A copyable value that borrows the Device by address and the fence or semaphore by handle.
+  `poll()` and `wait(timeout_ns)` are one native call each on the calling thread and write nothing in the receipt.
+  Copies may be read on different threads; the fence or semaphore must not be reset, reused or destroyed while any of them is
+  observed, and the Device must not move.
+- **Blocking helpers.** `uploadMeshBlocking`, `uploadImageBlocking` and `uploadCompressedImageBlocking` take no lock of
+  their own. Their `vkQueueSubmit2` is the queue call above, so an application that shares the queue with other
+  threads must hold its queue lock for the whole call, including the wait ([asset-graphics](asset_graphics.md#threading)).

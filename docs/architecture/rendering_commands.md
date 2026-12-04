@@ -91,6 +91,17 @@ Destroying an active scope records nothing. The command buffer then stays
 inside the rendering instance, so end it explicitly. Native `vkCmd*` calls may
 still be interleaved on the recording command buffer.
 
+### Threading
+
+A `RenderingScope` is a plain move-only value: a native command buffer handle and an owned copy of the attachment state. It has
+no thread affinity, shares nothing and is not synchronized. The rendering instance it stands for lives in one `CommandBuffer`, so
+every recorder that takes it (`recordDraw`, `recordEndRendering`) follows the CommandBuffer rule: **externally synchronized**,
+together with that command buffer and its pool, with `begin`, `end`, `reset`, moves and destruction ([command
+lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)). Passing a scope to another thread is correct only together with
+the exclusive access to the buffer; a C++ move of the scope alone does not give that. The same holds for every recorder in
+`rendering_commands.hpp`: it reads the CommandBuffer state, the Device plan, the pipelines, Buffers, ImageViews and Swapchain
+images passed in, and writes nothing of its own (checked in the source, not tested concurrently).
+
 ## Viewport, scissor and draw
 
 Viewport and scissor are set at index 0 with count 1, matching the dynamic

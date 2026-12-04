@@ -95,7 +95,11 @@ fuzzing campaign.
 
 The Adapter owns no thread, queue, cache or wait. `decodeImage` is a pure function of its
 arguments: it uses no global state (the backend's flip switch is not used; flipping is done on the
-result), so any number of calls may run concurrently on different inputs.
+result), so any number of calls may run concurrently on different inputs. "No global state" means no process-wide
+state: the backend's allocation budget and live-byte count (`live_bytes`, `budget` in `stb_image_implementation.cpp`) and
+stb_image's own thread-local use (its failure reason, when the stb version in the build declares it so) are `thread_local`, and the budget is set and reset inside each call, so a call must begin and end on one
+thread, which it does (it hands no work to another). When wrapped as an `ImageDecoderView`, it is called by `decodeGltf` on
+the calling thread of `decodeGltf` ([cgltf Adapter](asset_gltf_cgltf.md#execution-authority-and-threading)).
 
 ## Requested, supported and effective configuration
 

@@ -151,3 +151,13 @@ do), the same native handle and an unchanged VMA allocation count after reuse, t
 Buffers and Images, trim, budget, reset, misuse errors, and a loop that counts native `vmaCreateBuffer` calls for 32
 frames with and without the pool (VMA has no cumulative counter, so the calls are counted by a link-time wrap). Receipts
 can only come from real submissions, so the evidence paths have no CPU-only test.
+
+## Threading
+
+A pool has no thread affinity and is **externally synchronized**, together with its leases (stated above; not tested for
+concurrency). The pool's `acquire`, `release`, `collect`, `trim` and the statistics read and write its free and parked lists with no
+lock. The only state shared *between* pools is the process-wide pool identity counter (`nextPoolId`, a `std::atomic`
+incremented with `fetch_add`): two pools created on different threads get different identities, which is what makes a lease
+reject another pool's `release`. `collect` reads receipts with `SubmissionReceipt::poll` on the calling thread
+([gpu_submission](gpu_submission.md#threading)); a Buffer or Image destroyed by `trim` or by the pool's destructor is destroyed on the
+calling thread. The `Allocator` it borrows follows [buffer](buffer.md#threading).

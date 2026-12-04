@@ -492,3 +492,24 @@ with builders passes `updateDescriptorSet` with the validation layer silent, tha
 refused, that the pool description sums correctly and the pool allocates the sets it was sized for
 (whether a pool refuses one set more is up to the implementation and is not tested), and the named errors. Descriptor arrays, update-after-bind and dynamic
 buffer offsets at draw time are not covered by it.
+
+## Threading
+
+No thread affinity, no lock and no shared state between objects (checked in `descriptor_set_layout.cpp`,
+`descriptor_pool.cpp`, `descriptor_write.cpp`; not tested concurrently). **Externally synchronized** means the application
+serializes the calls on one object, moves and destruction included.
+
+- **`DescriptorSetLayout`.** Destruction and move are externally synchronized (`vkDestroyDescriptorSetLayout`); creation and
+  the observers only read. `createDescriptorSetLayout` takes the Device by *non-const* reference (a historical signature);
+  it only reads the Device, so it may overlap other creations on that Device.
+- **`DescriptorPool`.** The pool is externally synchronized, and this is more than a courtesy: `allocate`, `free` and `reset`
+  write the wrapper's `state` (`ready` / `degraded`) and the Vulkan pool, and Vulkan marks the pool as externally synchronized for
+  `vkAllocateDescriptorSets`, `vkFreeDescriptorSets`, `vkResetDescriptorPool` and `vkDestroyDescriptorPool`. Two threads must
+  not allocate from one pool, even for different layouts; use one pool per allocating thread. `state()` is a read of that
+  field and must not overlap them either.
+- **`DescriptorSet` views.** Borrowed values with no state of their own. `vkUpdateDescriptorSets` marks the written
+  `dstSet` as externally synchronized ("maybe" in `vk.xml`; treat it as required), so `updateDescriptorSet` must not overlap another update or a bind-and-use of
+  the same set on any thread; updates of different sets may overlap. The Buffers, Images, Samplers and layouts named in a write
+  are only read.
+- **Reset invalidates every view.** `reset()` makes all sets of the pool invalid; the views held by other threads are then
+  dangling, and Terreate cannot tell them apart (documented above).

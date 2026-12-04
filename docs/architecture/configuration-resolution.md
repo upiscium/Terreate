@@ -692,3 +692,13 @@ requested, what is supported, what became effective, why a requirement was
 rejected during resolution, and whether the backend application succeeded or
 failed after resolution—without prematurely committing the repository to a
 production API.
+
+## Threading
+
+This page is a contract, not an API, so it states only what the resolution model requires: a resolver is a pure function of
+its immutable inputs (the Supported snapshot and the Requested value) and produces a new Effective value, so it has no thread
+affinity and no shared state, and independent resolutions may run on different threads. The Graphics instances of the
+model state their own rules: `resolveInstance` and `resolveDevice` consult no native object and no mutable global state
+(the header of `resolveDevice` says so), and the native apply step (`createInstance`, `createDevice`) is stated in
+[logical device](logical-device.md#threading-and-lifetime-operations). A requirement for future domains: a domain page
+must state its thread rule per component ([component template](../development/component-template.md), item 5).

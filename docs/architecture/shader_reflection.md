@@ -143,3 +143,13 @@ error category. The Adapter's test (`adapter.graphics_spirv_reflect`, see [the A
 that real shaders give. **Not covered:** feeding a converted description to `createDescriptorSetLayout` on a Device; the
 conversions create no Vulkan object, and the existing descriptor-layout GPU tests already cover `createDescriptorSetLayout`,
 so this was left CPU-only.
+
+## Threading
+
+The reflection values (`ShaderReflection`, `ReflectedEntryPoint`, `ReflectionFinding` and the other types) are plain owning
+values, and the conversion functions (`descriptorSetLayoutDescription`, `pushConstantRanges`, `specializationMapEntries`,
+`compareVertexAttributes` and the others of `reflection_conversion.hpp`) are pure functions of their arguments that create no native
+object. No thread affinity, no lock, no global (checked in `reflection_conversion.cpp`, the only source file of that header, and the header-only values; not tested
+concurrently). Independent values may be used on different threads; one value must not be modified while another thread reads it.
+The producer, `reflectSpirv`, is in the SPIR-V reflection Adapter ([spirv reflection](spirv_reflection.md)), which states
+its own rule (calls are independent; tested with eight threads).

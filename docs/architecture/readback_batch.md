@@ -215,3 +215,19 @@ PASS. The installed package smoke verifies the extended public
 Image Readback API without depending on optional Shader/Pipeline/GUI
 modules. This is transfer-only; the separate #282 Buffer integration
 and #283 offscreen rendering smoke are not implemented in Phase B.
+
+## Threading
+
+No thread affinity, no lock, no thread started, no shared state between batches (checked in `readback_batch.cpp`; not tested
+concurrently). **Externally synchronized** means the application serializes the calls on one object, moves and destruction
+included.
+
+- `prepareReadbackBatch` creates one staging Buffer and reads the Allocator ([buffer](buffer.md#threading) for the
+  Allocator). `recordReadbackBatch` records into the caller's command buffer: externally synchronized with that `CommandBuffer`
+  and its pool ([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)).
+- `tryCopyCompletedReadbackBatch` takes the `PreparedReadbackBatch` by **non-const reference**: it polls the receipts (one
+  non-blocking native query each, on the calling thread) and then maps, invalidates, copies and unmaps the staging Buffer. The
+  batch is therefore **exclusive** for the whole call, like a mapped `Buffer` ([buffer](buffer.md#threading)); a second thread must
+  not call it, destroy or move the batch, or touch its staging memory at the same time. It never waits.
+- `CompletedReadbackBatch` is an owning CPU value with independent storage: reading it is safe and it keeps no link to the staging
+  Buffer.

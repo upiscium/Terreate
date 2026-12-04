@@ -68,6 +68,14 @@ public headers, links CPU-only fromWords/fromBytes/toBytes and verifies
 the ShaderModule factory is publicly reachable without runtime compiler
 or reflection dependencies. Core-only install remains Vulkan-free.
 
+## Threading
+
+`ShaderModule`: no thread affinity, no lock, no shared state. Destruction and move are **externally synchronized** (the
+application serializes them against every other use of that module, `vkDestroyShaderModule`); the observers only read state fixed
+at creation. The module is read, never written, during pipeline creation, and `vkCreate*Pipelines` has no
+externally synchronized parameter for it, so one module may feed several pipeline creations on different threads (checked
+in the source, not tested). `SpirvBinary` is a CPU value: reading one is safe, and `createShaderModule` only reads it.
+
 ## Extensions
 
 Optional Shader Compiler adapters (#261) and reflection (#262), Descriptor
