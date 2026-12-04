@@ -47,6 +47,16 @@ enum class SurfaceError : std::uint8_t {
 /// the Window and before the Instance, and after every swapchain created for
 /// it. All of `instance`, `runtime` and `window` are borrowed only during the
 /// call.
+///
+/// Threading: Runtime thread only, by Terreate's rule. The call first uses the Runtime's
+/// thread-checked requiredInstanceExtensions(), which returns wrong_thread on any other thread
+/// before any GLFW call, so a call from another thread fails before creating anything.
+/// glfwCreateWindowSurface itself, which runs next, is one GLFW allows from any thread (without
+/// synchronizing access to the window); the thread rule comes from the first step, not from it. The
+/// Instance is only read. The returned Surface has no thread affinity (it is destroyed with
+/// vkDestroySurfaceKHR, see graphics::Surface), but the Window and Runtime it came from must still
+/// be used and destroyed on the Runtime thread. Diagnostics: a GLFW error raised here reaches the
+/// Runtime's sink on this thread.
 [[nodiscard]] auto createWindowSurface(const graphics::Instance &instance,
                                        const platform::Runtime &runtime,
                                        const platform::Window &window)

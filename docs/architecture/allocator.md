@@ -102,3 +102,8 @@ require executed checks against the relevant snapshot. Project-wide CTest,
 package-consumer and static checks are host-owned verification, not results
 claimed here. A merge alone establishes neither a verified package release nor
 formal KAGARI qualification.
+
+## Threading
+
+The thread statement for the `Allocator` (externally synchronized; VMA's internal lock without the externally
+synchronized flag is not relied on; the Allocator's own loader context) is in [buffer](buffer.md#threading).

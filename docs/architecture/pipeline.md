@@ -271,6 +271,25 @@ cache.
   VUID-vkCreateGraphicsPipelines-pipelineCache-02876). Keep the
   cache alive through the call and destroy it when the application chooses.
 
+## Threading
+
+No thread affinity, no lock and no shared state in `PipelineLayout`, `ComputePipeline`, `SpecializationDescription` or
+`DescriptorSetLayout` (checked in the source; none of it is tested concurrently). **Externally synchronized** means the
+application serializes the calls on one object, moves and destruction included.
+
+- **Destruction and move** of a `PipelineLayout` or a `ComputePipeline` are externally synchronized
+  (`vkDestroyPipelineLayout`, `vkDestroyPipeline` mark the object so) and must not overlap any use of it, on any thread. The
+  application also owns GPU completion before destruction.
+- **Use as a read.** Binding a pipeline or layout in a recorder (`recordBindPipeline`, `recordBindDescriptorSets`,
+  `recordPushConstants`, `recordDispatch`) only reads it. Vulkan marks the command buffer and its pool, not the pipeline or
+  the layout, as externally synchronized for those commands, so one layout or pipeline may be used by recorders on different
+  threads that record into different pools. The observers only read state fixed at creation.
+- **Creation.** `createPipelineLayout` and `createComputePipeline` read the Device, the `ShaderModule`, the layouts and the
+  description; they may overlap each other. A `PipelineCache` passed to creation is the only argument Vulkan synchronizes,
+  and only when it was created with the externally synchronized flag (above); without the flag the driver synchronizes it, and
+  Terreate neither relies on that nor locks. `mergePipelineCaches` takes the destination by non-const reference and is
+  externally synchronized for it ([pipeline cache](pipeline_cache.md)).
+
 ## Tests and installed consumer
 
 - `graphics.pipeline.cpu`: pure description/entry-point validation, count and

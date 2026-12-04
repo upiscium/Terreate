@@ -67,6 +67,9 @@ vertex count here (the glTF Adapter checks every index against the accessor's ve
 
 The Adapter owns no thread, queue or cache. `decodeMeshoptBuffer` is a pure function of its argument and uses no
 global state, so calls on different inputs may run concurrently. It decodes synchronously on the calling thread.
+When an application wraps `decodeMeshoptBuffer` in a `MeshoptDecoderView` for the glTF decoder, it is called by `decodeGltf` on
+the calling thread of `decodeGltf`, one call at a time ([cgltf Adapter](asset_gltf_cgltf.md#execution-authority-and-threading));
+the Adapter itself calls no callable and keeps no state between calls.
 
 ## Requested, supported and effective configuration
 

@@ -178,3 +178,29 @@ layer. Neither test uses linker interception.
 Not part of this issue: present support, formats and capabilities (#364) and the
 Swapchain (#273 onward). The Surface type is shaped for them: they take
 `const Surface &`.
+
+## Threading
+
+No Graphics call here has a thread affinity; the rule that ties window surfaces to one thread comes from Platform
+([execution](execution.md#platform)). Terreate holds no lock and no shared state in these calls (checked in the
+source, not tested); **externally synchronized** below means the application serializes the calls on one object, moves and
+destruction included.
+
+- **`createSurface` / `adoptSurface`.** Any thread. The Instance is only read. `SurfaceCreator::create` is called once, on the
+  calling thread, from inside `createSurface`, and must not be retained; nothing calls it later.
+- **`Surface`.** Move, move assignment and destruction are externally synchronized and must not overlap any other use of the
+  Surface. `SurfaceDestroyer::destroy` (or the default `vkDestroySurfaceKHR`) runs on the thread that destroys, or
+  move-assigns over, the Surface, with the `user` pointer given at creation, which must still be valid there. With the default
+  destroyer no GLFW call is made, so the Surface may be destroyed on any thread; a custom destroyer's thread needs
+  are its author's. The observers (`valid`, `nativeHandle`, `nativeSurface`, `nativeInstance`, `correlatedWith`) only read
+  state fixed at creation.
+- **The Surface as a Vulkan parameter.** `vkDestroySurfaceKHR` and the `surface` and `oldSwapchain` members of
+  `vkCreateSwapchainKHR` are externally synchronized in `vk.xml`. Two Swapchains must not be created for one Surface at
+  the same time (`createSwapchain`, `recreateSwapchain`), and the Surface must not be destroyed while one is being
+  created. Queries that take the Surface (`querySurfaceSupport` and the selection functions of
+  [presentation](presentation.md)) have no such requirement.
+- **The Integration.** `createWindowSurface` is Runtime-thread only by Terreate's rule: its first step is the Runtime's
+  thread-checked `requiredInstanceExtensions()`, which returns `wrong_thread` elsewhere before any GLFW call. The step after it,
+  `glfwCreateWindowSurface`, is one GLFW allows from any thread (the source says so); the rule comes from the first step,
+  not from that call. The Window and Runtime must still be used and destroyed on the Runtime thread. A GLFW error raised
+  by the call reaches the Runtime's diagnostic sink on that thread.

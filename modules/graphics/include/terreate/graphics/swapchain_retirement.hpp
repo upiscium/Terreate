@@ -76,6 +76,12 @@ struct SwapchainRetirementUses {
 /// Destroying a non-empty queue is a fail-fast contract violation, as for
 /// `RetirementQueue`: collect every entry, or use `reclaimAfterDeviceLoss` after
 /// `collect` observed VK_ERROR_DEVICE_LOST. The Surface must outlive every entry.
+///
+/// Threading: as RetirementQueue: no thread affinity; externally synchronized, including the
+/// const observers (pendingCount, deviceLossObserved, requireEmpty), which read the entry list
+/// and flag that retire() and collect() write without a lock. collect() destroys the released
+/// Swapchains (and their image views) on the calling thread; vkDestroySwapchainKHR requires the
+/// Swapchain not to be in use by acquire or present on any thread at that moment.
 class SwapchainRetirementQueue final {
 public:
   SwapchainRetirementQueue() = default;

@@ -54,6 +54,27 @@ synchronization rules. The application keeps the timing: when to prepare, which 
 the barriers, the queue and the fence or timeline that proves completion
 (`recordUploadBatch`, `submitFenced`, `RetirementQueue`).
 
+### Threading
+
+No thread affinity, no lock and no thread started. **Externally synchronized** means the application serializes the calls on one
+object, moves and destruction included. The planning functions (`planMeshUpload`, `planImageUpload`,
+`planCompressedImageUpload` and the `...WithDefaults` forms) are pure functions of their arguments. `createMeshBuffers` and the
+other functions that create resources follow `createBuffer` / `createImage` ([buffer](buffer.md#threading)); `submitMeshUpload`,
+`submitImageUpload` and `submitCompressedImageUpload` record into the application's `CommandBuffer` (externally synchronized with
+that buffer and its pool, [command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)) and make one
+`vkQueueSubmit2` on the application's `Queue` (externally synchronized, aliases included,
+[gpu_submission](gpu_submission.md#threading)).
+
+The three `...Blocking` helpers (`uploadMeshBlocking`, `uploadImageBlocking`, `uploadCompressedImageBlocking`) run everything
+on the calling thread, take **no lock**, and create their own fence, command pool and command buffer per call (so concurrent
+calls do not share those). The one shared thing is the `Queue`: their submit is a use of the application's `VkQueue` that
+they cannot synchronize with the application's own submissions, so an application that shares the queue with another thread
+must hold its queue lock **for the whole call, including the fence wait**, or must not call a helper while another thread
+submits to that queue. After a timed-out or failed wait the helper pushes its fence, pool and submission onto a lock-free
+stack (`std::atomic<Helpers *> abandoned`, one per helper, `compare_exchange_weak` on push, never read or freed): concurrent
+calls may push safely, and the leak is by design ([ownership](ownership.md#not-covered-exceptions)). A leaked fence and
+pool keep their `VkDevice` handle, so destroying the Device afterwards is a lifetime violation of the application, on any thread.
+
 ## Requested, supported and effective configuration
 
 `MeshUploadDescription` is the request; `MeshUploadPlan` is the effective result, observable

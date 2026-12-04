@@ -109,6 +109,13 @@ struct RenderingState {
 /// require it and recordEndRendering consumes it. It is move-only and holds
 /// no ownership; destroying it without ending records nothing, which leaves
 /// the command buffer inside the rendering instance: end it explicitly.
+///
+/// Threading: a RenderingScope is a plain move-only value (a native command buffer handle and
+/// an owned copy of the attachment state); it shares nothing, has no thread affinity and is
+/// not synchronized. It stands for a rendering instance that lives inside one CommandBuffer,
+/// so every recorder that takes it (draws, recordEndRendering) follows the CommandBuffer rule:
+/// externally synchronized together with that buffer and its pool. Hand it to another thread
+/// only together with that exclusive access to the buffer (a C++ move is not enough).
 class RenderingScope final {
 public:
   RenderingScope() = delete;
@@ -154,6 +161,12 @@ private:
 /// Nonnegative offset and offset + extent representable as int32_t.
 [[nodiscard]] auto validateScissor(const vk::Rect2D &scissor) -> terreate::Result<void>;
 
+/// Threading of every recorder in this header: no thread affinity; each one reads the
+/// CommandBuffer wrapper state and issues native vkCmd* calls, so it is externally
+/// synchronized with every other use of that CommandBuffer and of its CommandPool (see
+/// CommandBuffer). The Device, pipelines, Buffers, ImageViews and Swapchain images passed in are
+/// only read (checked in the source, not tested); the recorders keep no state of their own.
+///
 /// Records exactly one vkCmdBeginRendering after validating, before any native
 /// call: dynamicRendering enabled on the Device, a recording CommandBuffer of
 /// that Device on a graphics queue family, and every attachment (live image

@@ -53,6 +53,15 @@ struct AllocatorBudgets {
 /// Move assignment destroys the displaced allocator under the same rules.
 /// Native handles must not be destroyed by callers. Synchronization remains
 /// application-owned; EXTERNALLY_SYNCHRONIZED also applies to these queries.
+///
+/// Threading: no thread affinity. Without the EXTERNALLY_SYNCHRONIZED flag VMA locks its own
+/// state internally (VMA documentation; not tested here), so creating Buffers and Images through
+/// one Allocator from several threads is not a data race inside VMA; Terreate nevertheless states
+/// the Allocator, every Buffer and Image, and the observations budgets()/statistics() as
+/// externally synchronized, because the Terreate wrappers around them (mapping state, moves,
+/// destruction) have no lock and the thread-safety of VMA is not part of the contract. With the
+/// flag, every Allocator-wide call is the application's to serialize. The Allocator keeps its own
+/// loader context; moves and destruction must not overlap any use of it or of its resources.
 class Allocator final {
 public:
   Allocator() = delete;

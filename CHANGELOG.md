@@ -19,6 +19,20 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   precompiled SPIR-V remains the first-class path, Graphics works with no compiler bound, and no implicit compile exists. See
   `docs/architecture/shader_compiler.md` (including the offline versus runtime table). Tests: `graphics.shader_compiler`,
   `graphics.shader_compiler.gpu`, with a fake reference backend in the test tree only.
+### Documentation
+
+- **Thread-affinity and synchronization statements per component** (#514; documentation and header comments only, no behavior
+  change): every component page under `docs/architecture/` now has a "Threading" statement in the vocabulary of `execution.md`
+  (thread-affine, externally synchronized, reads only, or "not established; treat as externally synchronized"), each checked against
+  the source and, for the Vulkan rules, against `externsync` in `vk.xml`. The main types carry the same statement in their header
+  comment: `Instance` and the Debug Utils messenger callback (any thread that calls Vulkan; `DiagnosticSinkView` is not serialized),
+  `PhysicalDevice`, `Device`, `Queue`, `Surface`, `Swapchain`, `ShaderModule`, `PipelineLayout`, the pipelines, `RenderingScope` and the
+  recorders, `RetirementQueue`, `SwapchainRetirementQueue`, `Fence` and `Semaphore` host waits, `Allocator`, the glTF decoder views
+  (called on the calling thread of `decodeGltf`), the blocking upload helpers (hold your queue lock for the whole call) and the Platform
+  sink (it can run on the posting thread of `postEmptyEvent`). `execution.md` lists the per-component statements and shrinks
+  "Not stated / gaps" to what is still not established. Four behaviors an application may not expect are stated, not changed
+  (the sink threads, `retired()` written through a `const Swapchain &`, the queue lock for blocking uploads, the stale
+  `error_target` read after a concurrent Runtime destruction). No code changed.
 
 ## [0.2.0] - 2026-12-03
 

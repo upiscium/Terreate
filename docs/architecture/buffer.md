@@ -195,3 +195,28 @@ depends on it silently.
   and `nonCoherentAtomSize`.
 - **Not covered.** GPU-visible round trips are in `graphics.buffer_roundtrip`; this test submits no commands and
   makes no claim about GPU synchronization.
+
+## Threading
+
+This is the thread statement for `Allocator`, `Buffer`, `Image`, `ImageView` and `Sampler` (the Image page links here).
+None of it has a thread affinity or is tested concurrently. **Externally synchronized** means the application serializes
+every call on one object, moves and destruction included; it is not a thread-safety guarantee.
+
+- **`Allocator`.** It owns one `VmaAllocator` and its own loader context; it is externally synchronized, including `budgets()`,
+  `statistics()` and the `queryMemory*` functions. Without `VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT` VMA locks its own
+  state internally (VMA's documentation; not tested here), so `createBuffer` / `createImage` on one Allocator from several
+  threads is not a data race inside VMA. Terreate does **not** promise it, because the wrappers around it (mapping state,
+  moves, destruction) have no lock. With the flag, every Allocator-wide VMA call is the application's to serialize, and
+  Terreate does not add the lock. An Allocator is borrowed by every Buffer, Image and transient pool made from it; it must not
+  move or be destroyed while any of them is in use on any thread.
+- **`Buffer`.** `map()` and `unmap()` write the `Buffer`'s mapping state (`Buffer::Impl::mapping`) and are exclusive, and
+  the accessor that returns the mapped pointer, `flush` and `invalidate` read it, so none of them may overlap `map` or
+  `unmap`; `nativeHandle()` / `configuration()` read fixed state. A mapped pointer is raw memory:
+  concurrent CPU/GPU access to it follows Vulkan's rules, not Terreate's. VMA's internal lock does not make a `Buffer` or its
+  mapping thread-safe (stated above).
+- **`Image`, `ImageView`, `Sampler`.** Move and destruction are externally synchronized. The observers read state fixed at
+  creation. `createImage` and `queryFormatProperties` each construct a temporary `vk::raii::Context` for the call (their own loader
+  handle) and keep nothing afterwards, so concurrent calls do not share that state.
+- **Different objects.** Two Buffers or Images do not share Terreate state (checked: no static or global in `buffer.cpp`,
+  `image.cpp`, `image_view.cpp`, `sampler.cpp`). Vulkan's rule for the shared parent applies: creating objects from one
+  Device needs no external synchronization, destroying the Device does.

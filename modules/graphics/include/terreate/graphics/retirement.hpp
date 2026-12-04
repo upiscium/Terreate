@@ -46,6 +46,16 @@ struct CollectReport {
 /// Destruction of a nonempty queue is a fail-fast contract violation. Explicitly
 /// collect all entries, or use reclaimAfterDeviceLoss after the queue itself
 /// observes VK_ERROR_DEVICE_LOST. A pending destructor does not wait or free.
+///
+/// Threading: no thread affinity, and the queue is externally synchronized: retire(), collect(),
+/// reclaimAfterDeviceLoss() and the destructor write its entry list, Device pointer and
+/// device-loss flag, and pendingCount(), deviceLossObserved() and requireEmpty() read them, with
+/// no lock, so a read must not overlap any of those writers either. The queue is neither copyable
+/// nor movable. collect() destroys the released owners on the calling thread, inside the call, and
+/// polls the receipts (one non-blocking native query each, which Vulkan does not synchronize for
+/// fences and semaphores); an owner whose destructor must run on a particular thread must be
+/// collected from that thread. The queue keeps the address of the Device; moving that Device while
+/// the queue holds entries is a use of a stale pointer. Two queues are independent of each other.
 class RetirementQueue final {
 public:
   RetirementQueue() = default;

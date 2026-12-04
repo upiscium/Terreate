@@ -230,6 +230,18 @@ enum class InstanceError : std::uint8_t {
 /// follow that implementation to its new owner because the implementation is
 /// moved by unique_ptr.  A borrow whose parent is destroyed or displaced by
 /// move assignment must not be used again.
+///
+/// Threading: no thread affinity. Move, move assignment and destruction are
+/// externally synchronized and must not overlap any other call that uses this
+/// Instance or an object created from it (vkDestroyInstance requires external
+/// synchronization of the instance). valid(), nativeHandle() and plan() only
+/// read it, and every function that takes `const Instance &` (queryPhysicalDevices,
+/// createDevice, createSurface, createDebugUtils, querySurfaceSupport,
+/// queryFormatProperties, createSwapchain) reads it without writing to it
+/// (checked in the source, not tested), so those calls on one Instance may
+/// overlap each other. The Instance owns its own loader context; no process-wide
+/// Vulkan state is kept. The Debug Utils callback it installs may run on any
+/// thread that calls Vulkan (see createInstance).
 class Instance {
 public:
   Instance() = delete;
@@ -298,6 +310,21 @@ resolveInstance(const InstanceDescription &description, const InstanceCapabiliti
 /// successful Instance retains its own copy.  The sink view is also copied into
 /// callback state, but its application-owned target is not; that target must
 /// outlive the returned Instance and all callbacks delivered through it.
+///
+/// Threading of the callback: Vulkan, not Terreate, chooses the thread on which
+/// the Debug Utils messenger callback runs. The callback does not serialize
+/// anything: it builds an owning DiagnosticEvent on its own stack and calls
+/// `sink.emit` directly on the invoking thread, so it may run on any thread that
+/// issues Vulkan calls through this Instance, concurrently with itself, during
+/// createInstance (messages of vkCreateInstance) and while the application's own
+/// threads run. Whether a layer or driver also calls it from a thread of its own
+/// is not established; treat the sink target as reachable from any thread. The
+/// callback state is never written after creation, and the messenger is
+/// destroyed before it, so no callback can reach a destroyed state through this
+/// Instance's destruction.
+///
+/// Several threads may call createInstance concurrently; each call builds its
+/// own loader context.
 [[nodiscard]]
 auto createInstance(const InstancePlan &plan, terreate::DiagnosticSinkView sink = {})
     -> terreate::Result<Instance>;

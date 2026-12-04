@@ -82,3 +82,20 @@ resources. They test explicit aggregate View-before-Image destruction, owner
 transfer, no unintended device idle calls, and subprocess fail-fast behavior.
 The timeline-specific case is SKIP on truly unsupported devices, not PASS.
 Installed package smoke also links the public RetirementQueue API.
+
+## Threading
+
+`RetirementQueue` has no thread affinity and is **externally synchronized**: the application serializes every call on
+one queue. That includes the const observers. `retire()`, `collect()`, `reclaimAfterDeviceLoss()` and the destructor write
+its entry list, its Device pointer and its device-loss flag with no lock, and `pendingCount()`,
+`deviceLossObserved()` and `requireEmpty()` read them, so a read must not overlap a writer. The queue is neither
+copyable nor movable, and two queues share nothing. Checked in `retirement.cpp`; not tested concurrently.
+
+- `collect()` polls each receipt (`SubmissionReceipt::poll`, one non-blocking native query per term; Vulkan lists no
+  externally synchronized parameter for `vkGetFenceStatus` or `vkGetSemaphoreCounterValue`) and **destroys the
+  released owners on the calling thread, inside the call**. An owner that must be destroyed on a particular thread must be collected from it.
+- The queue keeps the **address** of the Device (taken from the receipts). A Device moved while the queue holds entries leaves a
+  stale pointer, and the queue is then used from whichever thread calls it; the page above already states the same-address rule.
+- The receipts' fences and semaphores are the application's; the queue neither locks nor waits on them
+  ([Semaphore and Fence host waits](gpu_submission.md#threading)).
+- `SwapchainRetirementQueue` ([presentation](presentation.md#swapchain-threading)) follows the same rule.

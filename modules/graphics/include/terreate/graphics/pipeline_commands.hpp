@@ -71,6 +71,15 @@ validateDynamicOffsets(std::span<const DescriptorSetLayoutDescription> set_layou
 /// pipeline, bound sets or pushed values; compatibility between bound state
 /// and later dispatches/draws, resource lifetime, barriers, submission and
 /// completion all remain application-owned. No implicit submit or wait.
+///
+/// Threading: no thread affinity. Each recorder reads the CommandBuffer's wrapper state
+/// (CommandBuffer::state()) and issues one vkCmd* call; Vulkan requires the command buffer
+/// and the command pool it was allocated from to be externally synchronized for that call,
+/// and so does Terreate (see CommandBuffer): recorders on buffers of one pool must not
+/// overlap, and a recorder must not overlap begin(), end(), reset(), a move or the
+/// destruction of that buffer or pool. The Device, pipelines, layouts and descriptor sets
+/// passed in are only read (checked in the source, not tested). The recorders keep no
+/// state of their own: no bound-state tracking, no cache, no global.
 [[nodiscard]] auto recordBindPipeline(const Device &device, const CommandBuffer &command,
                                       const ComputePipeline &pipeline) -> terreate::Result<void>;
 [[nodiscard]] auto recordBindPipeline(const Device &device, const CommandBuffer &command,

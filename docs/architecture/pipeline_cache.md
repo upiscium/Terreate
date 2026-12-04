@@ -173,3 +173,19 @@ miss" pipeline flag (a separate pipeline-creation concern), and no validation of
 The `VK_INCOMPLETE` retry and `data_unstable` paths of `getData` cannot be driven without a growing cache
 race and are not covered by a test; allocation failure of the export buffer propagates as an exception
 (as `std::bad_alloc`) rather than a named error.
+
+## Threading
+
+No thread affinity, no lock, no global, no background thread (the page already says so); nothing is tested concurrently.
+**Externally synchronized** means the application serializes the calls on one object, moves and destruction included.
+
+- `PipelineCache` move and destruction are externally synchronized and must not overlap any pipeline creation that uses it
+  (the header says "host synchronization is the application's; nothing is tracked or locked here").
+- A cache created **without** the externally synchronized flag is synchronized by the driver for pipeline creation, per
+  Vulkan; Terreate neither relies on that for its own state nor adds a lock. A cache created **with** the flag
+  (`externally_synchronized`, above) must not be used by two calls at once; `vkCreate*Pipelines` marks it externally
+  synchronized in that case (`vk.xml`).
+- `getData()` and `info()` make `vkGetPipelineCacheData` calls (no externally synchronized parameter in `vk.xml`) and write nothing
+  in Terreate; `mergePipelineCaches` takes the destination by non-const reference, and `vk.xml` marks `dstCache` "maybe" externally synchronized; treat the destination as externally synchronized. The sources are only read.
+- The pure description and header functions (`validatePipelineCacheDescription`, the header observation) touch only their
+  arguments.

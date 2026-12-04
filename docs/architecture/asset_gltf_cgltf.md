@@ -234,9 +234,15 @@ gate, and neither is a fuzzing campaign.
 
 The Adapter owns no thread, queue, cache or wait. `decodeGltf` is a pure function of its arguments (and of
 what the resolver and the image decoder do): it uses no global state, so any number of calls may run
-concurrently on different inputs. The resolver and the image decoder are called synchronously, one at a
-time, on the calling thread; an application that gets bytes asynchronously resolves ahead of time and
-passes a `MemoryResolver`.
+concurrently on different inputs. The resolver, the image decoder (`ImageDecoderView`), the Draco decoder
+(`DracoDecoderView`) and the meshopt decoder (`MeshoptDecoderView`) are each called synchronously, one call at a time, on
+the thread that called `decodeGltf` (the repository starts no thread, and one `decodeGltf` call decodes sequentially:
+`Decoder::run` in `decoder.cpp`), and none is called after `decodeGltf` returns. An exception from any of them is caught and
+reported as the matching `GltfDecodeError` (`std::bad_alloc` becomes `out_of_memory`). "Concurrent calls on different inputs"
+holds for the Adapter's own state; if two concurrent `decodeGltf` calls are given the **same** bound target (one resolver
+object, one image decoder, one Draco or meshopt wrapper), that target is called concurrently, and it must be safe for
+that, which Terreate cannot check. The views are plain values of two pointers. An application that gets bytes asynchronously
+resolves ahead of time and passes a `MemoryResolver`.
 
 ## Requested, supported and effective configuration
 

@@ -34,6 +34,13 @@ struct ShaderModuleConfiguration {
 /// The application guarantees no in-flight GPU use when destroying it.
 /// No hidden waits, submission, shader compilation or shared ownership.
 /// vk::ShaderModule and VkShaderModule are non-owning escape hatches.
+///
+/// Threading: no thread affinity. Destruction and move are externally synchronized
+/// (vkDestroyShaderModule requires the module not to be used concurrently); the
+/// observers only read state fixed at creation and may overlap each other. The module
+/// is read during pipeline creation only, which Vulkan does not synchronize against
+/// other readers, so one module may feed several createComputePipeline /
+/// createGraphicsPipeline calls on different threads (checked in the source, not tested).
 class ShaderModule final {
 public:
   ShaderModule() = delete;

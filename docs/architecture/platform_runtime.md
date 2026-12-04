@@ -44,6 +44,20 @@ allows from any thread. Accessors that only read Terreate's own state (`valid`,
 cannot report errors, so
 the Runtime and its Windows must also be destroyed on that thread.
 
+#### Threading of the diagnostic sink
+
+The sink given to `createRuntime` is called from GLFW's process-wide error callback, on the thread that raised the
+error, with no lock; the Runtime then calls the earlier callback on that thread too. Everything Terreate calls in
+GLFW runs on the Runtime thread except `postEmptyEvent`, so the sink normally runs there. An error raised inside
+`postEmptyEvent` (GLFW reports it through the same callback) runs the sink, and the earlier callback, on the
+**posting thread**, possibly while the Runtime thread is inside the sink. An application that posts from a worker thread
+must make the sink target safe for concurrent calls ([diagnostics](diagnostics.md#threads)). The per-window GLFW callbacks
+store plain values and call no application code. The Runtime's process-wide state is two atomics (`runtime_alive`,
+`error_target`) and a `thread_local` re-entrancy counter; a window id counter is an atomic too.
+`postEmptyEvent` requires the Runtime to stay alive during the call (the header says so); an error callback that
+is already running on a worker thread when the Runtime is destroyed on the Runtime thread is not guarded by this
+code (it reads `error_target` and then the Runtime's sink without a lock), which is the same contract violation.
+
 ### Errors and diagnostics
 
 While a Runtime is alive, it owns GLFW's process-wide error callback and

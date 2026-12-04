@@ -60,6 +60,11 @@ enum class ComputePipelineError : std::uint8_t {
 /// destroy this owner before its layout). ShaderModule is needed only through
 /// creation and is not retained. No automatic submission, waits or shared ownership.
 /// Complete GPU use and externally synchronize before destruction or replacement.
+///
+/// Threading: no thread affinity. Destruction and move are externally synchronized
+/// (vkDestroyPipeline). Binding it in a recorder reads it and synchronizes only the
+/// command buffer and its pool (see PipelineLayout); the observers only read state fixed
+/// at creation.
 class ComputePipeline final {
 public:
   ComputePipeline() = delete;

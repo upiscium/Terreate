@@ -388,6 +388,15 @@ enum class PhysicalDeviceError : std::uint8_t {
 /// A successful zero-device enumeration returns an empty inventory; it is not
 /// converted into an error.  vk::SystemError codes from enumeration or any
 /// per-device native query are preserved in the returned terreate::Error.
+///
+/// Threading: no thread affinity. It reads the Instance without writing to it
+/// (checked in the source, not tested) and issues enumeration/query commands that
+/// have no externally synchronized parameter, so calls may overlap each other and
+/// other reads of the Instance. PhysicalDevice, PhysicalDeviceCandidate and the
+/// inventory are plain values (a handle, an identity pointer and an owned
+/// snapshot): copies are independent, reads never write, and nothing in them is
+/// protected against a concurrent write to the same object (assignment to a
+/// PhysicalDevice, or a mutation through a cast-away const, is the caller's race).
 [[nodiscard]] terreate::Result<PhysicalDeviceInventory>
 queryPhysicalDevices(const Instance &instance);
 
