@@ -8,6 +8,21 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU image format conversion (#324, step 2 of 3)**: `<terreate/asset/image_convert.hpp>` adds
+  `asset::convertImage(image, ConvertOptions) -> Result<ImageData>`. The target `format` is required (`format_not_selected`);
+  `interpretation` and `alpha` default to keeping the source value (metadata preserved, never guessed). Rules: unorm width
+  changes `round_half_up(x * max_to / max_from)` (8 -> 16 -> 8 and 8/16 -> float -> back are exact), float -> unorm clamps
+  with NaN -> 0, floats are never clamped; trailing components are dropped, and adding components needs the explicit
+  `AddedColor` (`zero` or `copy_red`; an added alpha is the maximum), else `fill_not_selected`; sRGB <-> linear (8-bit
+  formats only) with the exact transfer functions and a deterministic 256-entry table, only when the interpretation changes;
+  straight <-> premultiplied alpha in linear light (alpha 0 gives color 0), any other alpha change relabels; `normal_map`
+  <-> another interpretation is `unsupported_conversion`; a target `validate` would refuse is `unsupported_format`; no
+  channel reordering. Layers and every mip level are converted, the result is tight, pitches of the input are read through
+  the table, identity is a byte-exact copy. `max_output_bytes` (default 1 GiB) is checked before allocating. New
+  `ImageProcessError` values: `format_not_selected`, `invalid_target`, `fill_not_selected`, `invalid_fill`,
+  `unsupported_conversion`, `output_too_large`. The deterministic math is shared with `resizeImage` in a private header.
+  Tests: `asset.image_convert` (golden hashes).
+
 - **CPU image resize with explicit filters (#324, step 1 of 3)**: `<terreate/asset/image_resize.hpp>` adds
   `asset::resizeImage(image, ResizeOptions) -> Result<ImageData>` and `ResizeFilter` (`nearest`, `box`, `triangle`,
   `catmull_rom`, `mitchell`, `lanczos3`). There is no default filter: `ResizeOptions::filter` is a required

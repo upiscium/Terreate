@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize (#324)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize and format conversion (#324)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -526,9 +526,8 @@ and that every output validates.
 ### CPU image processing (#324)
 
 Besides `generateMipChain`, Asset has an explicit, CPU-only family of image processing functions. Step 1 of #324 is
-`resizeImage` ([below](#image-resize-324)); pixel/texture format conversion and cubemap face/environment conversion are
-planned in #324 and not implemented ([format conversion](#format-conversion-planned-in-324-not-implemented),
-[cubemap conversion](#cubemap-conversion-planned-in-324-not-implemented)). They share one model, so that the second and
+`resizeImage` ([below](#image-resize-324)), step 2 is `convertImage` ([format conversion](#format-conversion-324)); cubemap
+face/environment conversion is planned in #324 and not implemented ([cubemap conversion](#cubemap-conversion-planned-in-324-not-implemented)). They share one model, so that the second and
 third function look like the first.
 
 - **Value semantics.** A processing function takes `const ImageData &` and an options struct and returns
@@ -544,11 +543,12 @@ third function look like the first.
   are. `normal_map` images can be renormalized after filtering. These are the rules of the mip chain, restated for
   filters with negative lobes in the resize section.
 - **Metadata.** `ColorInterpretation` and `AlphaMode` are carried over unchanged unless a function is a documented
-  conversion of them (format conversion, planned, will state its rules in a table). `custom` and `unsupported` are
+  conversion of them (format conversion states its rules in tables). `custom` and `unsupported` are
   copied.
 - **Errors.** `ImageProcessError` (`<terreate/asset/image_process.hpp>`, category `terreate.asset.image_process`) names the
   failures that belong to processing: `invalid_extent`, `invalid_filter`, `filter_not_selected`, `unsupported_format`,
-  `unsupported_volume`, `intermediate_too_large`, `size_overflow`. Everything else keeps its own category, unchanged: an
+  `unsupported_volume`, `intermediate_too_large`, `size_overflow`, and for format conversion `format_not_selected`,
+  `invalid_target`, `fill_not_selected`, `invalid_fill`, `unsupported_conversion`, `output_too_large`. Everything else keeps its own category, unchanged: an
   invalid input is its `ImageDataError`, an excessive requested size is `DecodeError::dimension_exceeded` or
   `pixel_count_exceeded` (the limits of `DecodeLimits`, checked with `checkImageSize`) and a result that does not fit
   `std::size_t` is `ImageDataError::size_overflow` (from `packedLayout`). All size checks run before the result or any
@@ -673,7 +673,7 @@ assumes:
    code; nothing is reordered, vectorized across a sum, or run in parallel.
 2. **Double accumulation**, with IEEE binary64 basic operations only (`+ - * /`, `sqrt`, `floor`, `frexp`,
    `ldexp`), which are exactly specified.
-3. **No libm transcendental functions** in `resizeImage`: `sin` (Lanczos), `pow` (sRGB transfer function) and `log`/`exp`
+3. **No libm transcendental functions** in `resizeImage` and `convertImage` (one shared private header, `image_math.hpp`): `sin` (Lanczos), `pow` (sRGB transfer function) and `log`/`exp`
    are implemented with fixed series of basic operations in the source, because the results of the library functions may
    differ in the last bit between C libraries. (`generateMipChain` still calls `std::pow`; it is not changed here.) The
    series are accurate to about 1e-15 relative; accuracy matters less than that they are identical everywhere.
@@ -698,18 +698,126 @@ pitch padding, every error, an independent double-precision reference with libm,
 for the same options (they coincide, odd sizes included), run-to-run determinism and the golden hashes; and that every
 output validates.
 
-### Format conversion (planned in #324, not implemented)
+### Format conversion (#324)
 
-Design note for step 2 of #324; nothing here exists yet. `convertImage(image, options) -> Result<ImageData>` will follow
-the model above (a new tightly packed image, same layers/mips/extent, errors in `ImageProcessError` plus `ImageDataError`).
-The target is a `PixelFormat` plus an explicit `ColorInterpretation` and `AlphaMode`: Asset never guesses a color space.
-Every conversion is a table entry with a rule, not an implicit default: component widening and narrowing (`x * max_to /
-max_from`, rounding ties up, or a documented float rule), adding a component (the added alpha is the maximum, added green
-and blue copy red only if the caller asks, otherwise 0), dropping components, sRGB <-> linear (the exact transfer function
-of the mip chain, applied only when the interpretation changes), straight <-> premultiplied alpha (an explicit
-`AlphaMode` change, with the zero-alpha rule stated), and float -> integer clamping with NaN -> 0. Float -> 8-bit `srgb`
-and 8-bit `srgb` -> `linear` float are the two color-managed paths; everything else leaves the numeric meaning of the
-values unchanged. Open questions are listed in the pull request of step 1.
+`<terreate/asset/image_convert.hpp>`: `convertImage(image, options) -> Result<ImageData>` converts every pixel of every layer and
+mip level of an image to a pixel format, color interpretation and alpha mode the caller names. It follows the
+[model above](#cpu-image-processing-324): a new, tightly packed, validated image; the input is only read; nothing is chosen for
+the caller.
+
+```cpp
+#include <terreate/asset/image_convert.hpp>
+
+namespace asset = terreate::asset;
+
+// 8-bit sRGB color to linear float, e.g. to filter or light it.
+auto lin = terreate::unwrap(asset::convertImage(
+    image, {.format = asset::PixelFormat::rgba32f, .interpretation = asset::ColorInterpretation::linear}));
+// Gray to RGB: adding components needs an explicit rule.
+auto rgb = terreate::unwrap(asset::convertImage(
+    gray, {.format = asset::PixelFormat::rgb8, .added_color = asset::AddedColor::copy_red}));
+```
+
+**Input and output.** Input: a valid image of any format, interpretation, alpha mode and pitches (read through the subresource
+table), any layers, any mip levels, depth 1 or more (a conversion is pointwise). Output: the same `extent`, `array_layers`,
+`mip_levels`, `custom` and `unsupported`; the target `format`, `interpretation` and `alpha`; the table from `packedLayout` (tight
+rows and slices, whatever the input pitches). **Every subresource is converted**: unlike `resizeImage` the mip structure is kept,
+because a conversion has no reason to discard levels the caller made (regenerating them from a converted base would
+compute them from rounded data, which a caller can still ask for with `generateMipChain`).
+
+**Options.** `ConvertOptions`:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `std::optional<PixelFormat>`, **required**; empty is `format_not_selected`, a non-enumerator is `invalid_target` |
+| `interpretation` | the target; **empty keeps the source's** (metadata preserved, never guessed). A change `srgb` <-> `linear` converts values; to or from `normal_map` is `unsupported_conversion` |
+| `alpha` | the target alpha mode; **empty keeps the source's, except that it becomes `none` when the target has no alpha component** (see "Alpha") |
+| `added_color` | `std::optional<AddedColor>` (`zero`, `copy_red`); **required when the target has more components than the source**, else `fill_not_selected`; a non-enumerator is `invalid_fill` |
+| `max_output_bytes` | the largest result, default 1 GiB; above it `output_too_large`, before any allocation |
+
+**Target validity.** A target (format, interpretation, alpha) that `validate` would refuse is `unsupported_format`; Asset never
+produces an invalid `ImageData`. Concretely: `srgb` needs an 8-bit format (16-bit and float have no sRGB storage), `normal_map`
+needs an integer format with at least two components, `straight` and `premultiplied` need an rgba format. A kept
+interpretation can therefore make a conversion fail: `rgba8` `srgb` to `rgba16` must say `interpretation = linear`.
+
+**The value model.** Each component is a number: an unsigned normalized integer `x` of an N-bit format is `x / (2^N - 1)`
+(255 or 65535), a float is itself. The conversion is: load, (decode sRGB), (alpha conversion), (encode sRGB), store.
+
+| Step | Rule |
+| --- | --- |
+| widening or narrowing of unorm | `round_half_up(x * max_to / max_from)`: 8 -> 16 is `x * 257` exactly (so 8 -> 16 -> 8 is the identity), 16 -> 8 is `x / 257` rounded half up (there is no tie: `x / 257` is never a half integer). Evaluated in binary64 as `x / max_from * max_to`, then `floor(v + 0.5)`; the error (about 1e-13) is far from any tie, so the result is the exact rule |
+| unorm -> float | `x / max` computed in binary64, then rounded to binary32 (to nearest, ties to even): exact for 0 and 1 |
+| float -> unorm | clamp to [0, 1], NaN -> 0 (-infinity -> 0, +infinity -> max), then `round_half_up(v * max)`: 0.5 -> 128 (8 bit), 32768 (16 bit) |
+| float -> float | the value, **never clamped** (HDR keeps its range); a finite result of arithmetic above the float range becomes infinity, as in `resizeImage`; NaN stays NaN. Without arithmetic (same format) rows are copied byte for byte, NaN payloads included |
+| removing components | the trailing components are dropped: `rgba -> rgb -> rg -> r` keep the first n components. Alpha is dropped like any other trailing component; the colors are **not** composited (a premultiplied image gives its premultiplied colors, which is the image over black; a straight image gives its colors unchanged). The target alpha mode is `none` |
+| adding components | an added **alpha** is the maximum of the target (255, 65535, 1.0). An added **green or blue** is 0 (`AddedColor::zero`) or a copy of the stored red component of the result (`copy_red`; for `rg -> rgb` the blue copies red, not green). Components that exist in the source are converted as above first; the copy is of the converted, stored red, so a gray stays gray in any interpretation |
+| channel order | **never changes**: component `i` of the target is component `i` of the source (no swizzle in this API) |
+| interpretation `srgb` <-> `linear` | see "sRGB" |
+| alpha mode | see "Alpha" |
+
+**sRGB** (8-bit formats only, because `validate` forbids it elsewhere). It is applied **only when the interpretation changes**
+(and in linear light for an alpha conversion, below). `srgb -> srgb` copies the codes (also when components are dropped),
+`linear -> linear` never touches values. The color components are all components except component 3 of an rgba format; **alpha
+is always linear** and is never decoded or encoded. The exact transfer functions are those of the mip chain, evaluated with the
+deterministic functions of `resizeImage` (a fixed series for the power function, see [Determinism](#determinism-of-the-cpu-baseline)):
+
+    decode(c) = c <= 0.04045  ? c / 12.92 : ((c + 0.055) / 1.055)^2.4          c = code / 255
+    encode(l) = l <= 0.0031308 ? 12.92 l  : 1.055 l^(1/2.4) - 0.055
+
+- **Decoding** uses a 256-entry table: `table[code] = decode(code / 255)` in binary64, computed once with the deterministic
+  function (an immutable function-local static). `srgb -> linear` stores that value: to a float format as binary32, to a
+  16-bit format as `round_half_up(v * 65535)`, to an 8-bit linear format as `round_half_up(v * 255)`.
+- **Encoding** (`linear -> srgb`): the linear value is clamped to [0, 1] (NaN -> 0; so HDR floats saturate at 255), then
+  `round_half_up(encode(l) * 255)`.
+- **Hand values**: linear 128 -> sRGB 188 (the mip chain value); sRGB 128 -> linear 0.2158605; sRGB 10 -> 0.0030353; linear
+  8-bit 1 -> sRGB 13; sRGB 255 -> exactly 1.0.
+- **Round trips, measured and tested.** sRGB 8-bit -> linear **float** -> sRGB 8-bit is the identity for all 256 codes, and so
+  is sRGB 8-bit -> linear **16-bit** -> sRGB 8-bit. sRGB 8-bit -> linear **8-bit** -> sRGB 8-bit is **not** (the dark linear
+  steps are coarser than sRGB codes: codes 0 to 6 all give linear 0, code 7 the first 1): 183 of the 256 codes come back and
+  the largest error is 6 codes. linear 8-bit -> sRGB 8-bit -> linear 8-bit is not the identity either: 183 values come back,
+  the largest error is 1. The test pins these numbers.
+
+**Alpha.** Only a change between `straight` and `premultiplied` computes; every other change of the label relabels without
+changing a value (the caller declares what the data is). The table, for source -> target mode:
+
+| Source -> target | Values |
+| --- | --- |
+| same mode | unchanged |
+| `straight` -> `premultiplied` | `color = color * alpha` (alpha 0 gives color 0) |
+| `premultiplied` -> `straight` | `color = color / alpha`, alpha 0 gives color 0 (the color is lost with the alpha; an exact 0 is the rule, also for NaN or infinity colors) |
+| `none` -> `straight`/`premultiplied`, `straight`/`premultiplied` -> `none` | relabel only: values are unchanged |
+| a format without an alpha component | the target is `none` when `alpha` is empty; an explicit `straight`/`premultiplied` is `unsupported_format` |
+
+The arithmetic follows the rule of the mip chain and `resizeImage`: it is **in linear light**. For an `srgb` source or target
+the color is decoded, multiplied or divided, and encoded again, so a premultiplied `srgb` image stores the encoded
+premultiplied *linear* color (the form `resizeImage` filters as it is). Example: `(255, 255, 255, 128)` straight sRGB becomes
+`(188, 188, 188, 128)` premultiplied sRGB, or `(128, 128, 128, 128)` when the interpretation changes to `linear` in the same
+call. Integer results are rounded half up and clamped (a premultiplied color above its alpha, which is invalid data, clamps to
+the maximum when un-premultiplied); floats are exact, unclamped. `straight -> premultiplied -> straight` is exact only for
+floats up to rounding; for 8 bits it loses precision, and alpha 255 is exact (also for every sRGB code: decode and encode
+round trip the 256 codes), alpha 0 loses the color. `normal_map` data is treated as linear numbers. A change of interpretation between `srgb` and `linear` of a `premultiplied` image, without an alpha change, applies the transfer function to the stored premultiplied color as it is (no un-premultiplication): the result is exact only when the stored color is meant as a plain color value; convert through `straight` (two calls) if the premultiplied linear value must be preserved.
+
+**Normal maps.** `normal_map` -> `normal_map` converts width and components like linear data (a normal map is stored linearly:
+no transfer function). A conversion between `normal_map` and **any other interpretation** is `unsupported_conversion`
+(checked before the target combination). It can be added later with an explicit renormalization rule; until then the caller
+changes the `interpretation` field of the image by hand, which makes the claim of the data explicit.
+
+**Errors, in the order checked:** the `ImageDataError` of `validate(image)`; `format_not_selected`; `invalid_target`;
+`unsupported_conversion`; `unsupported_format`; `fill_not_selected`; `invalid_fill`; `ImageDataError::size_overflow` for a result
+that does not fit `std::size_t` (from `packedLayout`); `output_too_large`. The extent is not limited by `DecodeLimits`: the input
+already exists in memory and the extent does not change; what a conversion can multiply is the byte size (`r8` to `rgba32f` is
+16 times), and that is `max_output_bytes`. The input's own size is bounded by `validate` (the table must lie inside `data`).
+
+**Determinism.** Same rules as [resize](#determinism-of-the-cpu-baseline): binary64 values, fixed order, the shared
+series-based `pow` (no libm), no FMA contraction (`-ffp-contract=off`). The 256-entry decode table and every conversion are
+bit-reproducible; the test `asset.image_convert` pins FNV-1a hashes of ten whole results (sRGB and float sources to 8-bit,
+16-bit, float, with and without alpha conversion), taken on the Nix GCC and checked on the Debian GCC.
+
+Tests: `asset.image_convert` checks hand-computed values of every width change (all 8/16/float pairs), component removal and
+addition (every rule, every format family), the transfer functions against a libm oracle and the hand values, the round trips
+above (8 -> 16 -> 8, 8 -> float -> 8, 16 -> float -> 16 for all 65536 values, sRGB round trips), alpha conversions
+(8/16-bit, float, sRGB, with a simultaneous interpretation change, alpha 0 and 255), normal maps, layers, mip levels, padded
+pitches and slices, metadata, identity copies including NaN payloads, every error, and the golden hashes.
 
 ### Cubemap conversion (planned in #324, not implemented)
 

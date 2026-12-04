@@ -24,6 +24,18 @@ public:
       return "the temporary memory of the operation exceeds its limit";
     case ImageProcessError::size_overflow:
       return "a size computation of the operation overflows";
+    case ImageProcessError::format_not_selected:
+      return "no target format was selected; the application must choose one";
+    case ImageProcessError::invalid_target:
+      return "the target format, interpretation or alpha mode is not a known value";
+    case ImageProcessError::fill_not_selected:
+      return "components are added and no fill rule was selected; the application must choose one";
+    case ImageProcessError::invalid_fill:
+      return "the fill rule for added components is not a known value";
+    case ImageProcessError::unsupported_conversion:
+      return "the conversion between these interpretations is not defined";
+    case ImageProcessError::output_too_large:
+      return "the converted image would exceed the output size limit";
     }
     return "unknown image processing error";
   }
