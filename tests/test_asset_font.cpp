@@ -502,10 +502,12 @@ void fontSourceAndFace() {
             FontSource{}.bytes.empty(),
         "default FontSource");
   FontFace face = makeFace(1, {});
-  const FontFace copy = face;
+  FontFace copy = face;
+  copy.family = "Changed";
   check(copy.id == face.id && copy.units == face.units && copy.metrics == face.metrics &&
             copy.coverage == face.coverage,
         "FontFace is copyable data");
+  check(face.family == "Test" && copy.family == "Changed", "FontFace copies are independent");
   static_assert(!std::is_pointer_v<decltype(FontFace::family)>);
   static_assert(FontFlags{} == FontFlags{});
   check(!FontFlags{}.scalable && !FontFlags{}.color && !FontFlags{}.variable &&
@@ -599,8 +601,8 @@ void selector() {
 
   // The selector is a copyable, non-owning value over the same callable.
   const FallbackSelector copy = bound;
-  (void)copy.select(0x41, {2}, set);
-  check(counting.calls == 2 && counting.last_requested == FontId{2},
+  const auto viaCopy = copy.select(0x41, {2}, set);
+  check(viaCopy.has_value() && counting.calls == 2 && counting.last_requested == FontId{2},
         "a copy calls the same callable");
 
   // The answer is returned as produced, even an id outside the set.
