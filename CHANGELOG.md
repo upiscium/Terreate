@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU image resize with explicit filters (#324, step 1 of 3)**: `<terreate/asset/image_resize.hpp>` adds
+  `asset::resizeImage(image, ResizeOptions) -> Result<ImageData>` and `ResizeFilter` (`nearest`, `box`, `triangle`,
+  `catmull_rom`, `mitchell`, `lanczos3`). There is no default filter: `ResizeOptions::filter` is a required
+  `std::optional` and an empty one is `ImageProcessError::filter_not_selected`. Separable, in linear light for sRGB
+  (`filter_in_stored_space` opts out), straight alpha filtered as premultiplied, normal-map renormalization, clamp-to-edge,
+  area-aware when shrinking, integer results rounded half up and clamped, floats not clamped; layers resized
+  independently, mip levels dropped (regenerate with `generateMipChain`), 3D refused, target size checked with the
+  `DecodeLimits` and the temporary memory with `max_intermediate_bytes` before any allocation. The result is
+  bit-reproducible: fixed order, double accumulation, no libm transcendental functions, and the Asset library is now
+  compiled with `-ffp-contract=off` on GCC/Clang so FMA targets give the same bytes. New `<terreate/asset/image_process.hpp>`
+  with the shared `ImageProcessError` category. Design notes for the planned format conversion and cubemap conversion are
+  in `docs/architecture/asset.md` (not implemented). Tests: `asset.image_resize`.
+
 - **Shader compiler adapter contract (#261)**: `<terreate/graphics/shader_compiler.hpp>` defines, CPU-only and without a
   compiler dependency, `ShaderCompileRequest` (source, identity, language, stage, entry point, target environment, optimization
   hint, macros, include hook, `backend_options` escape hatch, limits), `ShaderCompileResult` (SPIR-V words, structured

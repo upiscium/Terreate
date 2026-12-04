@@ -10,6 +10,8 @@ endif()
 add_library(terreate_asset STATIC
   src/compressed_image.cpp
   src/image_data.cpp
+  src/image_process.cpp
+  src/image_resize.cpp
   src/ktx2.cpp
   src/mip_chain.cpp
   src/mesh_data.cpp
@@ -21,6 +23,8 @@ add_library(terreate_asset STATIC
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
   include/terreate/asset/image_data.hpp
+  include/terreate/asset/image_process.hpp
+  include/terreate/asset/image_resize.hpp
   include/terreate/asset/ktx2.hpp
   include/terreate/asset/mip_chain.hpp
   include/terreate/asset/mesh_data.hpp
@@ -34,6 +38,11 @@ target_include_directories(terreate_asset
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(terreate_asset PUBLIC Terreate::Core)
+# CPU image processing (#324) is specified to be bit-reproducible: the compiler must not
+# fuse a * b + c into an FMA (GCC contracts by default outside ISO C modes where the
+# target has FMA, for example AArch64). -ffast-math is never used.
+target_compile_options(terreate_asset PRIVATE
+  "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
 terreate_configure_target(terreate_asset)
 
 set_target_properties(terreate_asset PROPERTIES

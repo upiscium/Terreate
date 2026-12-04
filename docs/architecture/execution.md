@@ -56,7 +56,7 @@ the code never creates a thread. The matches are not worker threads:
   allocation budget (`live_bytes`, `budget`).
 - `std::call_once` guards the one-time Basis Universal transcoder initialization.
 - Immutable function-local `static const` objects (for example every component's `std::error_category`, one sRGB lookup table in the mip chain
-  generator, the empty `RuntimeDescription` returned by `Runtime::requested()`) are immutable after their initialization, which C++ makes thread-safe.
+  generator and one in the image resize, the empty `RuntimeDescription` returned by `Runtime::requested()`) are immutable after their initialization, which C++ makes thread-safe.
 
 These are synchronization and state, not execution. Honest limits of this check: it covers code in this
 repository. Dependencies (the Vulkan loader and drivers, VMA, GLFW, Basis Universal, Draco, meshoptimizer,
