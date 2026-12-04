@@ -21,7 +21,8 @@ capabilities, environment, or pipeline compatibility. A later optional
 validator or native Vulkan driver may reject them. No Shader Compiler or
 Reflection backend is linked into Terreate::Graphics.
 
-Optional reflection of a binary (#262) is a separate Adapter and set of plain values, never part of this path: see
+Optional compilation of source to SPIR-V on the CPU (#261) is a separate contract with no backend in Graphics: see
+[Shader compiler adapter contract](shader_compiler.md). Optional reflection of a binary (#262) is a separate Adapter and set of plain values, never part of this path: see
 [Shader reflection values](shader_reflection.md) and the [SPIR-V reflection Adapter](spirv_reflection.md).
 
 ## Explicit Vulkan ShaderModule
@@ -78,7 +79,8 @@ in the source, not tested). `SpirvBinary` is a CPU value: reading one is safe, a
 
 ## Extensions
 
-Optional Shader Compiler adapters (#261) and reflection (#262), Descriptor
+The shader compiler adapter contract (#261, see [Shader compiler contract](shader_compiler.md)) is an optional CPU-only
+layer over this path; reflection (#262), Descriptor
 (#266), GraphicsPipeline (#267), and Dynamic Rendering/draw (#265) remain
 separately planned work. This utility does not manage resource-use provenance,
 GPU completion, queue selection, or device-lost recovery.

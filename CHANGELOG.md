@@ -6,6 +6,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
+### Added
+
+- **Shader compiler adapter contract (#261)**: `<terreate/graphics/shader_compiler.hpp>` defines, CPU-only and without a
+  compiler dependency, `ShaderCompileRequest` (source, identity, language, stage, entry point, target environment, optimization
+  hint, macros, include hook, `backend_options` escape hatch, limits), `ShaderCompileResult` (SPIR-V words, structured
+  `ShaderCompileDiagnostic`s with locations, backend name and version, applied/ignored options, include provenance, an explicit
+  `succeeded`), `ShaderCompilerView` (an application-bound backend), `ShaderIncludeResolverView` and `ShaderIncludeSession`
+  (the library never opens a file; depth, count and byte limits are enforced centrally), `compileShader` and
+  `emitShaderCompileDiagnostics` (forwarding to a `DiagnosticSinkView`), and the `ShaderCompileError` category. A source error
+  is a normal result with error diagnostics; a request, limit, adapter or backend failure is a `Result` error. No backend ships:
+  precompiled SPIR-V remains the first-class path, Graphics works with no compiler bound, and no implicit compile exists. See
+  `docs/architecture/shader_compiler.md` (including the offline versus runtime table). Tests: `graphics.shader_compiler`,
+  `graphics.shader_compiler.gpu`, with a fake reference backend in the test tree only.
 ### Documentation
 
 - **Thread-affinity and synchronization statements per component** (#514; documentation and header comments only, no behavior

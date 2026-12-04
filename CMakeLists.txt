@@ -1847,6 +1847,22 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "graphics\\.reflection_conversion: reflection-conversion=PASS"
       FAIL_REGULAR_EXPRESSION "graphics\\.reflection_conversion: (assertion=FAIL|.*BLOCKED)")
 
+    # #261: the shader compiler adapter contract, proven by a FAKE reference backend that lives only
+    # in the test (no compiler library). The default mode is CPU-only; `gpu` passes the words of a
+    # compile to createShaderModule on every usable device.
+    add_executable(terreate_graphics_shader_compiler_tests
+      tests/test_graphics_shader_compiler.cpp)
+    target_link_libraries(terreate_graphics_shader_compiler_tests PRIVATE Terreate::Graphics)
+    terreate_configure_target(terreate_graphics_shader_compiler_tests)
+    add_test(NAME graphics.shader_compiler COMMAND terreate_graphics_shader_compiler_tests)
+    set_tests_properties(graphics.shader_compiler PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.shader_compiler: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "graphics\\.shader_compiler: (assertion=FAIL|.*BLOCKED)")
+    add_test(NAME graphics.shader_compiler.gpu COMMAND terreate_graphics_shader_compiler_tests gpu)
+    set_tests_properties(graphics.shader_compiler.gpu PROPERTIES
+      PASS_REGULAR_EXPRESSION "graphics\\.shader_compiler: shader-compiler-gpu=(PASS|SKIP)"
+      FAIL_REGULAR_EXPRESSION "graphics\\.shader_compiler: (assertion=FAIL|.*BLOCKED)")
+
     # #448: vertex layouts built from a struct (CPU and headless).
     add_executable(terreate_graphics_vertex_layout_tests tests/test_graphics_vertex_layout.cpp)
     target_link_libraries(terreate_graphics_vertex_layout_tests PRIVATE Terreate::Graphics)

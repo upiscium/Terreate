@@ -175,7 +175,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | pick a GPU and create a Device | [Physical device](architecture/physical-device.md), [Logical device](architecture/logical-device.md) | [Graphics](api/graphics.md) |
 | create buffers and images | [Allocator](architecture/allocator.md), [Buffer](architecture/buffer.md), [Image](architecture/image.md) | [Graphics](api/graphics.md) |
 | upload and read back data | [Upload batch](architecture/upload_batch.md), [Readback batch](architecture/readback_batch.md) | [Graphics](api/graphics.md) |
-| describe shaders, descriptors and pipelines | [Shader module](architecture/shader_module.md), [Descriptors](architecture/descriptor_api.md), [Graphics pipeline](architecture/graphics_pipeline.md) | [Graphics](api/graphics.md) |
+| describe shaders, descriptors and pipelines | [Shader module](architecture/shader_module.md), [Shader compiler contract (optional, no backend bundled)](architecture/shader_compiler.md), [Descriptors](architecture/descriptor_api.md), [Graphics pipeline](architecture/graphics_pipeline.md) | [Graphics](api/graphics.md) |
 | record and submit work, know when the GPU is done | [Command lifecycle](architecture/command_lifecycle.md), [Submission](architecture/gpu_submission.md), [Completion](architecture/gpu_completion.md), [Retirement](architecture/gpu_retirement.md) | [Graphics](api/graphics.md) |
 | present to a window | [Surface](architecture/surface.md), [Presentation](architecture/presentation.md) | [Integration](api/integration.md) |
 
