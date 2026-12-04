@@ -4,7 +4,8 @@ set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
 set(_Terreate_supported_components Core Asset Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
-  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect)
+  AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect
+  AdapterGraphicsShaderc)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
@@ -39,6 +40,8 @@ set(_Terreate_adapter_graphics_spirv_reflect_built
 # Adapter target names it as a link-only requirement; SPIRV-Reflect is compiled into the Adapter and
 # is named nowhere.
 set(_Terreate_spirv_tools_target "@_terreate_spirv_tools_target@")
+set(_Terreate_adapter_graphics_shaderc_built
+  "@TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC@")
 set(_Terreate_minimum_vulkan_api_version "1.3")
 # CMake 3.28/3.29 let a dependency package overwrite PACKAGE_PREFIX_DIR in
 # this scope.  Preserve Terreate's prefix before any dependency is loaded so
@@ -65,6 +68,8 @@ if(Terreate_FIND_COMPONENTS)
     # The Platform-Graphics and Asset-Graphics Integrations need Graphics, with
     # the same required-or-optional strength, but only when they were built.
     if(_Terreate_requested_component STREQUAL "Graphics" OR
+       (_Terreate_requested_component STREQUAL "AdapterGraphicsShaderc" AND
+        _Terreate_adapter_graphics_shaderc_built) OR
        (_Terreate_requested_component STREQUAL "AdapterGraphicsSpirvReflect" AND
         _Terreate_adapter_graphics_spirv_reflect_built) OR
        (_Terreate_requested_component STREQUAL "IntegrationAssetGraphics" AND
@@ -702,6 +707,119 @@ if(_Terreate_adapter_graphics_spirv_reflect_built AND _Terreate_graphics_availab
   endif()
 endif()
 
+# The AdapterGraphicsShaderc component (#521) is the only component that owns shaderc: its static
+# library links the shaderc shared library privately, so a consumer's link needs it again. shaderc
+# publishes no CMake package, so it is found by files, the way the build found it: a root the
+# consumer names (TERREATE_SHADERC_DIR or the environment variable SHADERC_DIR: include/shaderc/
+# shaderc.hpp and the library below lib), then the
+# standard search (the package names no path of the build that made it). The exported target names the
+# imported target terreate_shaderc_backend, which is
+# defined here when it was not already. A required request makes a missing or too old shaderc visible,
+# an optional one leaves the other components usable, and no other request searches for it.
+set(_Terreate_shaderc_requested FALSE)
+set(_Terreate_shaderc_required FALSE)
+if(Terreate_FIND_COMPONENTS)
+  foreach(_Terreate_requested_component IN LISTS Terreate_FIND_COMPONENTS)
+    if(_Terreate_requested_component STREQUAL "AdapterGraphicsShaderc")
+      set(_Terreate_shaderc_requested TRUE)
+      if(Terreate_FIND_REQUIRED_${_Terreate_requested_component})
+        set(_Terreate_shaderc_required TRUE)
+      endif()
+    endif()
+  endforeach()
+elseif(_Terreate_adapter_graphics_shaderc_built)
+  set(_Terreate_shaderc_requested TRUE)
+  set(_Terreate_shaderc_required TRUE)
+endif()
+
+set(_Terreate_adapter_graphics_shaderc_available FALSE)
+if(_Terreate_adapter_graphics_shaderc_built AND _Terreate_graphics_available AND
+   _Terreate_shaderc_requested)
+  set(_Terreate_shaderc_too_old FALSE)
+  set(_Terreate_shaderc_include_dir "")
+  set(_Terreate_shaderc_library "")
+  if(TARGET terreate_shaderc_backend)
+    get_target_property(_Terreate_shaderc_library terreate_shaderc_backend IMPORTED_LOCATION)
+    get_target_property(_Terreate_shaderc_include_dir terreate_shaderc_backend
+      INTERFACE_INCLUDE_DIRECTORIES)
+  else()
+    unset(_Terreate_shaderc_include_dir_found)
+    unset(_Terreate_shaderc_library_found)
+    set(_Terreate_shaderc_roots)
+    if(DEFINED TERREATE_SHADERC_DIR AND NOT "${TERREATE_SHADERC_DIR}" STREQUAL "")
+      list(APPEND _Terreate_shaderc_roots "${TERREATE_SHADERC_DIR}")
+    endif()
+    if(DEFINED ENV{SHADERC_DIR} AND NOT "$ENV{SHADERC_DIR}" STREQUAL "")
+      list(APPEND _Terreate_shaderc_roots "$ENV{SHADERC_DIR}")
+    endif()
+    if(_Terreate_shaderc_roots)
+      find_path(_Terreate_shaderc_include_dir_found NAMES shaderc/shaderc.hpp
+        HINTS ${_Terreate_shaderc_roots} PATH_SUFFIXES include NO_DEFAULT_PATH NO_CACHE)
+      find_library(_Terreate_shaderc_library_found NAMES shaderc_shared shaderc
+        HINTS ${_Terreate_shaderc_roots} PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+        NO_DEFAULT_PATH NO_CACHE)
+    endif()
+    # No root named (or it holds nothing): the standard search, like Debian's libshaderc-dev.
+    if(NOT _Terreate_shaderc_include_dir_found OR NOT _Terreate_shaderc_library_found)
+      find_path(_Terreate_shaderc_include_dir_found NAMES shaderc/shaderc.hpp NO_CACHE)
+      find_library(_Terreate_shaderc_library_found NAMES shaderc_shared shaderc NO_CACHE)
+    endif()
+    if(_Terreate_shaderc_include_dir_found)
+      set(_Terreate_shaderc_include_dir "${_Terreate_shaderc_include_dir_found}")
+    endif()
+    if(_Terreate_shaderc_library_found AND NOT "${_Terreate_shaderc_library_found}" MATCHES "\\.a$")
+      set(_Terreate_shaderc_library "${_Terreate_shaderc_library_found}")
+    endif()
+  endif()
+  # shaderc has no version, so the API the Adapter uses must be declared in its headers (the same
+  # names as at build time; the oldest release with them that was tested is 2025.2).
+  if(NOT "${_Terreate_shaderc_include_dir}" STREQUAL "" AND
+     NOT "${_Terreate_shaderc_library}" STREQUAL "" AND NOT TARGET terreate_shaderc_backend)
+    set(_Terreate_shaderc_header_text "")
+    foreach(_Terreate_shaderc_header IN ITEMS shaderc.h env.h shaderc.hpp)
+      if(EXISTS "${_Terreate_shaderc_include_dir}/shaderc/${_Terreate_shaderc_header}")
+        file(READ "${_Terreate_shaderc_include_dir}/shaderc/${_Terreate_shaderc_header}"
+          _Terreate_shaderc_one_header)
+        string(APPEND _Terreate_shaderc_header_text "${_Terreate_shaderc_one_header}")
+      endif()
+    endforeach()
+    unset(_Terreate_shaderc_one_header)
+    foreach(_Terreate_shaderc_name IN ITEMS shaderc_env_version_vulkan_1_4
+        shaderc_spirv_version_1_6 shaderc_mesh_shader shaderc_callable_shader
+        shaderc_compile_options_set_nan_clamp shaderc_compile_options_set_vulkan_rules_relaxed
+        shaderc_compile_options_set_include_callbacks shaderc_get_spv_version IncluderInterface)
+      string(FIND "${_Terreate_shaderc_header_text}" "${_Terreate_shaderc_name}"
+        _Terreate_shaderc_position)
+      if(_Terreate_shaderc_position EQUAL -1)
+        set(_Terreate_shaderc_too_old TRUE)
+      endif()
+    endforeach()
+    unset(_Terreate_shaderc_header_text)
+  endif()
+  if(_Terreate_shaderc_too_old)
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterGraphicsShaderc requires shaderc 2025.2 or newer (its headers in ${_Terreate_shaderc_include_dir}/shaderc lack the Vulkan 1.4 environment or the other names the Adapter uses): older releases are not supported")
+    if(_Terreate_shaderc_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  elseif(NOT "${_Terreate_shaderc_include_dir}" STREQUAL "" AND
+         NOT "${_Terreate_shaderc_library}" STREQUAL "")
+    if(NOT TARGET terreate_shaderc_backend)
+      add_library(terreate_shaderc_backend SHARED IMPORTED)
+      set_target_properties(terreate_shaderc_backend PROPERTIES
+        IMPORTED_LOCATION "${_Terreate_shaderc_library}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_Terreate_shaderc_include_dir}")
+    endif()
+    set(_Terreate_adapter_graphics_shaderc_available TRUE)
+  else()
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterGraphicsShaderc is unavailable because shaderc (include/shaderc/shaderc.hpp and libshaderc_shared or libshaderc) was not found; name its root with TERREATE_SHADERC_DIR or the environment variable SHADERC_DIR")
+    if(_Terreate_shaderc_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  endif()
+endif()
+
 # Import exactly the requested component dependency closure.  Core is a
 # dependency of Platform and Graphics, but an explicit Core request must not
 # import either optional component merely because those targets were built.
@@ -719,6 +837,7 @@ set(_Terreate_import_AdapterAssetDraco FALSE)
 set(_Terreate_import_AdapterAssetMeshopt FALSE)
 set(_Terreate_import_AdapterAssetBasisu FALSE)
 set(_Terreate_import_AdapterGraphicsSpirvReflect FALSE)
+set(_Terreate_import_AdapterGraphicsShaderc FALSE)
 if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_core_built)
     set(_Terreate_import_Core TRUE)
@@ -757,6 +876,11 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   if(_Terreate_adapter_graphics_spirv_reflect_available)
     set(_Terreate_import_AdapterGraphicsSpirvReflect TRUE)
+  endif()
+  if(_Terreate_adapter_graphics_shaderc_available)
+    set(_Terreate_import_AdapterGraphicsShaderc TRUE)
+    set(_Terreate_import_Graphics TRUE)
+    set(_Terreate_import_Core TRUE)
   endif()
   if(_Terreate_integration_platform_graphics_available)
     set(_Terreate_import_IntegrationPlatformGraphics TRUE)
@@ -835,6 +959,13 @@ else()
       set(_Terreate_import_AdapterGraphicsSpirvReflect TRUE)
       set(_Terreate_import_Graphics TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "AdapterGraphicsShaderc" AND
+           _Terreate_adapter_graphics_shaderc_available)
+      # It implements Graphics' shader compiler contract, so Graphics and Core come with it; shaderc
+      # was found above. Nothing else is searched for or imported.
+      set(_Terreate_import_AdapterGraphicsShaderc TRUE)
+      set(_Terreate_import_Graphics TRUE)
+      set(_Terreate_import_Core TRUE)
     endif()
   endforeach()
 endif()
@@ -845,7 +976,7 @@ endif()
 foreach(_Terreate_component IN ITEMS Core Asset Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                   AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                  AdapterGraphicsSpirvReflect)
+                                  AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
   if(_Terreate_import_${_Terreate_component})
     set(_Terreate_component_file
@@ -884,6 +1015,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper ADAPTER_ASSET_MESHOPT)
   elseif(_Terreate_component STREQUAL "AdapterAssetBasisu")
     set(_Terreate_component_upper ADAPTER_ASSET_BASISU)
+  elseif(_Terreate_component STREQUAL "AdapterGraphicsShaderc")
+    set(_Terreate_component_upper ADAPTER_GRAPHICS_SHADERC)
   elseif(_Terreate_component STREQUAL "AdapterGraphicsSpirvReflect")
     set(_Terreate_component_upper ADAPTER_GRAPHICS_SPIRV_REFLECT)
   elseif(_Terreate_component STREQUAL "AdapterAssetImageStb")
@@ -900,7 +1033,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
-          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, and AdapterGraphicsSpirvReflect")
+          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, AdapterGraphicsSpirvReflect, and AdapterGraphicsShaderc")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
     if(_Terreate_component STREQUAL "Graphics" AND
@@ -957,6 +1090,14 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         set(Terreate_NOT_FOUND_MESSAGE
           "Terreate AdapterGraphicsSpirvReflect is unavailable because Graphics or SPIRV-Tools is unavailable")
+      endif()
+    elseif(_Terreate_component STREQUAL "AdapterGraphicsShaderc" AND
+           _Terreate_adapter_graphics_shaderc_built AND
+           NOT _Terreate_adapter_graphics_shaderc_available)
+      # Graphics or shaderc is unavailable; keep the explanation set above.
+      if(NOT Terreate_NOT_FOUND_MESSAGE)
+        set(Terreate_NOT_FOUND_MESSAGE
+          "Terreate AdapterGraphicsShaderc is unavailable because Graphics or shaderc is unavailable")
       endif()
     else()
       string(CONCAT Terreate_NOT_FOUND_MESSAGE

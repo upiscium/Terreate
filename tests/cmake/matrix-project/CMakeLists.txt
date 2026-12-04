@@ -358,6 +358,70 @@ elseif(TARGET Terreate::AdapterGraphicsSpirvReflect)
   message(FATAL_ERROR
     "disabled component unexpectedly created Terreate::AdapterGraphicsSpirvReflect")
 endif()
+# The shaderc shader compiler Adapter (#521): present exactly when expected. Its public dependency is
+# Graphics (Core and Vulkan come through it), never Asset or Platform. shaderc is linked privately
+# through the imported target terreate_shaderc_backend, which a static library exports as a
+# link-only requirement (so a consumer's link finds it) and which appears in no public include
+# directory, definition or option: no consumer compiles against a shaderc header.
+if(TERREATE_EXPECT_ADAPTER_GRAPHICS_SHADERC)
+  if(NOT TARGET Terreate::AdapterGraphicsShaderc)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterGraphicsShaderc")
+  endif()
+  get_target_property(_shaderc_links terreate_adapter_graphics_shaderc LINK_LIBRARIES)
+  if(NOT "${_shaderc_links}" STREQUAL "Terreate::Graphics;terreate_shaderc_backend")
+    message(FATAL_ERROR
+      "the shaderc Adapter must link exactly Graphics publicly and shaderc privately in "
+      "LINK_LIBRARIES: ${_shaderc_links}")
+  endif()
+  get_target_property(_shaderc_interface_links terreate_adapter_graphics_shaderc
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_shaderc_interface_links}" STREQUAL
+     "Terreate::Graphics;$<LINK_ONLY:terreate_shaderc_backend>")
+    message(FATAL_ERROR
+      "the shaderc Adapter must expose exactly Graphics and a link-only shaderc in "
+      "INTERFACE_LINK_LIBRARIES: ${_shaderc_interface_links}")
+  endif()
+  get_target_property(_shaderc_backend_includes terreate_shaderc_backend INTERFACE_INCLUDE_DIRECTORIES)
+  get_target_property(_shaderc_backend_library terreate_shaderc_backend IMPORTED_LOCATION)
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_shaderc_interface terreate_adapter_graphics_shaderc ${_interface_property})
+    set(_shaderc_leaked FALSE)
+    foreach(_shaderc_path IN ITEMS "${_shaderc_backend_includes}" "${_shaderc_backend_library}")
+      if(NOT "${_shaderc_path}" STREQUAL "" AND NOT "${_shaderc_interface}" STREQUAL "" AND
+         NOT "${_shaderc_interface}" MATCHES "NOTFOUND")
+        string(FIND "${_shaderc_interface}" "${_shaderc_path}" _shaderc_position)
+        if(NOT _shaderc_position EQUAL -1)
+          set(_shaderc_leaked TRUE)
+        endif()
+      endif()
+    endforeach()
+    if(_shaderc_leaked OR "${_shaderc_interface}" MATCHES "libshaderc|shaderc_combined|SHADERC_EXPORT")
+      message(FATAL_ERROR
+        "shaderc leaked into the public ${_interface_property} of the Adapter: ${_shaderc_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterGraphicsShaderc)
+  message(FATAL_ERROR "disabled component unexpectedly created Terreate::AdapterGraphicsShaderc")
+endif()
+# Nothing else receives shaderc, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
+    terreate_adapter_graphics_spirv_reflect)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Ss]haderc")
+        message(FATAL_ERROR
+          "${_other_target} must not link shaderc or the shaderc Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 # Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
 foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
     terreate_integration_platform_graphics terreate_integration_asset_graphics
@@ -470,7 +534,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -684,6 +748,43 @@ int main() {
   const auto result = terreate::adapter::graphics_spirv_reflect::reflectSpirv(
       std::span<const std::uint32_t>{});
   return result.has_value() ? 1 : 0;
+}
+]=])
+elseif(_component STREQUAL "AdapterGraphicsShaderc")
+  # One include proves the Adapter's and Graphics' usage requirements reach a consumer, that the
+  # consumer sees neither shaderc, Asset nor GLFW through them, and (by linking) that the
+  # Adapter's archive finds shaderc at link time: the program refuses an unsupported language, which
+  # needs nothing but an initialized shaderc.
+  set(_consumer_source [=[
+#include <terreate/adapter/graphics_shaderc/compiler.hpp>
+
+#include <type_traits>
+#include <utility>
+
+#if defined(SHADERC_SHADERC_H_) || defined(SHADERC_SHADERC_HPP_) || defined(GLFW_VERSION_MAJOR)
+#error "the shaderc Adapter must not expose shaderc or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(std::declval<const terreate::adapter::graphics_shaderc::ShadercCompiler &>().compile(
+        std::declval<const terreate::graphics::ShaderCompileRequest &>())),
+    terreate::Result<terreate::graphics::ShaderCompileResult>>);
+
+int main() {
+  terreate::adapter::graphics_shaderc::ShadercCompiler compiler;
+  if (!compiler.valid())
+    return 2;
+  terreate::graphics::ShaderCompileRequest request;
+  request.source = terreate::graphics::shaderSourceBytes("void main() {}");
+  request.name = "matrix.glsl";
+  request.language = terreate::graphics::ShaderSourceLanguage::wgsl;
+  const auto result = compiler.compile(request);
+  return !result.has_value() &&
+                 result.error().code() ==
+                     terreate::graphics::make_error_code(
+                         terreate::graphics::ShaderCompileError::unsupported_language)
+             ? 0
+             : 1;
 }
 ]=])
 elseif(_component STREQUAL "IntegrationAssetGraphics")
