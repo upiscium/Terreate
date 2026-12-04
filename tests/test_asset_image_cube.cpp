@@ -151,6 +151,21 @@ ImageData constantFaces(std::uint32_t n, std::uint32_t cubes = 1) {
 
 // ------------------------------------------------------------------------------------------
 
+EquirectToCubeOptions toCube(std::uint32_t face, ResizeFilter filter) {
+  EquirectToCubeOptions options;
+  options.face_size = face;
+  options.filter = filter;
+  return options;
+}
+
+CubeToEquirectOptions toEquirect(const ImageExtent &size, ResizeFilter filter) {
+  CubeToEquirectOptions options;
+  options.width = size.width;
+  options.height = size.height;
+  options.filter = filter;
+  return options;
+}
+
 void faceTable() {
   const auto at = [](double x, double y, double z) { return cubeFaceCoordinate(x, y, z); };
   const auto is = [](const std::optional<CubeFaceCoordinate> &c, CubeFace face, double u,
@@ -370,6 +385,52 @@ void layouts() {
         "1 x 1 faces, custom entries kept");
 }
 
+// The same single-level image with padded rows (7 bytes) and a gap before every layer.
+ImageData padded(const ImageData &in) {
+  ImageData out = in;
+  out.data.clear();
+  out.subresources.clear();
+  const std::size_t pitch = static_cast<std::size_t>(in.extent.width) * byteSize(in.format) + 7;
+  for (std::uint32_t layer = 0; layer < in.array_layers; ++layer) {
+    const std::size_t offset = out.data.size() + 5;
+    out.data.resize(offset + pitch * in.extent.height, std::byte{0xEE});
+    const auto tight = in.bytes(0, layer);
+    const std::size_t row = static_cast<std::size_t>(in.extent.width) * byteSize(in.format);
+    for (std::size_t y = 0; y < in.extent.height; ++y)
+      std::memcpy(out.data.data() + offset + y * pitch, tight->data() + y * row, row);
+    out.subresources.push_back({0, layer, offset, pitch, pitch * in.extent.height});
+  }
+  return out;
+}
+
+void paddedInputs() {
+  const auto cube = numberedCube({6, 2}, PixelFormat::rgba8);
+  const auto padded_cube = padded(cube);
+  check(validate(padded_cube).has_value(), "padded cube fixture validates");
+  for (CubeLayout layout :
+       {CubeLayout::cross_horizontal, CubeLayout::cross_vertical, CubeLayout::strip_vertical}) {
+    const auto a = must(cubeToFaces(cube, layout), "tight");
+    const auto b = must(cubeToFaces(padded_cube, layout), "padded");
+    check(a.data == b.data, "cubeToFaces ignores padding (also the rotated -Z cell)");
+    check(must(facesToCube(padded(a), layout), "padded back").data == cube.data,
+          "facesToCube reads a padded layout image with several layers");
+  }
+  check(must(cubeToFaces(padded_cube), "list").size() == 12, "list of a padded cube");
+  const auto fcube = numberedCube({6, 2}, PixelFormat::rgba32f);
+  for (ResizeFilter filter : {ResizeFilter::triangle, ResizeFilter::lanczos3}) {
+    const auto a = must(cubeToEquirectangular(fcube, toEquirect({16, 8, 1}, filter)), "tight pano");
+    const auto b =
+        must(cubeToEquirectangular(padded(fcube), toEquirect({16, 8, 1}, filter)), "padded pano");
+    check(a.data == b.data, "cubeToEquirectangular ignores padding");
+  }
+  const auto pano = make(PixelFormat::rgba8, kSrgb, AlphaMode::straight, {16, 8, 1},
+                         noise(std::size_t{16} * 8 * 4, Seed{3}), 1);
+  const auto a = must(equirectangularToCube(pano, toCube(5, ResizeFilter::catmull_rom)), "tight");
+  const auto b =
+      must(equirectangularToCube(padded(pano), toCube(5, ResizeFilter::catmull_rom)), "padded");
+  check(a.data == b.data, "equirectangularToCube ignores padding");
+}
+
 void layoutErrors() {
   const auto cube = constantFaces(2);
   // An extent that is no cross.
@@ -463,21 +524,6 @@ void layoutErrors() {
 }
 
 // ------------------------------------------------------------------------------------------
-
-EquirectToCubeOptions toCube(std::uint32_t face, ResizeFilter filter) {
-  EquirectToCubeOptions options;
-  options.face_size = face;
-  options.filter = filter;
-  return options;
-}
-
-CubeToEquirectOptions toEquirect(const ImageExtent &size, ResizeFilter filter) {
-  CubeToEquirectOptions options;
-  options.width = size.width;
-  options.height = size.height;
-  options.filter = filter;
-  return options;
-}
 
 void equirectMapping() {
   // Cube -> panorama, nearest, every face a constant (+X 1, -X 2, +Y 3, -Y 4, +Z 5, -Z 6). W = 8,
@@ -1021,6 +1067,7 @@ int main() {
   faceTable();
   layouts();
   layoutErrors();
+  paddedInputs();
   equirectMapping();
   neighbourTaps();
   seams();

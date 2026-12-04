@@ -83,20 +83,22 @@ enum class CubeLayout : std::uint8_t {
 ///
 /// Errors: the `ImageDataError` of `validate(image)`; `ImageProcessError::unsupported_volume`
 /// (depth above 1); `invalid_layout` (a layout that is not an enumerator, or an extent that is
-/// not `4N x 3N`, `3N x 4N`, `6N x N` or `N x 6N` of the layout); `ImageDataError::size_overflow`.
-/// Failure is reported before the result is allocated.
+/// not `4N x 3N`, `3N x 4N`, `6N x N` or `N x 6N` of the layout); `ImageDataError::size_overflow`
+/// or `ImageProcessError::size_overflow` (a dimension above 2^30). Failure is reported before the
+/// result is allocated.
 [[nodiscard]] auto facesToCube(const ImageData &image, CubeLayout layout)
     -> terreate::Result<ImageData>;
 
 /// Assembles a cube from separate face images: `faces` holds a positive multiple of 6 images;
-/// cube `c` consists of `faces[6c] .. faces[6c + 5]` in the order `+X -X +Y -Y +Z -Z`. Every
+/// cube c consists of the images 6c to 6c + 5 in the order +X, -X, +Y, -Y, +Z, -Z. Every
 /// image must be a single 2D image (one layer, depth 1; only level 0 is read), square, and have
-/// the format, interpretation, alpha mode and extent of `faces[0]`. The result is as in the
-/// layout overload (a pure rearrangement; `custom` and `unsupported` come from `faces[0]`).
+/// the format, interpretation, alpha mode and extent of the first image. The result is as in the
+/// layout overload (a pure rearrangement; `custom` and `unsupported` come from the first image).
 ///
 /// Errors: the `ImageDataError` of `validate` of any image; `invalid_cube_layers` (not a positive
 /// multiple of 6); `unsupported_volume`; `cube_not_square`; `face_mismatch` (images that differ,
-/// or with more than one layer); `ImageDataError::size_overflow`.
+/// or with more than one layer); `ImageDataError::size_overflow` or
+/// `ImageProcessError::size_overflow` (a dimension above 2^30).
 [[nodiscard]] auto facesToCube(std::span<const ImageData> faces) -> terreate::Result<ImageData>;
 
 /// The inverse of `facesToCube(image, layout)`: writes every cube of `cube` into one image of
@@ -107,8 +109,8 @@ enum class CubeLayout : std::uint8_t {
 ///
 /// Errors: the `ImageDataError` of `validate(cube)`; `unsupported_volume`; `invalid_cube_layers`
 /// (the layer count is not a positive multiple of 6); `cube_not_square`; `invalid_layout`;
-/// `ImageDataError::size_overflow` (before allocation; the result has at most twice the pixels of
-/// the cube).
+/// `ImageDataError::size_overflow` or `ImageProcessError::size_overflow` (a dimension above 2^30)
+/// (before allocation; the result has at most twice the pixels of the cube).
 [[nodiscard]] auto cubeToFaces(const ImageData &cube, CubeLayout layout)
     -> terreate::Result<ImageData>;
 
@@ -172,7 +174,8 @@ struct CubeToEquirectOptions {
 /// Errors: the `ImageDataError` of `validate(image)`; `filter_not_selected`, `invalid_filter`,
 /// `invalid_extent`, `unsupported_volume`; `DecodeError::dimension_exceeded` /
 /// `pixel_count_exceeded`; `size_overflow` (a dimension above 2^30);
-/// `ImageDataError::size_overflow`; `output_too_large`. All before the result is allocated.
+/// `ImageDataError::size_overflow` or `ImageProcessError::size_overflow` (a dimension above 2^30);
+/// `output_too_large`. All before the result is allocated.
 [[nodiscard]] auto equirectangularToCube(const ImageData &image,
                                          const EquirectToCubeOptions &options)
     -> terreate::Result<ImageData>;

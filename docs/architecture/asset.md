@@ -932,7 +932,7 @@ the integers `j` with `|j - p| < radius` and the weight `k(j - p)`, the kernel i
 dropped and the rest are normalized to sum 1 per axis (taps in increasing `j`); the 2D result is the sum over the `y` taps of
 `wy` times the sum over the `x` taps of `wx` times the texel (inner sum first, in this order, in binary64). So `triangle` is bilinear
 interpolation and `catmull_rom` is bicubic. `nearest` and `box` coincide when sampling at a point (a box has no area to
-average): the texel containing `p`, which is `floor(p + 0.5)`, ties (an exact half position) going to the higher index. The filter
+average): the texel containing `p`, which is `floor(p + 0.5)`, ties (an exact half position) going to the higher index. On a cube face a position exactly on an edge (`p + 0.5 = N`) is such a tie: the tap is the first texel of the neighbouring face, not the edge texel. The filter
 is **required**: empty is `filter_not_selected`, a non-enumerator `invalid_filter`. Colors are handled as in `resizeImage`: `srgb` in
 linear light unless `filter_in_stored_space`, straight alpha filtered premultiplied (alpha <= 0 uses the plain filtered color),
 normal maps renormalized unless `renormalize_normals` is false (the vectors are resampled, **not rotated** into the
@@ -998,7 +998,7 @@ continuity is approximate: the largest step is at most 0.3 of the data range the
 jump of the data size. A smooth function of the direction sampled into a `32 x 32` cube comes back in the `256 x 128` panorama with a
 largest error of 0.0048 (`triangle`), 0.0034 (`catmull_rom`), 0.0040 (`mitchell`), 0.0034 (`lanczos3`), also at edges and corners (the error
 of the unfolding itself: a neighbour's texel is at net distance `k` where the sphere would put it at a slightly different angle; second
-order in `k / N`). Changing one entry of the table raises that error above 0.08.
+order in `k / N`). Changing one entry of the table by hand (a manual mutation, not a test) raised that error above 0.08.
 
 **Round trips, measured.** A smooth panorama (`128 x 64`) to a `64 x 64` cube and back with the same filter: largest error 0.0015
 (`triangle`), 0.0010 (`catmull_rom`), 0.0012 (`lanczos3`) for data in [-1, 1]; bounded in the test with a margin. A round trip
@@ -1016,8 +1016,9 @@ and `options.limits` before anything is allocated (`DecodeError::dimension_excee
 2^30 is `size_overflow`); the whole result (all faces of all cubes) must not exceed `max_output_bytes` (default 1 GiB:
 `output_too_large`); `ImageDataError::size_overflow` for a result that does not fit `std::size_t`. There is no intermediate buffer
 (every output pixel is computed on its own), so there is no other temporary memory limit. Errors are checked in this order: `validate`;
-`filter_not_selected`; `invalid_filter`; `invalid_extent`; the `DecodeLimits`; `size_overflow`; the cube shape
-(`unsupported_volume`, `invalid_cube_layers`, `cube_not_square`); `ImageDataError::size_overflow`; `output_too_large`.
+`filter_not_selected`; `invalid_filter`; `invalid_extent`; the `DecodeLimits`; the cube shape
+(`unsupported_volume`, `invalid_cube_layers`, `cube_not_square`); a dimension above 2^30 (`ImageProcessError::size_overflow`);
+`ImageDataError::size_overflow`; `output_too_large`.
 
 **Not part of this function: environment filtering.** Radiance, irradiance and prefiltered-specular filtering of an environment
 (IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* implemented here; they are the subject of #290. These
