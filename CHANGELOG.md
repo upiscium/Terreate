@@ -8,6 +8,20 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU glyph bitmap and atlas contracts (#342, part 2 of 2)**: `<terreate/asset/glyph_atlas.hpp>` adds `GlyphRasterKind`
+  (`coverage`, `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`; separate from `PixelFormat`, with `rasterKindAllows` listing the
+  legal kind x format x interpretation x alpha combinations), the explicit `DistanceFieldInfo` (no defaults; unset is invalid),
+  `GlyphBitmap` (reuses `ImageData`), integer `AtlasRect` / `AtlasExtent` as the source of truth with the pure
+  `uvFromRect(rect, page, inset_texels)` (pixel edges, binary64, one rounding to float), `RasterKey` with a 26.6 `em_q6`
+  (`quantizeEmPixels`, `dequantizeEmPixels`, `makeRasterKey`, integer `==`, `<=>` and `std::hash`), `GlyphAtlasEntry`
+  (`rect` with padding, `content` inside it), `GlyphAtlas` (owning, possibly empty `pages`, `find`), the type-only
+  `AtlasPackPolicy` (`allow_rotate` must be false) and `AtlasLimits` / `AtlasValidateOptions` (explicit; `check_overlap` is
+  required and uses an O(n log n) sweep). `FontError` gains `invalid_raster_kind`, `missing_distance_field_info`,
+  `invalid_distance_field_info`, `invalid_bitmap`, `atlas_rect_out_of_bounds`, `atlas_rect_overlap`, `invalid_atlas_page`,
+  `duplicate_atlas_entry` and `rotation_not_supported` (values 15 to 23, appended). No Vulkan, Graphics or third-party include;
+  packing, SDF generation (#343), rasterization (#527), GPU upload (#344) and shaping (#301) are not included. This completes the
+  scope of #342. Tests: `asset.glyph_atlas`.
+
 - **CPU font and glyph data contracts (#342, part 1 of 2)**: `<terreate/asset/font.hpp>` adds `FontId`, `GlyphId` and
   `GlyphKey` (strong ids, ordering, `std::hash`), `FontUnits`, `FontMetrics`, `FontScale`, `FontContainer`, the borrowed
   `FontSource`, `FontFlags`, `FontCoverage` (sorted non-overlapping `CodepointRange` list, `covers`), the owning `FontFace`,
@@ -238,6 +252,20 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
   on Wayland, native Vulkan calls in the examples).
 
 ### Added
+
+- **CPU glyph bitmap and atlas contracts (#342, part 2 of 2)**: `<terreate/asset/glyph_atlas.hpp>` adds `GlyphRasterKind`
+  (`coverage`, `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`; separate from `PixelFormat`, with `rasterKindAllows` listing the
+  legal kind x format x interpretation x alpha combinations), the explicit `DistanceFieldInfo` (no defaults; unset is invalid),
+  `GlyphBitmap` (reuses `ImageData`), integer `AtlasRect` / `AtlasExtent` as the source of truth with the pure
+  `uvFromRect(rect, page, inset_texels)` (pixel edges, binary64, one rounding to float), `RasterKey` with a 26.6 `em_q6`
+  (`quantizeEmPixels`, `dequantizeEmPixels`, `makeRasterKey`, integer `==`, `<=>` and `std::hash`), `GlyphAtlasEntry`
+  (`rect` with padding, `content` inside it), `GlyphAtlas` (owning, possibly empty `pages`, `find`), the type-only
+  `AtlasPackPolicy` (`allow_rotate` must be false) and `AtlasLimits` / `AtlasValidateOptions` (explicit; `check_overlap` is
+  required and uses an O(n log n) sweep). `FontError` gains `invalid_raster_kind`, `missing_distance_field_info`,
+  `invalid_distance_field_info`, `invalid_bitmap`, `atlas_rect_out_of_bounds`, `atlas_rect_overlap`, `invalid_atlas_page`,
+  `duplicate_atlas_entry` and `rotation_not_supported` (values 15 to 23, appended). No Vulkan, Graphics or third-party include;
+  packing, SDF generation (#343), rasterization (#527), GPU upload (#344) and shaping (#301) are not included. This completes the
+  scope of #342. Tests: `asset.glyph_atlas`.
 
 - **Include boundary test** (#227, related #454): the dependency direction and the public/internal boundary of
   `docs/architecture/index.md` are now checked by CTest, not only by review. `cmake.include_boundary` (a CMake script, no

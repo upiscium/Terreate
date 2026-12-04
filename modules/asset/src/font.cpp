@@ -47,6 +47,24 @@ public:
       return "no fallback selector is bound";
     case FontError::no_font_covers_codepoint:
       return "no font covers the code point";
+    case FontError::invalid_raster_kind:
+      return "the glyph raster kind is unknown or does not match the pixel format";
+    case FontError::missing_distance_field_info:
+      return "a distance-field kind has no distance-field info";
+    case FontError::invalid_distance_field_info:
+      return "the distance-field info breaks a rule or is not allowed for the kind";
+    case FontError::invalid_bitmap:
+      return "the glyph bitmap image is invalid";
+    case FontError::atlas_rect_out_of_bounds:
+      return "an atlas rectangle is empty or outside its page or its reserved area";
+    case FontError::atlas_rect_overlap:
+      return "two atlas rectangles overlap";
+    case FontError::invalid_atlas_page:
+      return "an atlas page or pack policy is invalid";
+    case FontError::duplicate_atlas_entry:
+      return "two atlas entries have the same raster key";
+    case FontError::rotation_not_supported:
+      return "atlas rotation is not supported";
     }
     return "unknown font error";
   }
