@@ -30,7 +30,7 @@ namespace terreate::graphics {
 /// The failures of the compile contract. Values start at 1; new values are appended.
 ///
 /// The rule that separates them from compile diagnostics: an error in the SHADER SOURCE (syntax,
-/// types, a missing #include target) is a normal ShaderCompileResult with `succeeded == false`,
+/// types, a missing `#include` target) is a normal ShaderCompileResult with `succeeded == false`,
 /// error diagnostics and no SPIR-V. A failure of the request, the limits, the adapter or the
 /// backend itself is a Result error with one of these codes.
 enum class ShaderCompileError : std::uint8_t {
