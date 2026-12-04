@@ -112,7 +112,9 @@ public:
       -> terreate::Result<std::vector<std::string>>;
 
   /// Event processing (#348). The application decides when events are
-  /// processed; Terreate never calls application code from inside GLFW.
+  /// processed; Terreate's per-window GLFW callbacks call no application code. The one exception
+  /// is GLFW's process-wide error callback, which forwards to the diagnostic sink (see
+  /// createRuntime) on the thread that raised the error.
   /// Terreate's per-window GLFW callbacks store plain values. GLFW calls them
   /// during these calls and also synchronously inside some other GLFW calls
   /// (for example a native glfwSetWindowSize). Each of these calls returns
@@ -160,6 +162,15 @@ private:
 /// nesting is dropped, so delivery cannot recurse without bound. The
 /// GLFW_PLATFORM init hint is reset to GLFW's default after initialization:
 /// GLFW offers no way to read an earlier value back.
+///
+/// Threading of the sink: GLFW calls its error callback on the thread that raised the error, and
+/// the Runtime forwards it to `sink` (and then to the earlier callback) on that same thread, with
+/// no lock. Every GLFW call Terreate makes except postEmptyEvent is made on the Runtime thread,
+/// so the sink normally runs there. postEmptyEvent is allowed from any thread and reports a GLFW
+/// error through the same callback, so a sink can also run on the posting thread, possibly
+/// while the Runtime thread is inside the sink. An application that posts from a worker thread
+/// must make the sink target safe to call concurrently. Errors raised by other threads that
+/// call GLFW directly are delivered the same way.
 [[nodiscard]] auto createRuntime(const RuntimeDescription &description = {},
                                  terreate::DiagnosticSinkView sink = {})
     -> terreate::Result<Runtime>;

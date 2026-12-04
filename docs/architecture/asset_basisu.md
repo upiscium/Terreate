@@ -161,7 +161,8 @@ given; asking for it without Asset or without the sources is a configure error t
 ## Ownership, threading, escape hatch
 
 `transcodeKtx2` borrows its arguments for the call and returns an owning value. It decodes synchronously on the calling
-thread and owns no thread, queue or cache. Basis Universal itself is not exposed: no type or handle of it is in any header.
+thread and owns no thread, queue or cache; any thread may call it. Its only shared state, the one-time
+backend initialization, is guarded by `std::call_once` (above), and each call owns its transcoder. Basis Universal itself is not exposed: no type or handle of it is in any header.
 An application that needs more of it (the encoder, HDR, XUASTC, `.basis` files) uses Basis Universal directly.
 
 ## Minimal explicit example

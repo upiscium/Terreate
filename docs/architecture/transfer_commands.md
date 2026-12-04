@@ -141,3 +141,14 @@ graphics queue, submits through a real fence, and compares the readback: the ide
 bit-exact and the halving blit must equal the 2x2 block average with a tolerance of 1 per channel.
 Rejected calls never reach Vulkan (counted by a linker wrapper) and no device-idle wait occurs. It
 reports **BLOCKED** when the device lacks a graphics queue or a linear-blit format.
+
+## Threading
+
+No thread affinity, no lock and no state of the recorders' own. Each `record*` function here (copies, blits, barriers) reads the
+`CommandBuffer` wrapper state, validates against the Device's immutable plan and issues one `vkCmd*` call. Vulkan marks the
+command buffer and its pool as externally synchronized for that call, and so does Terreate: **externally synchronized** means the
+application serializes every call on one command buffer and its pool, including `begin`, `end`, `reset`, moves and destruction
+([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)). Recorders on buffers of different pools may
+overlap. The Buffers, Images and descriptions passed in are only read (checked in the source, not tested concurrently), so
+they may be shared by recorders on different threads; destroying or moving them must not overlap those reads. The barrier
+builders are pure functions that return values.

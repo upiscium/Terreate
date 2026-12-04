@@ -127,3 +127,14 @@ Issue #350 defines a separate structured-diagnostics event and sink contract;
 it does not change Error or Result. The diagnostics boundary preserves native
 codes and context/detail distinctions without introducing a Core-wide error
 enum, logging policy, or backend dependency.
+
+## Threading
+
+`Error` and `Result` are owning values with no shared state and no thread affinity: independent values may be used on different
+threads, and one value must not be modified while another thread reads it (the usual rule for a value type; `Error` is
+copyable and holds an `std::error_code`, strings and a source location). The error categories (`error_category()` objects of every
+component) are function-local `static const` instances, immutable after their initialization, which C++ makes thread-safe.
+`unwrap` on a failure writes the diagnostic to `stderr` with several `std::fputs` / `std::fprintf` calls (`core/src/core.cpp`)
+and then terminates; each call is atomic under the C library's stream lock, but the message as a whole is not, so two threads that
+unwrap failures at the same time can interleave their text before the first one terminates the process. Core starts no thread
+and has no global state ([execution](execution.md)).

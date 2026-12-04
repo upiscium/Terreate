@@ -81,6 +81,9 @@ validateGraphicsPipelineDescription(const GraphicsPipelineDescription &descripti
 /// pipeline use. Wrappers and shader modules are borrowed only during creation.
 /// Native observers do not confer ownership or track liveness. Finish GPU use
 /// and externally synchronize destruction/replacement; no hidden waits occur.
+///
+/// Threading: as ComputePipeline: no thread affinity; destruction and move are
+/// externally synchronized; recorders that bind it read it.
 class GraphicsPipeline final {
 public:
   GraphicsPipeline() = delete;

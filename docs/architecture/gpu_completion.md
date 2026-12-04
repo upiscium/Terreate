@@ -178,3 +178,12 @@ loop, native primitive ownership, implicit waits, native allocation/submission,
 automatic collection/retirement, feature enabling, or changes to Device
 semantics. It does not require #258, #259, or #263 to make the borrowed identity
 contract meaningful, nor claim that those future implementations already exist.
+
+## Threading
+
+`Completion`, `CompletionDescription` and `CompletionIdentity` are copyable values with no shared state and no thread
+affinity: reading a copy is safe, and copying one shares nothing. They borrow the Device by address, the identity domain by
+pointer and the native fence or semaphore by handle, so the borrowed objects must outlive every copy on every thread, the Device
+must not move, and a fence or semaphore that is reset or reused while a copy is observed makes the observation meaningless.
+Copyability is not a thread-safety guarantee (see above). The native observation (`SubmissionReceipt::poll` / `wait`) is stated in
+[gpu_submission](gpu_submission.md#threading).

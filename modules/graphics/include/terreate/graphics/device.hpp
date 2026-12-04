@@ -380,6 +380,19 @@ enum class DeviceError : std::uint8_t {
 /// exclusive ownership of either parent.  Queue values are non-owning views
 /// and stale views after Device destruction are invalid by contract rather than
 /// liveness-checked.
+///
+/// Threading: no thread affinity. Move, move assignment and destruction are
+/// externally synchronized and must not overlap any other call that uses this
+/// Device or an object created from it (vkDestroyDevice requires external
+/// synchronization of the device); a move also invalidates the Device address
+/// that SubmissionReceipt, Completion and RetirementQueue keep. valid(),
+/// nativeHandle(), plan(), correlatedWith(), queue() and queues() only read state
+/// that is fixed when createDevice returns (the queue list is built there), so
+/// they may overlap each other (checked in the source, not tested). Creating
+/// objects on one Device from several threads is allowed by Vulkan (vkCreate*
+/// functions have no externally synchronized Device); Terreate adds no lock and
+/// no shared state to those calls, but the objects created are each externally
+/// synchronized as their own header says.
 class Device final {
 public:
   Device() = delete;
@@ -414,6 +427,14 @@ private:
 /// native handle, its planned family/index, and a private Device correlation
 /// pointer.  It does not own, retain, or tombstone the Device; use after the
 /// parent Device lifetime is simply invalid by contract.
+///
+/// Threading: a Queue is a copyable value; reading it is safe, and copying it
+/// shares nothing. The native VkQueue behind it is NOT synchronized by Terreate:
+/// every call that takes a Queue (submit, submitFenced, presentImage, the queue
+/// debug labels, the blocking upload helpers) uses the VkQueue, which Vulkan
+/// requires to be externally synchronized, and that includes copies and aliases
+/// of the same queue (two Queue values of one family and index, or two requests
+/// that resolved to one allocation, name the same VkQueue).
 class Queue final {
 public:
   Queue() noexcept = default;

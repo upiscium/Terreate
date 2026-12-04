@@ -103,7 +103,7 @@ header.
   with other allocations: never free, map directly, rebind or defragment it
   ([buffer](buffer.md#exclusive-ownership-and-native-escape-hatches)).
 - Host access, moves and destruction are externally synchronized; VMA's internal lock does not make a
-  `Buffer` thread-safe ([execution](execution.md)).
+  `Buffer` thread-safe ([buffer](buffer.md#threading), [execution](execution.md)).
 
 ## The `vk::raii` boundary
 

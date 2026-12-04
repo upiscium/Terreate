@@ -63,6 +63,16 @@ struct DiagnosticEvent {
 /// only for an object lvalue target whose event call is non-throwing.  Delivery
 /// occurs immediately on the calling thread, and reentrant emissions are
 /// ordinary recursive calls.
+///
+/// Threading: the view is a plain value of two pointers with no shared state;
+/// emit() takes no lock, queues nothing and orders nothing, so two threads that
+/// emit through copies of one view run the target concurrently.  Whether that is
+/// safe is the target's property, not the view's: a target that can be reached
+/// from more than one thread must be safe to call concurrently, or the
+/// application must make sure only one thread emits.  The producers that call
+/// emit() are the Graphics Debug Utils messenger callback and the Platform GLFW
+/// error callback; they run on the thread that raised the message, which
+/// Terreate does not choose (see docs/architecture/diagnostics.md, "Threads").
 class DiagnosticSinkView {
 private:
   using Callback = void (*)(const DiagnosticEvent &, void *) noexcept;

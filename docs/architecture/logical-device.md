@@ -148,3 +148,43 @@ queues, and priorities mechanically; it never re-resolves.
 Logical-device creation does not add surface capability queries, swapchains,
 submission, resources/VMA ownership, or synchronization policy.  Those remain
 outside this component and later work units.
+
+## Threading and lifetime operations
+
+This section is the thread statement for `Instance`, `PhysicalDevice` / `PhysicalDeviceCandidate`, `Device` and
+`Queue` (there is no separate Instance page). It states what the code does; where a use is not established it says so.
+The vocabulary is that of [execution](execution.md#callbacks-and-thread-affinity): **externally
+synchronized** means the application serializes the calls on one object, moves and destruction included; it is not a
+thread-safety guarantee. Nothing here has a thread affinity: any thread may call any function. None of it is tested
+under concurrent use, so every "may overlap" below is a reading of the source plus the Vulkan rules
+(`vk.xml` of Vulkan-Headers 1.4.350 for the externally synchronized parameters), not a test result.
+
+**No shared Terreate state between objects.** Graphics keeps no process-wide Vulkan state: each `Instance` owns its
+own `vk::raii::Context` (loader and dispatch table), the Allocator and a few queries create their own, and the rest call the
+loader's entry points, whose dispatch goes through the handle. The only mutable state shared by objects of
+different owners is two atomic counters (the Swapchain generation and the transient pool identity); the
+function-local `static const` error categories are immutable after their thread-safe initialization. So two
+`Instance`s, or two `Device`s, are independent as far as Terreate is concerned. Whether the loader and drivers are
+safe for that is the Vulkan loader's matter and is not verified here.
+
+| Object | Operations | Rule |
+| --- | --- | --- |
+| `queryInstanceCapabilities`, `resolveInstance`, `resolveDevice`, `resolvePresentation` | create no native object or are pure | any thread, any number at once; each call builds its own loader context or touches only its arguments |
+| `createInstance` | creates the Instance | any thread; several calls may run at once, each with its own context. The Debug Utils callback of the new Instance can run on the calling thread before the call returns ([diagnostics](diagnostics.md#threads)) |
+| `Instance` | move, move assignment, destruction | externally synchronized; must not overlap any call that uses the Instance or an object made from it (Vulkan: `vkDestroyInstance` instance is externally synchronized). Destroy it last |
+| `Instance` | `valid`, `nativeHandle`, `plan`, and every function that takes `const Instance &` (`queryPhysicalDevices`, `createDevice`, `createSurface`, `createDebugUtils`, `querySurfaceSupport`, `queryFormatProperties`, `createSwapchain`) | read the Instance without writing to it (checked in the source); calls may overlap each other and the Vulkan commands behind them have no externally synchronized parameter. Not tested |
+| `PhysicalDevice`, `PhysicalDeviceCandidate`, `PhysicalDeviceInventory` | all observers | plain values (handle, identity pointer, owned snapshot); reads never write; copies are independent. Assigning to one object while another thread reads it is the caller's race |
+| `createDevice` | creates the Device | reads the Instance and plan; may overlap other creations. Several Devices from one Instance are independent |
+| `Device` | move, move assignment, destruction | externally synchronized; must not overlap any call that uses this Device or an object created from it (Vulkan: `vkDestroyDevice` device is externally synchronized). A move also changes the address that `SubmissionReceipt`, `Completion` and `RetirementQueue` hold |
+| `Device` | `valid`, `nativeHandle`, `plan`, `correlatedWith`, `queue`, `queues` | read state fixed when `createDevice` returned (the queue list is built there and never changes); may overlap each other |
+| creating objects on one Device | `createBuffer`, `createFence`, `createShaderModule`, ... | Vulkan marks no `VkDevice` parameter of a `vkCreate*` as externally synchronized (the exceptions are members of the create info: the `surface` and `oldSwapchain` of a Swapchain, and the cache of a pipeline created with an externally synchronized cache), and Terreate adds no lock and no shared state to these calls, so creating different objects from several threads is not a Terreate race (not tested). Each created object is then externally synchronized as its own page says |
+| `Queue` (a copyable value) | copy, read | safe; shares nothing |
+| the `VkQueue` behind a `Queue` | `submit`, `submitFenced`, `presentImage`, the queue debug labels, `uploadMeshBlocking` and the other blocking uploads | externally synchronized by the application, **including every alias** of the same queue (two `Queue` values of one family and index; two requests that resolved to one allocation). Terreate takes no lock. `vkQueueSubmit2` and `vkQueuePresentKHR` mark `queue` as externally synchronized in `vk.xml` (written there as "maybe": the exception is a queue created with the internally-synchronized flag of `VK_KHR_internally_synchronized_queues`, and Terreate sets no queue-create flag) |
+
+Which calls may run concurrently with each other, in one sentence: anything that only reads an object may overlap
+other reads of it; anything that moves, assigns, destroys, or (for a queue, command pool, descriptor pool,
+Swapchain or Surface) uses the Vulkan object in a way Vulkan marks externally synchronized, must not overlap any other use
+of that object.
+
+**A stale use is not detected.** A `Queue`, `PhysicalDevice` or borrowed handle used after its parent was destroyed is invalid by
+contract, from any thread; the same is true when another thread destroys the parent during the use.

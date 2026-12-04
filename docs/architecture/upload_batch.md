@@ -231,3 +231,19 @@ completion, and deferred staging destruction. Unsupported devices
 must return BLOCKED and fail, never be counted as a fake PASS. The
 graphics.image_upload_formats test round-trips every listed format the device supports (two mips, one with a
 padded row, staging-offset alignment, footprint and refusal checks) without any linker wrapper.
+
+## Threading
+
+No thread affinity, no lock, no thread started, and no shared state between batches (checked in `upload_batch.cpp`; not tested
+concurrently). **Externally synchronized** means the application serializes the calls on one object, moves and destruction
+included.
+
+- `prepareUploadBatch` creates and fills its own staging Buffer (map, copy, flush, unmap, all inside the call) and reads the
+  Allocator and the caller's spans; calls on different batches may overlap as far as Terreate is concerned, but the
+  Allocator is used as `createBuffer` uses it ([buffer](buffer.md#threading)). The caller's target Buffers and Images are only
+  read here (their handles); they must not be modified or destroyed meanwhile.
+- `PreparedUploadBatch` is externally synchronized like a `Buffer` (it owns one). `recordUploadBatch` records into the caller's
+  command buffer, so it is externally synchronized with that `CommandBuffer` and its pool, exactly as the other recorders
+  ([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)).
+- Retiring a batch moves it into a `RetirementQueue`, whose `collect()` destroys it on the thread that calls `collect()`
+  ([retirement](gpu_retirement.md#threading)).

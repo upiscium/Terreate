@@ -138,3 +138,9 @@ capability prints BLOCKED and returns failure, never a successful PASS marker.
 The `graphics.image: headless-image=PASS` marker is emitted only after successful
 runtime checks. Build registration, execution and acceptance are host-owned; this
 document does not assert tests have run or passed.
+
+## Threading
+
+No thread affinity. `Image`, `ImageView` and `Sampler` are externally synchronized for moves and destruction, and their observers
+read state fixed at creation; `createImage` and `queryFormatProperties` use a temporary loader context of their own. The full
+statement, including the `Allocator` and VMA's internal lock, is in [buffer](buffer.md#threading).

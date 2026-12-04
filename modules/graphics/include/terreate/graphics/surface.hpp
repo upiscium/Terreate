@@ -57,6 +57,19 @@ struct SurfaceCreator {
 /// created for, and after every VkSwapchainKHR created for it has been
 /// destroyed (VUID-vkDestroySurfaceKHR-surface-01266). The Instance is
 /// borrowed, never retained.
+///
+/// Threading: no thread affinity in Graphics (a Surface made from a Platform Window
+/// is created on the Runtime thread by the Integration, see
+/// platform_graphics::createWindowSurface; destroying it needs no GLFW call when the
+/// default destroyer is used). Move, move assignment and destruction are externally
+/// synchronized, and so is every use of the Surface as a parameter that Vulkan marks
+/// externally synchronized: vkDestroySurfaceKHR, and the `surface` and `oldSwapchain`
+/// members of vkCreateSwapchainKHR, so two Swapchains must not be created for one
+/// Surface at the same time, and the Surface must not be destroyed while one is being
+/// created. Queries that only read it (querySurfaceSupport, correlatedWith, native
+/// observers) have no such requirement. `SurfaceCreator::create` runs once, on the
+/// calling thread, inside createSurface; `SurfaceDestroyer::destroy` runs on the thread
+/// that destroys or move-assigns over the Surface.
 class Surface final {
 public:
   Surface() = delete;

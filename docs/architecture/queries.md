@@ -190,3 +190,21 @@ if (results.allAvailable()) {
   auto ns = graphics::timestampDeltaNanoseconds({results.valuesOf(0)[0], results.valuesOf(1)[0]}, caps);
 }
 ```
+
+## Threading
+
+No thread affinity, no lock and no shared state; none of it is tested concurrently. **Externally synchronized** means the
+application serializes the calls on one object, moves and destruction included.
+
+- `QueryPool`: move and destruction are externally synchronized (`vkDestroyQueryPool` marks the pool) and must not overlap
+  any use. `recordResetQueryPool`, `recordWriteTimestamp`, `recordBeginQuery`, `recordEndQuery` follow the `CommandBuffer` rule: externally
+  synchronized with that buffer and its pool ([command lifecycle](command_lifecycle.md#thread-use-and-host-synchronization)).
+- `getQueryResults` makes one `vkGetQueryPoolResults` on the calling thread. `vkGetQueryPoolResults` has no externally
+  synchronized parameter in `vk.xml` (Vulkan-Headers 1.4.350), and the call writes nothing in Terreate, so reading a pool on one
+  thread while another reads it is not a Terreate race; the page above states host access as externally synchronized, which is the
+  conservative form. With `wait == true` it blocks the calling thread; `wait == false` never does.
+- `queryMemoryBudgets` and `queryMemoryStatistics` are Allocator observations: externally synchronized, as the Allocator is
+  ([buffer](buffer.md#threading)).
+- `timestampToNanoseconds`, `timestampDeltaNanoseconds`, `toPipelineStatistics` and `queryTimestampCapabilities(capabilities, ...)` are pure
+  functions of their arguments. The Debug Utils messenger that `createInstance` installs is stated in
+  [diagnostics](diagnostics.md#threads).

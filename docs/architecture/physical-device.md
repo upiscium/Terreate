@@ -126,3 +126,14 @@ const auto depth = graphics::firstSupportedFormat(instance, candidate, vk::Image
                                                   vk::FormatFeatureFlagBits2::eDepthStencilAttachment,
                                                   depth_preferences);
 ```
+
+## Threading
+
+No thread affinity. `queryPhysicalDevices` reads the `Instance` without writing to it (checked in the source) and
+issues Vulkan queries that have no externally synchronized parameter, so calls may overlap each other and any other
+read of the Instance; it is not tested concurrently. `PhysicalDevice`, `PhysicalDeviceCandidate` and
+`PhysicalDeviceInventory` are plain values (a native handle, a private identity pointer that is never dereferenced,
+an owned snapshot): reading them never writes, and copies are independent. Nothing protects one such object against a
+concurrent assignment or a cast-away `const` write, which is the caller's race. A view is invalid, from any thread, after its parent
+`Instance` is destroyed. The full statement for Instance, Device and Queue is in
+[logical device](logical-device.md#threading-and-lifetime-operations).

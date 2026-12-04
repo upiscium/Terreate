@@ -52,6 +52,12 @@ The same requirements apply when some accesses occur through native handles.
 Independent pools do not remove synchronization requirements on other shared
 Vulkan objects or on application data.
 
+Every recorder in the other command pages (`record*` in [pipeline commands](pipeline_commands.md#threading), [rendering commands](rendering_commands.md#threading), [transfer commands](transfer_commands.md#threading), [queries](queries.md#threading), [Debug Utils labels](debug_utils.md#threading), [upload](upload_batch.md#threading) and [readback](readback_batch.md#threading) batches) is covered by this rule: it reads the
+`CommandBuffer` wrapper state and issues native `vkCmd*` calls, so it is externally synchronized with that buffer and its pool. The
+wrapper state itself is the `CommandBuffer::Record` that the pool owns: `begin`, `end` and `reset` write it, `state()` and the
+observers read it, and `allocatePrimary` appends to the pool's record list; a pool and its buffers are one synchronization
+domain.
+
 ## Ownership ordering
 
 Device ownership and pool/buffer ownership are distinct. Device is a borrowed

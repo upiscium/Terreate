@@ -178,8 +178,10 @@ enum class ImageDecodeError : std::uint8_t {
 /// result is tightly packed, one mip, one layer, in host byte order.
 ///
 /// Fails with `asset::DecodeError` (limits) or `ImageDecodeError`. The function is
-/// thread-safe: it uses no global state, and `input.bytes` must stay alive and
-/// unchanged during the call (the result owns its pixels and does not borrow them).
+/// thread-safe: it uses no process-wide state (its per-call allocation budget is `thread_local`, as
+/// is whatever thread-local state the stb version in the build uses; the budget is set and reset
+/// inside the call, which runs on one thread), and `input.bytes` must stay alive and unchanged
+/// during the call (the result owns its pixels and does not borrow them).
 [[nodiscard]] auto decodeImage(const asset::DecodeInput &input,
                                const ImageDecodeOptions &options = {})
     -> terreate::Result<ImageDecodeResult>;

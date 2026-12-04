@@ -174,6 +174,14 @@ complete all GPU use before destruction or replacement. It owns later attachment
 compatibility, command recording (#265), submission and completion. The wrapper
 does not record commands or wait for GPU idle in creation, moves or destruction.
 
+## Threading
+
+`GraphicsPipeline` has the same rule as `ComputePipeline` ([pipeline](pipeline.md#threading)): no thread affinity, no lock and no shared
+state. Destruction and move are **externally synchronized** (`vkDestroyPipeline`) and must not overlap any use, on any thread; the
+application owns GPU completion first. Binding it in `recordBindPipeline` only reads it (Vulkan synchronizes the command buffer and its
+pool, not the pipeline), and creation reads the Device, layout, shader modules and description. `VertexLayout` and the
+descriptions are plain values. Checked in the source, not tested concurrently.
+
 ## Errors and phase boundary
 
 `GraphicsPipelineError` has underlying type `std::uint8_t`, with this ordered

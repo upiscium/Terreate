@@ -46,6 +46,18 @@ Asset owns no thread, loop or wait. Every function is a pure function of its
 arguments, so independent meshes can be used from different threads; one mesh
 must not be modified while another thread reads it.
 
+The callables Asset defines are non-owning views of an application object (`ResourceResolverView`, and the diagnostic sink of Core).
+A `ResolveSession` calls its resolver synchronously, on the thread that calls `resolve`, one call at a time, and never after
+the call returns; the session itself is **not thread-safe** (it counts bytes and records every call), so one session is
+used by one thread at a time, and a decoder creates its own. `MemoryResolver`'s `operator()`, `contains` and `size` are `const`
+member functions over a `std::map` of `shared_ptr<const ...>` and write nothing, so one `MemoryResolver` may be bound by
+several concurrent decodes as long as nobody calls `add` at the same time (the standard-library rule for `const` member
+functions; not tested concurrently). A file-system or network resolver written by the application must be reentrant for the
+same reason if one object is shared. The `static const` tables and error categories in Asset (`mip_chain.cpp` keeps one
+immutable sRGB lookup table) are initialized once, thread-safely, and never written afterwards. Functions that take
+`ImageData`, `MeshData`, `ModelData` by `const` reference only read them; a value must not be modified while another thread
+reads it.
+
 ## Requested, supported and effective configuration
 
 Not applicable: Asset has no device or backend to negotiate with. The only

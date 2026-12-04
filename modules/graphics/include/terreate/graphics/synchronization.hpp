@@ -47,6 +47,12 @@ struct FenceDescription {
 /// destruction never waits). All operations are exactly one native call, with
 /// no hidden waiting, retry or scheduling; host access to one Fence is
 /// externally synchronized by the application.
+///
+/// Threading: no thread affinity. status() and wait() read only the handle fixed at creation and
+/// make one native call; Vulkan lists no externally synchronized parameter for vkGetFenceStatus and
+/// vkWaitForFences, so they do not race with each other in Terreate (not tested). reset(), move,
+/// move assignment and destruction are the operations that must not overlap any other call,
+/// including a wait that is still blocked.
 class Fence final {
 public:
   Fence() = delete;
@@ -110,6 +116,17 @@ struct SemaphoreDescription {
 /// object lives (its VkDevice handle is what is kept) but must not be destroyed. A binary Semaphore
 /// is used through its native handle (submit, acquire and present take it); the timeline operations
 /// below are single native calls.
+///
+/// Threading: no thread affinity. counterValue(), wait() and signal() are const, read only the
+/// handle fixed at creation and make exactly one native call, so Terreate keeps no state that
+/// they could race on; Vulkan lists no externally synchronized parameter for vkWaitSemaphores,
+/// vkGetSemaphoreCounterValue or vkSignalSemaphore (Vulkan-Headers 1.4.350 vk.xml). A host
+/// wait on one thread may therefore run while another thread calls counterValue() or signal() on
+/// the same timeline Semaphore (not tested). The exclusive operations are move, move assignment
+/// and destruction (vkDestroySemaphore), which must not overlap any other call, including a wait
+/// that is still blocked, and the use of the handle by submit, acquire and present, which are
+/// synchronized as Vulkan and those functions say. Fence has the same rule; its header says
+/// "externally synchronized", which is the conservative reading of the same facts.
 class Semaphore final {
 public:
   Semaphore() = delete;
