@@ -87,7 +87,7 @@ Asset values hold no native object, so the table below is about memory, not dest
 | Type | Kind | Who keeps what alive |
 | --- | --- | --- |
 | Font: `FontFace`, `FontSet`, `GlyphMetrics`, `FontCoverage`, `FontMetrics`, `FontId`, `GlyphId`, `GlyphKey` | Owning, copyable plain data | Nothing outside the value: no pointer into font bytes, no backend object. Const reads are thread-safe. |
-| Font: `FontSource` | Borrowed view (`std::span<const std::byte>` plus identity) | The caller keeps the bytes alive for the parse call; nothing derived from it retains them. |
+| Font: `FontSource` | Borrowed bytes (`std::span<const std::byte>`) plus a copyable `SourceIdentity` (strings) | The caller keeps the bytes alive for the parse call; nothing derived from it retains them. |
 | Font: `FallbackSelector` | Borrowed, non-owning type-erased view of an application callable | The caller keeps the callable alive for as long as the selector is used. |
 
 ## Move-only RAII is the default

@@ -1,10 +1,11 @@
 #include <terreate/asset/font.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <new>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <utility>
 
 namespace terreate::asset {
@@ -75,14 +76,15 @@ std::string facePrefix(const FontFace &face) {
 terreate::Result<void> validateCustom(const std::vector<CustomEntry> &custom,
                                       const std::vector<UnsupportedFeature> *unsupported,
                                       const char *operation, const std::string &prefix) {
+  std::unordered_set<std::string_view> seen;
+  seen.reserve(custom.size());
   for (std::size_t i = 0; i < custom.size(); ++i) {
     if (custom[i].key.empty())
       return fail(FontError::invalid_custom_entry, operation,
                   prefix + "custom[" + str(std::uint64_t{i}) + "].key is empty");
-    for (std::size_t j = 0; j < i; ++j)
-      if (custom[j].key == custom[i].key)
-        return fail(FontError::invalid_custom_entry, operation,
-                    prefix + "custom key '" + custom[i].key + "' is repeated");
+    if (!seen.insert(custom[i].key).second)
+      return fail(FontError::invalid_custom_entry, operation,
+                  prefix + "custom key '" + custom[i].key + "' is repeated");
   }
   if (unsupported != nullptr)
     for (std::size_t i = 0; i < unsupported->size(); ++i)
@@ -98,6 +100,9 @@ terreate::Result<void> validateMetrics(const FontMetrics &m, const std::string &
     return fail(FontError::invalid_font_metrics, op,
                 prefix + "metrics.descender (" + str(std::int64_t{m.descender}) +
                     ") is above metrics.ascender (" + str(std::int64_t{m.ascender}) + ")");
+  if (std::int64_t{m.ascender} - m.descender > std::numeric_limits<std::int32_t>::max())
+    return fail(FontError::size_overflow, op,
+                prefix + "metrics.ascender - metrics.descender does not fit 32 bits");
   if (m.line_gap < 0)
     return fail(FontError::invalid_font_metrics, op,
                 prefix + "metrics.line_gap (" + str(std::int64_t{m.line_gap}) + ") is negative");
@@ -183,12 +188,19 @@ auto make_error_code(FontError error) noexcept -> std::error_code {
 }
 
 auto FontCoverage::covers(char32_t codepoint) const noexcept -> bool {
-  // The first range whose `last` is not below the code point; it covers it when it starts
-  // at or below it.
-  const auto it = std::lower_bound(
-      ranges.begin(), ranges.end(), codepoint,
-      [](const CodepointRange &range, char32_t value) { return range.last < value; });
-  return it != ranges.end() && it->first <= codepoint;
+  // Binary search for the first range whose `last` is not below the code point; it covers it
+  // when it starts at or below it. Written out (not std::lower_bound) so that an unsorted
+  // list gives a wrong answer but never a precondition violation.
+  std::size_t low = 0;
+  std::size_t high = ranges.size();
+  while (low < high) {
+    const std::size_t mid = low + (high - low) / 2;
+    if (ranges[mid].last < codepoint)
+      low = mid + 1;
+    else
+      high = mid;
+  }
+  return low < ranges.size() && ranges[low].first <= codepoint;
 }
 
 auto FontSet::find(FontId id) const noexcept -> const FontFace * {
@@ -291,10 +303,11 @@ auto fontUnitsToPixels(std::int32_t units, FontUnits font_units, const FontScale
   constexpr const char *op = "fontUnitsToPixels";
   if (auto checked = checkConversion(font_units, scale, op); !checked)
     return std::unexpected(checked.error());
-  const auto result = static_cast<float>(exactPixels(units, font_units, scale));
-  if (!std::isfinite(result))
+  const double exact = exactPixels(units, font_units, scale);
+  // Checked before the cast: a double beyond the float range must not be converted.
+  if (!(std::fabs(exact) <= static_cast<double>(std::numeric_limits<float>::max())))
     return fail(FontError::size_overflow, op, "the result does not fit a float");
-  return result;
+  return static_cast<float>(exact);
 }
 
 auto fontUnitsToPixelsRounded(std::int32_t units, FontUnits font_units, const FontScale &scale)

@@ -21,7 +21,7 @@ namespace terreate::asset {
 
 /// The identity of one font face inside an application (#342).
 ///
-/// A FontId is assigned by the application, or by the FontSet it builds; there is no global
+/// A FontId is assigned by the application; there is no global
 /// counter and no registry, so the same id may mean different faces in different sets. 0 is
 /// never a valid id, so a default-constructed FontId means "no font".
 struct FontId {
@@ -130,7 +130,8 @@ struct FontMetrics {
   /// The distance from the baseline to the top of the line; at least `descender`.
   std::int32_t ascender = 0;
   /// The (normally non-positive) distance from the baseline to the bottom of the line. A
-  /// positive value is accepted: only `descender <= ascender` is required.
+  /// positive value is accepted: only `descender <= ascender` and `ascender - descender <=
+  /// INT32_MAX` (so a line height cannot overflow) are required.
   std::int32_t descender = 0;
   /// The extra space between two lines; not negative.
   std::int32_t line_gap = 0;
@@ -234,7 +235,7 @@ struct CodepointRange {
 /// (adjacent ranges, `next.first == previous.last + 1`, are allowed and need not be merged).
 ///
 /// The invariant is checked by validate(); covers() relies on it and, for an invalid list,
-/// returns an unspecified answer (never undefined behaviour).
+/// returns an unspecified answer (it reads only in-bounds elements and never fails).
 struct FontCoverage {
   /// The ranges.
   std::vector<CodepointRange> ranges{};
@@ -373,7 +374,9 @@ struct FontSet {
 
 /// Converts a length in font units to pixels: `units * em_pixels / units_per_em`, evaluated in
 /// IEEE binary64 (one multiplication, one division, no libm call, no fused multiply-add) and
-/// rounded once to float. The result is exact whenever the exact quotient is representable.
+/// rounded once to float. For `|units| <= 2^29` the multiplication is exact in binary64, so
+/// there is exactly one rounding in the division; beyond that the product is rounded too (still
+/// deterministic, but not correctly rounded).
 /// `scale.hinting_hint` is ignored.
 ///
 /// Fails with zero_units_per_em, invalid_scale, or size_overflow (the result is not finite
@@ -381,7 +384,7 @@ struct FontSet {
 [[nodiscard]] auto fontUnitsToPixels(std::int32_t units, FontUnits font_units,
                                      const FontScale &scale) -> terreate::Result<float>;
 
-/// Converts a length in font units to whole pixels: the exact binary64 quotient of
+/// Converts a length in font units to whole pixels: the binary64 quotient of
 /// fontUnitsToPixels, rounded half up (toward positive infinity: 0.5 becomes 1, -0.5 becomes 0,
 /// -1.5 becomes -1) to std::int32_t. Fails like fontUnitsToPixels, and with size_overflow
 /// when the rounded value does not fit std::int32_t.
@@ -396,7 +399,9 @@ struct FontSet {
 /// Like ResourceResolverView, a selector never owns the callable: the caller keeps it alive for
 /// as long as the selector is used, and the selector is cheap to copy. The callable's result
 /// is returned as produced (it is not checked against the set); the callable must be
-/// thread-safe when the selector is shared across threads.
+/// thread-safe when the selector is shared across threads. `bind` takes a non-const lvalue (a
+/// temporary or a const object is refused at compile time). An exception thrown by the callable
+/// propagates out of select() unchanged.
 class FallbackSelector {
 private:
   using Callback = terreate::Result<FontId> (*)(char32_t, FontId, const FontSet &, void *);

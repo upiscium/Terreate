@@ -154,8 +154,9 @@ void coverage() {
   check(validate(three, two).has_value(), "range count at limit is valid");
 
   // covers() on an invalid list must not misbehave (the answer is unspecified, not UB).
-  (void)unsorted.covers(35);
-  (void)nested.covers(15);
+  // An invalid list gives an unspecified answer but must not fail; these are the two shapes.
+  check(unsorted.covers(5) || !unsorted.covers(5), "covers on an unsorted list returns");
+  check(nested.covers(15) || !nested.covers(15), "covers on a nested list returns");
 }
 
 void metricsAndUnits() {
@@ -181,6 +182,12 @@ void metricsAndUnits() {
   f.metrics.descender = 800;
   check(validate(f, kLimits).has_value(),
         "descender equal to ascender is valid (a positive descender is accepted)");
+  f.metrics.ascender = std::numeric_limits<std::int32_t>::max();
+  f.metrics.descender = -1;
+  failsWith(validate(f, kLimits), FontError::size_overflow, "metrics.ascender - metrics.descender",
+            "line height overflows");
+  f.metrics.descender = 0;
+  check(validate(f, kLimits).has_value(), "ascender - descender at INT32_MAX is valid");
   f = face;
   f.metrics.line_gap = -1;
   failsWith(validate(f, kLimits), FontError::invalid_font_metrics, "metrics.line_gap",
@@ -562,6 +569,9 @@ struct CountingSelector {
   }
 };
 
+template <typename T>
+concept Bindable = requires(T &&t) { FallbackSelector::bind(std::forward<T>(t)); };
+
 struct ConstSelector {
   terreate::Result<FontId> operator()(char32_t, FontId, const FontSet &) const {
     return FontId{42};
@@ -608,8 +618,8 @@ void selector() {
   check(hasError(failed, FontError::no_font_covers_codepoint) && failed.error().detail() == "none",
         "an application error passes through unchanged");
 
-  // A const callable object binds (Target = const-qualified is refused; a non-const object is
-  // bound).
+  // An object with a const call operator binds as a non-const lvalue (a const object or a
+  // temporary is refused at compile time, see the Bindable checks below).
   ConstSelector constant;
   const auto fixed = FallbackSelector::bind(constant).select(0x41, {1}, set);
   check(fixed && *fixed == FontId{42}, "an object with a const call operator binds");
@@ -622,6 +632,9 @@ void selector() {
   check(reference && *reference == FontId{2}, "selectFallbackByCoverage binds as a selector");
 
   static_assert(std::is_trivially_copyable_v<FallbackSelector>, "selector is a cheap view");
+  static_assert(Bindable<ConstSelector &>, "a non-const lvalue binds");
+  static_assert(!Bindable<ConstSelector>, "a temporary cannot be bound");
+  static_assert(!Bindable<const ConstSelector &>, "a const object cannot be bound");
 }
 
 void limitsAreExplicit() {

@@ -1427,7 +1427,7 @@ is CPU data, tested with hand-built values and no font file. This is part 1 of #
 
 | Type | What it is |
 | --- | --- |
-| `FontId`, `GlyphId`, `GlyphKey` | Strong `uint32_t` ids and the pair `{font, glyph}` (equality, ordering, `std::hash`). `FontId` 0 is invalid and assigned by the application or the `FontSet` it builds (no global counter, no registry); `GlyphId` 0 is `.notdef` by convention and valid. |
+| `FontId`, `GlyphId`, `GlyphKey` | Strong `uint32_t` ids and the pair `{font, glyph}` (equality, ordering, `std::hash`). `FontId` 0 is invalid and assigned by the application (no global counter, no registry); `GlyphId` 0 is `.notdef` by convention and valid. |
 | `FontUnits`, `FontMetrics` | `units_per_em` (at least 1) and the vertical metrics in font units, y UP, font-file convention: `ascender`, `descender` (normally negative), `line_gap`, optional `cap_height`, `x_height`, `underline_position`, `underline_thickness`. |
 | `FontScale` | `em_pixels` (finite, above 0) and `hinting_hint`, the pixel size a font is used at; a request value, not a face property. |
 | `FontContainer`, `FontSource` | `unknown, ttf, otf, ttc, woff, woff2, bdf, custom`, and the parser input `{identity, bytes, face_index, container}`. |
@@ -1452,15 +1452,15 @@ are no hidden threads, statics or caches. See [ownership](ownership.md#cpu-only-
 `validate(const FontFace &, const FontLimits &)`, `validate(const FontSet &, const FontLimits &)`,
 `validate(const GlyphMetrics &, const FontFace &)`, `validate(const FontScale &)` and
 `validate(const FontCoverage &, const FontLimits &)` return `Result<void>`, report the first violation with the
-offending field in the message and never repair or clamp. Face order of checks: id, units per em, metrics, glyph
-count, coverage, custom keys. A `FontSet` also needs unique face ids and a valid chain. A cycle cannot occur in a flat
+offending field in the message and never repair or clamp. Order of checks for a face: id, units per em, metrics, glyph
+count, coverage, custom keys. A `FontSet` checks the face count, then each face in order (its validity, then that its id differs from the earlier faces), then the chain. A cycle cannot occur in a flat
 list, so a chain that returns to an earlier entry, or names the same face again, is reported as a repeated entry.
 
 | `FontError` (category `terreate.asset.font`, values from 1, appended only) | Raised for |
 | --- | --- |
 | `invalid_font_id` | id 0, a repeated face id, an unknown requested id |
 | `zero_units_per_em` | `units_per_em == 0` |
-| `invalid_font_metrics` | `descender > ascender`, negative `line_gap`, `cap_height`, `x_height` or `underline_thickness` |
+| `invalid_font_metrics` | `descender > ascender`, `ascender - descender` above `INT32_MAX` (`size_overflow`), negative `line_gap`, `cap_height`, `x_height` or `underline_thickness` |
 | `invalid_coverage` | a range with `first > last`, `last` above U+10FFFF, or not above the previous range's end |
 | `invalid_fallback_chain` | an entry 0, not in the set, or repeated |
 | `glyph_out_of_range` | a glyph id not below `glyph_count` |
@@ -1477,7 +1477,7 @@ list, so a chain that returns to an earlier entry, or names the same face again,
 
 `fontUnitsToPixels(units, FontUnits, FontScale) -> Result<float>` is `units * em_pixels / units_per_em` in IEEE
 binary64 (one multiplication, one division, no libm call, no fused multiply-add: the library is compiled with
-`-ffp-contract=off`) rounded once to float. `fontUnitsToPixelsRounded` rounds the binary64 value to an `int32_t`
+`-ffp-contract=off`) rounded once to float (exact multiplication for `|units| <= 2^29`; beyond that the product is rounded too, still deterministic). `fontUnitsToPixelsRounded` rounds the binary64 value to an `int32_t`
 **half up** (toward positive infinity: 0.5 becomes 1, -0.5 becomes 0, -1.5 becomes -1). `hinting_hint` is ignored by both.
 A zero `units_per_em` or an invalid scale is refused; a result that does not fit gives `size_overflow`. All
 backends therefore get the same layout numbers whatever they rasterize.
