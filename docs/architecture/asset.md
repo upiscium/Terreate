@@ -1572,7 +1572,7 @@ W and H are the page size and `inset` is `inset_texels`. These are pixel EDGES: 
 caller passes one, and there is no default for `inset_texels` (0 is the exact rectangle; 0.5 keeps bilinear filtering
 off the neighbour). `v` runs top to bottom, like `ImageData` rows, so `v = 0` is the first row. Numerators and the
 division are evaluated in IEEE binary64 and each coordinate is rounded once to float (to nearest, ties to even): the
-result is the same on every platform, a rectangle on the page border gives exactly 0 or 1, and a rectangle that fills the page gives
+result is the same on every platform, with inset 0 a rectangle on the page border gives exactly 0 or 1, and a rectangle that fills the page gives
 `{0, 0, 1, 1}`. Failures: a zero page dimension (`invalid_atlas_page`), an empty rectangle, one that reaches past the page or
 an inset that empties it (`atlas_rect_out_of_bounds`), a negative or non-finite inset (`invalid_scale`). Padding: the sample
 area of an entry is its `content`; `uvFromRect(entry.content, ...)` equals `uvFromRect(entry.rect, ..., padding)` when the
@@ -1582,7 +1582,7 @@ padding is uniform.
 
 `em_q6` is the pixels-per-em in 26.6 fixed point: `quantizeEmPixels(em) = floor(em * 64 + 0.5)` (half up, evaluated
 in binary64, where the product is exact). 16.0 is 1024, 12.5 is 800, and `16 + 1/128` (1024.5) rounds up to 1025. Two sizes
-less than a quantum (1/64 px) apart usually share a key. It fails with `invalid_scale` (not finite, not above 0, or below
+less than 1/64 px apart usually share a key. It fails with `invalid_scale` (not finite, not above 0, or below
 1/128 so the result would be 0) and `size_overflow` (above 2^32 - 1, em of 2^26 or more). `dequantizeEmPixels(q6)` is `q6 / 64`
 rounded once to float. For distance-field atlases `em_q6` is by convention the generation size, `df.em_pixels` quantized;
 that is documented, not checked.

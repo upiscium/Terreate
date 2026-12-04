@@ -30,7 +30,6 @@ std::unexpected<Error> fail(FontError error, const char *operation, const std::s
 }
 
 std::string str(std::uint64_t value) { return std::to_string(value); }
-std::string str(std::int64_t value) { return std::to_string(value); }
 
 bool isKindEnumerator(GlyphRasterKind kind) noexcept {
   switch (kind) {

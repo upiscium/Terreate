@@ -60,10 +60,10 @@ enum class GlyphRasterKind : std::uint8_t {
                                     ColorInterpretation interpretation, AlphaMode alpha) noexcept
     -> bool;
 
-/// How a distance field was generated and how its values are to be read. EXPLICIT: no member has
-/// a plausible default, a value-initialized DistanceFieldInfo is invalid (range_px, em_pixels
-/// and edge_value fail validate), and every one of the five members must be set. Use designated
-/// initializers.
+/// How a distance field was generated and how its values are to be read. EXPLICIT: the numeric
+/// members have no plausible default (a value-initialized DistanceFieldInfo is invalid:
+/// range_px, em_pixels and edge_value fail validate). `is_signed` and `pad_px` have no invalid
+/// state, so a forgotten one is NOT detected: set all five members, with designated initializers.
 ///
 /// Reference reading of a stored value `v` for a signed distance `d` in bitmap pixels (positive
 /// inside the glyph): `v = clamp(edge_value + d / (2 * range_px), 0, 1)`; for edge_value 0.5 the
@@ -204,8 +204,8 @@ struct AtlasUv {
 /// height and `inset` is `inset_texels`. The numerators and the division are evaluated in IEEE
 /// binary64 (the numerator is exact for `inset_texels` 0) and each coordinate is rounded once to
 /// float (round to nearest, ties to even). The result therefore is a pure function of its
-/// arguments: the same on every platform, in 0..1, and exactly 1 for an edge on the page border.
-/// A rect that fills the page gives `{0, 0, 1, 1}`.
+/// arguments: the same on every platform, in 0..1, and, for `inset_texels` 0, exactly 0 or 1 for an
+/// edge on the page border. A rect that fills the page gives `{0, 0, 1, 1}`.
 ///
 /// `inset_texels` has no default: pass 0 for the exact rectangle, or for example 0.5 to keep
 /// bilinear filtering from reading the neighbouring glyph (callers that need it choose it).
@@ -219,7 +219,7 @@ struct AtlasUv {
 
 /// Quantizes a pixels-per-em value to 26.6 fixed point, the integer used in a RasterKey:
 /// `floor(em_pixels * 64 + 0.5)` (half up), evaluated in binary64 (the product is exact).
-/// So two sizes within 1/128 px of each other usually share a key, and 16.0 is 1024.
+/// So two sizes less than 1/64 px apart usually share a key, and 16.0 is 1024.
 ///
 /// Fails with invalid_scale (not finite, not above 0, or the result is 0 because `em_pixels` is
 /// below 1/128) or size_overflow (the result does not fit uint32, `em_pixels` above about
