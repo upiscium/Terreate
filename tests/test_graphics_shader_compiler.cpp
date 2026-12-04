@@ -205,7 +205,8 @@ struct FakeCompiler {
       state.hard_error.emplace(std::make_error_code(std::errc::io_error), "fake", "disk on fire");
       state.stop = true;
     } else if (line == "fail_include") {
-      state.hard_error.emplace(make_error_code(ShaderCompileError::include_failed), "fake", "wrong code");
+      state.hard_error.emplace(make_error_code(ShaderCompileError::include_failed), "fake",
+                               "wrong code");
       state.stop = true;
     } else if (line == "fail_named") {
       state.hard_error.emplace(make_error_code(ShaderCompileError::unsupported_target), "fake",

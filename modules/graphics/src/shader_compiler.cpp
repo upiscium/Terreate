@@ -369,8 +369,9 @@ auto ShaderIncludeSession::resolve(const ShaderIncludeRequest &request)
   }
   if (resolved->identity.size() > limits_.max_string_bytes ||
       hasControlCharacter(resolved->identity))
-    return finish(ShaderCompileError::include_failed,
-                  "the include resolver returned an identity that is too long or holds a control character");
+    return finish(
+        ShaderCompileError::include_failed,
+        "the include resolver returned an identity that is too long or holds a control character");
   if (resolved->identity.empty())
     return finish(ShaderCompileError::include_failed,
                   "the include resolver returned an empty identity");
@@ -511,7 +512,8 @@ terreate::Result<ShaderCompileResult> compileShaderChecked(ShaderCompilerView co
   if (!produced) {
     const auto &error = produced.error();
     // A backend may return only these named codes; the others (include_failed is a source error,
-    // invalid_result and no_backend are compileShader's own words) are wrapped like a foreign error.
+    // invalid_result and no_backend are compileShader's own words) are wrapped like a foreign
+    // error.
     if (error.code().category() == shader_compile_error_category() &&
         (error.code() == make_error_code(ShaderCompileError::unsupported_language) ||
          error.code() == make_error_code(ShaderCompileError::unsupported_stage) ||
