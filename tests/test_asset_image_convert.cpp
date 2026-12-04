@@ -370,8 +370,8 @@ void srgbTransfer() {
   const auto linear_values = level<float>(lin);
   double worst = 0;
   for (std::size_t i = 0; i < 256; ++i)
-    worst =
-        std::max(worst, std::fabs(static_cast<double>(linear_values[i]) - refDecode(i / 255.0)));
+    worst = std::max(worst, std::fabs(static_cast<double>(linear_values[i]) -
+                                      refDecode(static_cast<double>(i) / 255.0)));
   check(worst < 1.2e-7, "sRGB decode matches the libm oracle: " + std::to_string(worst));
   check(linear_values[0] == 0.0F && linear_values[255] == 1.0F, "codes 0 and 255 decode exactly");
   // Hand values: code 10 is in the linear segment (10 / 255 / 12.92 = 0.0030353); code 128 is
@@ -395,7 +395,7 @@ void srgbTransfer() {
   const auto lin8_values = level<std::uint8_t>(lin8);
   bool oracle_ok = true;
   for (std::size_t i = 0; i < 256; ++i) {
-    const double exact = refDecode(i / 255.0) * 255.0;
+    const double exact = refDecode(static_cast<double>(i) / 255.0) * 255.0;
     if (!nearTie(exact) && lin8_values[i] != static_cast<int>(std::floor(exact + 0.5)))
       oracle_ok = false;
   }
@@ -423,7 +423,7 @@ void srgbTransfer() {
   const auto enc = level<std::uint8_t>(convert(linear_codes, to(PixelFormat::r8, kSrgb), "enc"));
   bool enc_ok = true;
   for (std::size_t i = 0; i < 256; ++i) {
-    const double exact = refEncode(i / 255.0) * 255.0;
+    const double exact = refEncode(static_cast<double>(i) / 255.0) * 255.0;
     if (!nearTie(exact) && enc[i] != static_cast<int>(std::floor(exact + 0.5)))
       enc_ok = false;
   }
