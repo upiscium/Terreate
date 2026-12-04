@@ -795,7 +795,7 @@ premultiplied *linear* color (the form `resizeImage` filters as it is). Example:
 call. Integer results are rounded half up and clamped (a premultiplied color above its alpha, which is invalid data, clamps to
 the maximum when un-premultiplied); floats are exact, unclamped. `straight -> premultiplied -> straight` is exact only for
 floats up to rounding; for 8 bits it loses precision, and alpha 255 is exact (also for every sRGB code: decode and encode
-round trip the 256 codes), alpha 0 loses the color. `normal_map` data is treated as linear numbers.
+round trip the 256 codes), alpha 0 loses the color. `normal_map` data is treated as linear numbers. A change of interpretation between `srgb` and `linear` of a `premultiplied` image, without an alpha change, applies the transfer function to the stored premultiplied color as it is (no un-premultiplication): the result is exact only when the stored color is meant as a plain color value; convert through `straight` (two calls) if the premultiplied linear value must be preserved.
 
 **Normal maps.** `normal_map` -> `normal_map` converts width and components like linear data (a normal map is stored linearly:
 no transfer function). A conversion between `normal_map` and **any other interpretation** is `unsupported_conversion`
