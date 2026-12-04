@@ -41,6 +41,8 @@ public:
       return "no shader compiler backend is bound";
     case ShaderCompileError::allocation_failed:
       return "shader compile allocation failed";
+    case ShaderCompileError::compile_failed:
+      return "shader source did not compile";
     }
     return "unknown shader compile error";
   }
@@ -428,6 +430,10 @@ auto validateShaderCompileRequest(const ShaderCompileRequest &request) -> terrea
       static_cast<std::uint8_t>(ShaderOptimization::performance))
     return fail(ShaderCompileError::invalid_request, operation_validate_request,
                 "unknown optimization level");
+  if (static_cast<std::uint8_t>(request.source_error_policy) >
+      static_cast<std::uint8_t>(ShaderSourceErrorPolicy::as_error))
+    return fail(ShaderCompileError::invalid_request, operation_validate_request,
+                "unknown source error policy");
   if (auto macros = checkMacros(request); !macros)
     return macros;
   return checkBackendOptions(request);
@@ -499,9 +505,46 @@ std::size_t emitShaderCompileDiagnostics(terreate::DiagnosticSinkView sink,
 
 namespace {
 
-terreate::Result<ShaderCompileResult> compileShaderChecked(ShaderCompilerView compiler,
-                                                           const ShaderCompileRequest &request,
-                                                           terreate::DiagnosticSinkView sink) {
+/// The detail of a compile_failed error: the first error diagnostic (errors come first after the
+/// cap) as "source:line:column: message" and the counts. The message is cut at 512 bytes: the
+/// full text stays in the result.
+std::string sourceErrorSummary(const ShaderCompileResult &result) {
+  constexpr std::size_t max_message_bytes = 512;
+  std::string summary;
+  const auto first = std::ranges::find_if(result.diagnostics, [](const ShaderCompileDiagnostic &d) {
+    return d.severity == ShaderDiagnosticSeverity::error;
+  });
+  if (first != result.diagnostics.end()) {
+    const std::string where = locationContext(first->location);
+    if (!where.empty()) {
+      summary += where;
+      summary += ": ";
+    }
+    summary += first->message.substr(0, max_message_bytes);
+    if (first->message.size() > max_message_bytes)
+      summary += "...";
+  }
+  const std::size_t warnings =
+      static_cast<std::size_t>(std::ranges::count_if(result.diagnostics, [](const auto &d) {
+        return d.severity == ShaderDiagnosticSeverity::warning;
+      }));
+  summary += " (";
+  summary += std::to_string(result.errorCount());
+  summary += " error(s), ";
+  summary += std::to_string(warnings);
+  summary += " warning(s)";
+  if (result.diagnostics_truncated) {
+    summary += ", ";
+    summary += std::to_string(result.diagnostics_dropped);
+    summary += " diagnostic(s) dropped";
+  }
+  summary += ")";
+  return summary;
+}
+
+terreate::Result<ShaderCompileResult>
+compileShaderChecked(ShaderCompilerView compiler, const ShaderCompileRequest &request,
+                     terreate::DiagnosticSinkView sink, ShaderCompileResult *source_error_result) {
   if (!compiler)
     return fail(ShaderCompileError::no_backend, operation_compile,
                 "bind a ShaderCompilerView, or use precompiled SPIR-V");
@@ -536,15 +579,22 @@ terreate::Result<ShaderCompileResult> compileShaderChecked(ShaderCompilerView co
                 "cannot cap the diagnostics");
   }
   emitShaderCompileDiagnostics(sink, *produced);
+  if (!produced->succeeded && request.source_error_policy == ShaderSourceErrorPolicy::as_error) {
+    auto detail = sourceErrorSummary(*produced);
+    if (source_error_result != nullptr)
+      *source_error_result = std::move(*produced);
+    return fail(ShaderCompileError::compile_failed, operation_compile, std::move(detail));
+  }
   return produced;
 }
 
 } // namespace
 
 auto compileShader(ShaderCompilerView compiler, const ShaderCompileRequest &request,
-                   terreate::DiagnosticSinkView sink) -> terreate::Result<ShaderCompileResult> {
+                   terreate::DiagnosticSinkView sink, ShaderCompileResult *source_error_result)
+    -> terreate::Result<ShaderCompileResult> {
   try {
-    return compileShaderChecked(compiler, request, sink);
+    return compileShaderChecked(compiler, request, sink, source_error_result);
   } catch (const std::bad_alloc &) {
     return fail(ShaderCompileError::allocation_failed, operation_compile, "out of memory");
   } catch (const std::exception &exception) {

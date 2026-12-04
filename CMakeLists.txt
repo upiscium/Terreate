@@ -515,6 +515,115 @@ endif()
 option(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT
   "Build the optional Terreate SPIR-V reflection Adapter (entry points, bindings, push constants, specialization constants, vertex inputs)"
   ${_terreate_adapter_graphics_spirv_reflect_default})
+
+# The shader compiler Adapter (#521) is the first real backend of Graphics' shader compiler
+# contract (#261). Its backend is shaderc (Google, Apache-2.0): a compiled library that the Adapter
+# links PRIVATELY (no public header includes a shaderc header, and the Adapter is the only
+# component that owns it). shaderc publishes NO CMake package (verified on nixpkgs 2026.1 and on
+# Debian 13 libshaderc-dev 2025.2-1: only shaderc.pc, headers and libraries), so it is found by
+# files, like cgltf and stb, never by find_package: the headers (shaderc/shaderc.hpp) and the shared
+# library (libshaderc_shared on nixpkgs, libshaderc on Debian). Where it comes from, in order: the
+# cache variable TERREATE_SHADERC_DIR, the environment variable SHADERC_DIR (the project devShell
+# sets it): the ROOT of an installation that holds include/shaderc/shaderc.hpp and the library
+# below lib (lib64, lib/<multiarch>); then the standard search of the compiler and CMAKE_PREFIX_PATH
+# (Debian's /usr). The first one that is set decides; a set but unusable value is an error when the
+# Adapter is asked for, never a fall-through to another location.
+#
+# shaderc has no version macro and no usable version at run time (Debian's shaderc.pc says 2023.8.1
+# for the 2025.2-1 package), so, like for SPIRV-Tools, the minimum is an API proxy: the Adapter is
+# built and tested with shaderc 2025.2 (Debian 13) and 2026.1 (nixpkgs); the oldest one tested, 2025.2,
+# is the minimum. The names below are the ones the Adapter uses that a release without the Vulkan 1.4
+# environment (added after 2023) does not declare; the headers of the two tested releases differ only
+# in shaderc_compile_options_set_max_id_bound, which the Adapter does not use.
+set(TERREATE_SHADERC_DIR "" CACHE PATH
+  "Root of a shaderc installation: include/shaderc/shaderc.hpp and the shared library below lib (AdapterGraphicsShaderc build input)")
+set(TERREATE_MINIMUM_SHADERC_RELEASE "2025.2")
+set(_terreate_shaderc_include_dir "")
+set(_terreate_shaderc_library "")
+set(_terreate_shaderc_invalid_source "")
+set(_terreate_shaderc_required_names
+  "shaderc_env_version_vulkan_1_4"
+  "shaderc_spirv_version_1_6"
+  "shaderc_mesh_shader"
+  "shaderc_callable_shader"
+  "shaderc_compile_options_set_nan_clamp"
+  "shaderc_compile_options_set_vulkan_rules_relaxed"
+  "shaderc_compile_options_set_include_callbacks"
+  "shaderc_get_spv_version"
+  "IncluderInterface")
+set(_terreate_shaderc_missing_names "")
+set(_terreate_shaderc_too_old FALSE)
+set(_terreate_shaderc_root "")
+set(_terreate_shaderc_root_source "")
+if(NOT "${TERREATE_SHADERC_DIR}" STREQUAL "")
+  set(_terreate_shaderc_root_source "TERREATE_SHADERC_DIR")
+  set(_terreate_shaderc_root "${TERREATE_SHADERC_DIR}")
+elseif(DEFINED ENV{SHADERC_DIR} AND NOT "$ENV{SHADERC_DIR}" STREQUAL "")
+  set(_terreate_shaderc_root_source "SHADERC_DIR")
+  set(_terreate_shaderc_root "$ENV{SHADERC_DIR}")
+endif()
+if(NOT "${_terreate_shaderc_root}" STREQUAL "")
+  if(EXISTS "${_terreate_shaderc_root}/include/shaderc/shaderc.hpp")
+    set(_terreate_shaderc_include_dir "${_terreate_shaderc_root}/include")
+    find_library(_terreate_shaderc_library_candidate NAMES shaderc_shared shaderc
+      HINTS "${_terreate_shaderc_root}" PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+      NO_DEFAULT_PATH NO_CACHE)
+  else()
+    set(_terreate_shaderc_invalid_source "${_terreate_shaderc_root_source}")
+  endif()
+else()
+  find_path(_terreate_shaderc_include_dir_candidate NAMES shaderc/shaderc.hpp NO_CACHE)
+  find_library(_terreate_shaderc_library_candidate NAMES shaderc_shared shaderc NO_CACHE)
+  if(_terreate_shaderc_include_dir_candidate)
+    set(_terreate_shaderc_include_dir "${_terreate_shaderc_include_dir_candidate}")
+  endif()
+endif()
+if(_terreate_shaderc_library_candidate)
+  set(_terreate_shaderc_library "${_terreate_shaderc_library_candidate}")
+endif()
+# Only the shared library is self-contained (libshaderc.a needs libshaderc_util.a): a static archive
+# of that name is not accepted.
+if(_terreate_shaderc_library MATCHES "\\.a$")
+  set(_terreate_shaderc_library "")
+endif()
+if(NOT "${_terreate_shaderc_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_shaderc_library}" STREQUAL "")
+  set(_terreate_shaderc_header_text "")
+  foreach(_terreate_shaderc_header IN ITEMS shaderc.h env.h shaderc.hpp)
+    if(EXISTS "${_terreate_shaderc_include_dir}/shaderc/${_terreate_shaderc_header}")
+      file(READ "${_terreate_shaderc_include_dir}/shaderc/${_terreate_shaderc_header}"
+        _terreate_shaderc_one_header)
+      string(APPEND _terreate_shaderc_header_text "${_terreate_shaderc_one_header}")
+    endif()
+  endforeach()
+  unset(_terreate_shaderc_one_header)
+  foreach(_terreate_shaderc_name IN LISTS _terreate_shaderc_required_names)
+    string(FIND "${_terreate_shaderc_header_text}" "${_terreate_shaderc_name}"
+      _terreate_shaderc_position)
+    if(_terreate_shaderc_position EQUAL -1)
+      list(APPEND _terreate_shaderc_missing_names "${_terreate_shaderc_name}")
+    endif()
+  endforeach()
+  unset(_terreate_shaderc_header_text)
+  if(_terreate_shaderc_missing_names)
+    set(_terreate_shaderc_too_old TRUE)
+  endif()
+endif()
+# On by default only when Graphics is on and a sufficient shaderc was found. Asking for it without
+# Graphics, without shaderc or with a too old one is a configure error below, never a silent
+# correction (the default only stays OFF).
+if(TERREATE_BUILD_GRAPHICS AND NOT "${_terreate_shaderc_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_shaderc_library}" STREQUAL "" AND NOT _terreate_shaderc_too_old)
+  set(_terreate_adapter_graphics_shaderc_default ON)
+else()
+  set(_terreate_adapter_graphics_shaderc_default OFF)
+  if(TERREATE_BUILD_GRAPHICS AND _terreate_shaderc_too_old)
+    message(STATUS "AdapterGraphicsShaderc is off by default: the shaderc headers lack ${_terreate_shaderc_missing_names} (needs shaderc ${TERREATE_MINIMUM_SHADERC_RELEASE} or newer; see TERREATE_SHADERC_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC
+  "Build the optional Terreate shaderc shader compiler Adapter (GLSL/HLSL to SPIR-V behind Graphics' compiler contract)"
+  ${_terreate_adapter_graphics_shaderc_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -1153,6 +1262,47 @@ if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
   enable_language(C)
 endif()
 
+if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
+  if(NOT TERREATE_BUILD_GRAPHICS)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON requires "
+      "TERREATE_BUILD_GRAPHICS=ON (the Adapter implements Graphics' shader compiler contract). "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF")
+  endif()
+  if(NOT "${_terreate_shaderc_invalid_source}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON needs the root of a shaderc installation "
+      "(include/shaderc/shaderc.hpp), but ${_terreate_shaderc_invalid_source} "
+      "(${_terreate_shaderc_root}) does not contain it. Fix it, or set "
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF")
+  endif()
+  if("${_terreate_shaderc_include_dir}" STREQUAL "" OR "${_terreate_shaderc_library}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON needs shaderc (include/shaderc/shaderc.hpp and "
+      "the shared library libshaderc_shared or libshaderc), which was not found "
+      "(include directory: '${_terreate_shaderc_include_dir}', library: "
+      "'${_terreate_shaderc_library}'). Install it (Debian: libshaderc-dev), set "
+      "TERREATE_SHADERC_DIR (or the environment variable SHADERC_DIR) to its root, add its prefix to "
+      "CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF")
+  endif()
+  if(_terreate_shaderc_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON requires shaderc "
+      "${TERREATE_MINIMUM_SHADERC_RELEASE} or newer (its headers in "
+      "${_terreate_shaderc_include_dir}/shaderc lack ${_terreate_shaderc_missing_names}): older "
+      "releases are not supported. Point TERREATE_SHADERC_DIR (or SHADERC_DIR) at a newer shaderc, "
+      "or set TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF")
+  endif()
+  message(STATUS "shaderc: ${_terreate_shaderc_library} (headers ${_terreate_shaderc_include_dir}; >= ${TERREATE_MINIMUM_SHADERC_RELEASE} API)")
+  # The imported target the Adapter links PRIVATELY. A static library exports a private link
+  # dependency as a link-only requirement, so the installed package defines the same target again
+  # (see TerreateConfig.cmake.in).
+  add_library(terreate_shaderc_backend SHARED IMPORTED GLOBAL)
+  set_target_properties(terreate_shaderc_backend PROPERTIES
+    IMPORTED_LOCATION "${_terreate_shaderc_library}"
+    INTERFACE_INCLUDE_DIRECTORIES "${_terreate_shaderc_include_dir}")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -1206,6 +1356,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_BASISU)
 endif()
 if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
   add_subdirectory(adapters/graphics-spirv-reflect)
+endif()
+if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
+  add_subdirectory(adapters/graphics-shaderc)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -2135,6 +2288,33 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "adapter\\.graphics_spirv_reflect: (assertion=FAIL|.*BLOCKED)")
   endif()
 
+  # #521: the shaderc shader compiler Adapter compiles real GLSL and HLSL sources. CPU-only in the
+  # default mode (no Vulkan device, no file system, no display); the `gpu` mode creates a
+  # ShaderModule from every compile result on every usable device. The test links the Adapter
+  # alone (shaderc is a private backend), plus the SPIR-V reflection Adapter when it is built to
+  # compare what the source declares with what the compiled module declares.
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
+    add_executable(terreate_adapter_graphics_shaderc_tests
+      tests/test_adapter_graphics_shaderc.cpp)
+    target_link_libraries(terreate_adapter_graphics_shaderc_tests PRIVATE
+      Terreate::AdapterGraphicsShaderc)
+    if(TARGET Terreate::AdapterGraphicsSpirvReflect)
+      target_link_libraries(terreate_adapter_graphics_shaderc_tests PRIVATE
+        Terreate::AdapterGraphicsSpirvReflect)
+      target_compile_definitions(terreate_adapter_graphics_shaderc_tests PRIVATE
+        TERREATE_TEST_WITH_SPIRV_REFLECT)
+    endif()
+    terreate_configure_target(terreate_adapter_graphics_shaderc_tests)
+    add_test(NAME adapter.graphics_shaderc COMMAND terreate_adapter_graphics_shaderc_tests)
+    set_tests_properties(adapter.graphics_shaderc PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.graphics_shaderc: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.graphics_shaderc: (assertion=FAIL|.*BLOCKED)")
+    add_test(NAME adapter.graphics_shaderc.gpu COMMAND terreate_adapter_graphics_shaderc_tests gpu)
+    set_tests_properties(adapter.graphics_shaderc.gpu PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.graphics_shaderc: shaderc-gpu=(PASS|SKIP)"
+      FAIL_REGULAR_EXPRESSION "adapter\\.graphics_shaderc: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -2459,6 +2639,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_SPIRV_TOOLS_DIR=${SPIRV-Tools_DIR}")
   endif()
+  # The shaderc root only when it was named; a default search is repeated by the child configure.
+  if(NOT "${_terreate_shaderc_root}" STREQUAL "" AND NOT "${_terreate_shaderc_library}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_SHADERC_DIR=${_terreate_shaderc_root}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -2590,6 +2775,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterGraphicsSpirvReflectTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
+    export(TARGETS terreate_adapter_graphics_shaderc
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterGraphicsShadercTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -2699,6 +2889,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
     install(EXPORT TerreateAdapterGraphicsSpirvReflectTargets
       FILE TerreateAdapterGraphicsSpirvReflectTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
+    install(EXPORT TerreateAdapterGraphicsShadercTargets
+      FILE TerreateAdapterGraphicsShadercTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

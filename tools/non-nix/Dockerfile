@@ -20,13 +20,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 # meshoptimizer is not installed from Debian either (Debian 13 ships 0.22, which cannot decode
 # the vertex format version 1 that current encoders emit); fetch-deps.sh builds 1.2.
 # spirv-tools (SPIRV-Tools, the validator of the SPIR-V reflection Adapter) is installed from Debian.
+# libshaderc-dev (shaderc 2025.2, the backend of the shaderc shader compiler Adapter) too: Debian 13
+# ships the headers, libshaderc.so and the static libraries, and no CMake package (the build finds it
+# by files).
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libshaderc-dev \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*

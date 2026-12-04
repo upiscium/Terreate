@@ -19,6 +19,7 @@ asset_draco
 asset_meshopt
 asset_basisu
 graphics_spirv_reflect
+graphics_shaderc
 ```
 
 ## Components
@@ -37,6 +38,7 @@ graphics_spirv_reflect
 | meshoptimizer Adapter | `Terreate::AdapterAssetMeshopt` | `terreate::adapter::asset_meshopt` | [meshoptimizer Adapter](asset_meshopt.md) |
 | Basis Universal Adapter | `Terreate::AdapterAssetBasisu` | `terreate::adapter::asset_basisu` | [Basis Universal Adapter](asset_basisu.md) |
 | SPIR-V reflection Adapter | `Terreate::AdapterGraphicsSpirvReflect` | `terreate::adapter::graphics_spirv_reflect` | [SPIR-V reflection Adapter](graphics_spirv_reflect.md) |
+| shaderc Adapter | `Terreate::AdapterGraphicsShaderc` | `terreate::adapter::graphics_shaderc` | [shaderc Adapter](graphics_shaderc.md) |
 
 ## Graphics headers by topic
 

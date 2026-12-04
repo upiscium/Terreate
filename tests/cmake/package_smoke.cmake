@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR and TERREATE_TEST_SPIRV_TOOLS_DIR. They may come from CMake
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR and SPIRV_TOOLS_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR and SHADERC_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -26,7 +26,8 @@ foreach(_terreate_test_input IN ITEMS
     "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
     "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
-    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR")
+    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
+    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -102,7 +103,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -208,6 +209,14 @@ function(terreate_package_configure_and_install name platform graphics)
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=ON)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF)
+  endif()
+  # The shaderc Adapter (#521) follows Graphics too; shaderc comes from the project devShell
+  # (SHADERC_DIR) or the standard search. It is a compiled shared library the installed package
+  # finds again.
+  if(graphics)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF)
   endif()
 
   execute_process(
@@ -318,6 +327,24 @@ function(terreate_package_configure_and_install name platform graphics)
   elseif(EXISTS "${_prefix}/include/terreate/adapter/graphics_spirv_reflect")
     message(FATAL_ERROR "${name} install has SPIR-V reflection Adapter headers without Graphics")
   endif()
+  if(graphics)
+    foreach(_shaderc_header IN ITEMS compiler messages)
+      if(NOT EXISTS "${_prefix}/include/terreate/adapter/graphics_shaderc/${_shaderc_header}.hpp")
+        message(FATAL_ERROR "${name} install is missing the public shaderc Adapter ${_shaderc_header} header")
+      endif()
+    endforeach()
+  elseif(EXISTS "${_prefix}/include/terreate/adapter/graphics_shaderc")
+    message(FATAL_ERROR "${name} install has shaderc Adapter headers without Graphics")
+  endif()
+  # shaderc (#521) is a compiled library the Adapter links: its headers and libraries are not
+  # installed by Terreate, and no public header includes them.
+  if(EXISTS "${_prefix}/include/shaderc")
+    message(FATAL_ERROR "${name} install contains shaderc headers")
+  endif()
+  file(GLOB_RECURSE _installed_shaderc_files "${_prefix}/*libshaderc*" "${_prefix}/*/shaderc.h" "${_prefix}/*/shaderc.hpp")
+  if(_installed_shaderc_files)
+    message(FATAL_ERROR "${name} install contains shaderc files: ${_installed_shaderc_files}")
+  endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
   # named by the package: no stb header in the install tree, and no package file that refers
   # to it (by header, by variable or by its Nix store path).
@@ -366,6 +393,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"](spirv_reflect|spirv-tools|spirv/|spirv\\.h)")
       message(FATAL_ERROR "${name} public header includes a SPIRV-Reflect or SPIRV-Tools header: ${_installed_header}")
     endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]shaderc/")
+      message(FATAL_ERROR "${name} public header includes a shaderc header: ${_installed_header}")
+    endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
     endif()
@@ -411,6 +441,19 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "SPIRV_TOOLS_DIR|TERREATE_SPIRV_TOOLS|SPIRV-ToolsConfig|lib/cmake/SPIRV-Tools")
       message(FATAL_ERROR
         "${name} package file refers to the build's SPIRV-Tools: ${_installed_cmake_file}")
+    endif()
+    # shaderc is found again by the consumer (a root it names, or the standard search): the package
+    # may name the imported target, never the build's shaderc paths.
+    if(DEFINED TERREATE_TEST_SHADERC_DIR AND NOT "${TERREATE_TEST_SHADERC_DIR}" STREQUAL "")
+      string(FIND "${_installed_cmake_contents}" "${TERREATE_TEST_SHADERC_DIR}" _shaderc_build_path)
+      if(NOT _shaderc_build_path EQUAL -1)
+        message(FATAL_ERROR
+          "${name} package file refers to the build's shaderc: ${_installed_cmake_file}")
+      endif()
+    endif()
+    if("${_installed_cmake_contents}" MATCHES "libshaderc[a-z_]*\\.(a|so)")
+      message(FATAL_ERROR
+        "${name} package file names a shaderc library file: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -956,6 +999,17 @@ int main() {
       return 97;
     compile_request.entry_point = {};
     if (validateShaderCompileRequest(compile_request)) return 98;
+    // The caller's choice for source errors (#521) is part of the contract and of the install: the
+    // policy and the out argument exist, and without a backend the error is still no_backend.
+    compile_request.entry_point = "main";
+    compile_request.source_error_policy = ShaderSourceErrorPolicy::as_error;
+    ShaderCompileResult source_error_result;
+    const auto no_backend_as_error = compileShader(no_compiler, compile_request, {}, &source_error_result);
+    if (no_backend_as_error ||
+        no_backend_as_error.error().code() != make_error_code(ShaderCompileError::no_backend) ||
+        source_error_result.succeeded)
+      return 99;
+    if (make_error_code(ShaderCompileError::compile_failed).value() != 11) return 100;
   }
 
   using terreate::graphics::PipelineLayout;
@@ -2828,6 +2882,75 @@ foreach(_spirv_reflect_prefix_name IN ITEMS graphics_only all_components)
     "package\\.adapter_graphics_spirv_reflect: reflect=PASS")
 endforeach()
 
+# The installed shaderc Adapter (#521): a consumer that links only the Adapter compiles a real
+# compute shader through compileShader, checks the SPIR-V and the structured result, gets a located
+# source error both as a result (the default) and as a compile_failed error (the caller's choice, with
+# the complete result in the out argument), and sees an unsupported language refused by name. shaderc
+# itself is found again by the consumer's configure (the environment variable SHADERC_DIR or the
+# standard search); no consumer source includes a shaderc header.
+set(_shaderc_source [=[
+#include <terreate/adapter/graphics_shaderc/compiler.hpp>
+
+#include <cstdio>
+#include <string_view>
+
+#if defined(SHADERC_SHADERC_H_) || defined(SHADERC_SHADERC_HPP_) || defined(GLFW_VERSION_MAJOR)
+#error "the Adapter's header must not expose shaderc or GLFW"
+#endif
+
+namespace gfx = terreate::graphics;
+namespace sc = terreate::adapter::graphics_shaderc;
+
+int main() {
+  sc::ShadercCompiler compiler;
+  if (!compiler.valid())
+    return 1;
+  const auto view = gfx::ShaderCompilerView::bind(compiler);
+
+  constexpr std::string_view good = "#version 450\n"
+                                    "layout(local_size_x = 4) in;\n"
+                                    "layout(std430, binding = 0) buffer B { uint v[]; } b;\n"
+                                    "void main() { b.v[gl_GlobalInvocationID.x] = 1u; }\n";
+  gfx::ShaderCompileRequest request;
+  request.source = gfx::shaderSourceBytes(good);
+  request.name = "smoke.comp";
+  request.stage = vk::ShaderStageFlagBits::eCompute;
+  const auto compiled = gfx::compileShader(view, request);
+  if (!compiled || !compiled->succeeded || !compiled->spirv() || compiled->backend.name != "shaderc")
+    return 2;
+
+  constexpr std::string_view broken = "#version 450\nvoid main() { int x = ; }\n";
+  request.source = gfx::shaderSourceBytes(broken);
+  request.name = "broken.vert";
+  request.stage = vk::ShaderStageFlagBits::eVertex;
+  const auto as_result = gfx::compileShader(view, request);
+  if (!as_result || as_result->succeeded || as_result->diagnostics.empty() ||
+      as_result->diagnostics[0].location.source != "broken.vert" ||
+      as_result->diagnostics[0].location.line != 2)
+    return 3;
+
+  request.source_error_policy = gfx::ShaderSourceErrorPolicy::as_error;
+  gfx::ShaderCompileResult kept;
+  const auto as_error = gfx::compileShader(view, request, {}, &kept);
+  if (as_error || as_error.error().code() != gfx::make_error_code(gfx::ShaderCompileError::compile_failed) ||
+      kept.diagnostics.empty() || kept.diagnostics[0].location.line != 2)
+    return 4;
+
+  request.language = gfx::ShaderSourceLanguage::slang;
+  const auto unsupported = gfx::compileShader(view, request);
+  if (unsupported ||
+      unsupported.error().code() != gfx::make_error_code(gfx::ShaderCompileError::unsupported_language))
+    return 5;
+  std::puts("package.adapter_graphics_shaderc: shaderc=PASS");
+  return 0;
+}
+]=])
+foreach(_shaderc_prefix_name IN ITEMS graphics_only all_components)
+  terreate_build_consumer(shaderc_${_shaderc_prefix_name}_runtime
+    "${${_shaderc_prefix_name}_PREFIX}" AdapterGraphicsShaderc "${_shaderc_source}"
+    "package\\.adapter_graphics_shaderc: shaderc=PASS")
+endforeach()
+
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
 set(_core_isolation_build
@@ -3066,7 +3189,9 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "platform_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
                                 "graphics_only;AdapterAssetBasisu;ADAPTER_ASSET_BASISU"
                                 "core_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT"
-                                "platform_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT")
+                                "platform_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT"
+                                "core_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC"
+                                "platform_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -3124,7 +3249,7 @@ terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -3941,12 +4066,156 @@ if(NOT _spirv_tools_old_optional_result EQUAL 0)
     "an optional SPIR-V reflection Adapter with an old SPIRV-Tools failed configuration\n${_spirv_tools_old_optional_output}")
 endif()
 
+# 13. The shaderc Adapter (#521) receives Graphics (and Core through it) and shaderc, which the package
+#     finds for this request only: no GLFW, no Asset, no Platform, no Integration, no other Adapter, no
+#     shaderc include directory, definition or option in its usage requirements. Vulkan is found
+#     (Graphics needs it).
+foreach(_shaderc_isolation_prefix_name IN ITEMS graphics_only all_components)
+  terreate_configure_consumer("shaderc-isolation-${_shaderc_isolation_prefix_name}"
+    "${${_shaderc_isolation_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Graphics Terreate::AdapterGraphicsShaderc
+                         terreate_shaderc_backend)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a shaderc Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                             SPIRV-Tools-static draco::draco draco::draco_static
+                             meshoptimizer::meshoptimizer glfw)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a shaderc Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterGraphicsShaderc INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" STREQUAL "Terreate::Graphics;$<LINK_ONLY:terreate_shaderc_backend>")
+  message(FATAL_ERROR "the shaderc Adapter must link Graphics and a link-only shaderc: ${_links}")
+endif()
+get_target_property(_backend_includes terreate_shaderc_backend INTERFACE_INCLUDE_DIRECTORIES)
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterGraphicsShaderc ${_property})
+  if(_value AND NOT _value MATCHES "NOTFOUND")
+    foreach(_backend_include IN LISTS _backend_includes)
+      string(FIND "${_value}" "${_backend_include}" _position)
+      if(NOT _position EQUAL -1)
+        message(FATAL_ERROR "shaderc leaked into the Adapter's ${_property}: ${_value}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/graphics_shaderc/compiler.hpp>\nint main() { terreate::adapter::graphics_shaderc::ShadercCompiler compiler; return compiler.valid() ? 0 : 1; }\n")
+add_executable(shaderc_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(shaderc_isolation PRIVATE Terreate::AdapterGraphicsShaderc)
+set_target_properties(shaderc_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _shaderc_isolation_result _shaderc_isolation_output)
+  if(NOT _shaderc_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_shaderc_isolation_prefix_name} shaderc Adapter consumer needed more than Graphics and shaderc\n"
+      "${_shaderc_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/shaderc-isolation-${_shaderc_isolation_prefix_name}-build"
+    RESULT_VARIABLE _shaderc_isolation_build_result
+    OUTPUT_VARIABLE _shaderc_isolation_build_output
+    ERROR_VARIABLE _shaderc_isolation_build_error)
+  if(NOT _shaderc_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_shaderc_isolation_prefix_name} shaderc Adapter consumer failed to build\n"
+      "${_shaderc_isolation_build_output}\n${_shaderc_isolation_build_error}")
+  endif()
+endforeach()
+# A request for every component except the shaderc Adapter never searches for shaderc.
+terreate_configure_consumer(no-shaderc-without-the-adapter "${all_components_PREFIX}" [=[
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect)
+if(TARGET terreate_shaderc_backend OR TARGET Terreate::AdapterGraphicsShaderc)
+  message(FATAL_ERROR "a request without the shaderc Adapter reached shaderc")
+endif()
+]=] _no_shaderc_result _no_shaderc_output)
+if(NOT _no_shaderc_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the shaderc Adapter reached shaderc\n${_no_shaderc_output}")
+endif()
+# With shaderc unfindable (no root named, nothing in the standard places) an optional shaderc Adapter
+# leaves Core usable, and a required one names shaderc in the failure.
+terreate_configure_consumer(shaderc-optional "${all_components_PREFIX}" [=[
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterGraphicsShaderc)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterGraphicsShaderc_FOUND OR TARGET Terreate::AdapterGraphicsShaderc)
+  message(FATAL_ERROR "an optional shaderc Adapter without shaderc changed Core resolution")
+endif()
+]=] _shaderc_optional_result _shaderc_optional_output)
+if(NOT _shaderc_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional shaderc Adapter without shaderc failed configuration\n${_shaderc_optional_output}")
+endif()
+terreate_configure_consumer(shaderc-required-missing "${all_components_PREFIX}" [=[
+set(TERREATE_SHADERC_DIR "${TERREATE_TEST_PREFIX}/no-such-shaderc" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)
+]=] _shaderc_required_result _shaderc_required_output)
+if(_shaderc_required_result EQUAL 0)
+  message(FATAL_ERROR "a required shaderc Adapter without shaderc unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _shaderc_required_flat "${_shaderc_required_output}")
+if(NOT _shaderc_required_flat MATCHES "shaderc .*was not found")
+  message(FATAL_ERROR
+    "the failure of a required shaderc Adapter does not name shaderc\n${_shaderc_required_output}")
+endif()
+
+# The installed config also rejects a shaderc whose headers lack the API the Adapter uses (shaderc has
+# no usable version): a tiny fake installation stands in for it. A required request fails naming what
+# is required; an optional one leaves Core usable.
+set(_shaderc_old_dir "${_terreate_package_root}/fake-shaderc-old")
+file(MAKE_DIRECTORY "${_shaderc_old_dir}/include/shaderc" "${_shaderc_old_dir}/lib")
+file(WRITE "${_shaderc_old_dir}/include/shaderc/shaderc.hpp" "// fake: no includer, no Vulkan 1.4\n")
+file(WRITE "${_shaderc_old_dir}/include/shaderc/shaderc.h" "// fake\n")
+file(WRITE "${_shaderc_old_dir}/include/shaderc/env.h" "// fake\n")
+file(WRITE "${_shaderc_old_dir}/lib/libshaderc_shared.so" "fake\n")
+terreate_configure_consumer(shaderc-old-required "${all_components_PREFIX}" "
+set(TERREATE_SHADERC_DIR \"${_shaderc_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)
+" _shaderc_old_required_result _shaderc_old_required_output)
+if(_shaderc_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required shaderc Adapter with an old shaderc unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _shaderc_old_required_flat "${_shaderc_old_required_output}")
+if(NOT _shaderc_old_required_flat MATCHES
+   "requires shaderc 2025\\.2 or newer .*older releases are not supported")
+  message(FATAL_ERROR
+    "the failure with an old shaderc does not name what is required\n${_shaderc_old_required_output}")
+endif()
+terreate_configure_consumer(shaderc-old-optional "${all_components_PREFIX}" "
+set(TERREATE_SHADERC_DIR \"${_shaderc_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterGraphicsShaderc)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterGraphicsShaderc_FOUND OR TARGET Terreate::AdapterGraphicsShaderc)
+  message(FATAL_ERROR \"an optional shaderc Adapter with an old shaderc was accepted\")
+endif()
+" _shaderc_old_optional_result _shaderc_old_optional_output)
+if(NOT _shaderc_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional shaderc Adapter with an old shaderc failed configuration\n${_shaderc_old_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)

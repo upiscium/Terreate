@@ -70,7 +70,7 @@ naming the file, line and the components involved, when:
   header (the only exceptions are three Graphics tests, listed with their reason in the rules file;
   a new exception, or one that matches nothing any more, fails);
 - a third-party backend header (Vulkan-Hpp, VMA, GLFW, Draco, meshoptimizer, Basis Universal,
-  SPIRV-Reflect, SPIRV-Tools, cgltf, stb_image) is included by a component that does not own it, or
+  SPIRV-Reflect, SPIRV-Tools, shaderc, cgltf, stb_image) is included by a component that does not own it, or
   by a public header of a component that keeps it private (only Graphics' public headers expose
   Vulkan-Hpp and VMA).
 
@@ -127,7 +127,9 @@ The pages below fix the contract of each part that exists. The Asset-Graphics In
 [SPIR-V reflection Adapter](spirv_reflection.md) (its value types and opt-in conversions to the pipeline builders' inputs are in
 [Shader reflection values](shader_reflection.md)). The optional shader compiler adapter contract (#261: compile request and result,
 structured diagnostics, the include hook, the offline versus runtime boundary; no backend ships with Graphics) is in
-[Shader compiler adapter contract](shader_compiler.md). The Platform-Graphics
+[Shader compiler adapter contract](shader_compiler.md); its first backend, the optional shaderc Adapter (#521: GLSL and HLSL to
+SPIR-V, the include hook through the application's resolver, structured diagnostics), is in [shaderc Adapter](graphics_shaderc.md).
+The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
 the other pages follow the topic they name and predate the
 [component template](../development/component-template.md), which new components follow. Start with the cross-cutting

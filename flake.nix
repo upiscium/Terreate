@@ -91,6 +91,15 @@
           # meshoptimizer); read by the AdapterAssetMeshopt configure step. Like Draco it is a
           # compiled library, so the installed package needs it again.
           MESHOPT_DIR = "${pkgs.meshoptimizer.dev}/lib/cmake/meshoptimizer";
+          # The root of a shaderc installation (nixpkgs splits shaderc into outputs, so the dev
+          # output with the headers and the lib output with libshaderc_shared.so are joined into one
+          # tree: include/shaderc/shaderc.hpp and lib/libshaderc_shared.so); read by the
+          # AdapterGraphicsShaderc configure step. shaderc publishes no CMake package, so it is found
+          # by files. It is a compiled shared library, so the installed package needs it again.
+          SHADERC_DIR = "${pkgs.symlinkJoin {
+            name = "shaderc-root";
+            paths = [ pkgs.shaderc.dev pkgs.shaderc.lib ];
+          }}";
 
           packages = with pkgs; [
             # Build and repository tooling.

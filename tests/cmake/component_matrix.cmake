@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR and TERREATE_TEST_SPIRV_TOOLS_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and (when it was named, not found by a search) TERREATE_TEST_SHADERC_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR and SPIRV_TOOLS_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR and SHADERC_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -26,7 +26,8 @@ foreach(_terreate_test_input IN ITEMS
     "MESHOPT_DIR;TERREATE_TEST_MESHOPT_DIR"
     "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
-    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR")
+    "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
+    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -55,7 +56,7 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475). `ARGV15` and
 # `ARGV16` do the same for the meshoptimizer Adapter (#476). `ARGV17` and `ARGV18` do the
 # same for the Basis Universal Adapter (#325). `ARGV19` and `ARGV20` do the same for the SPIR-V
-# reflection Adapter (#262).
+# reflection Adapter (#262). `ARGV21` and `ARGV22` do the same for the shaderc Adapter (#521).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -125,6 +126,12 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV19}" STREQUAL "")
     set(_expect_spirv_reflect "${ARGV19}")
   endif()
+  # Off unless the case says otherwise: it needs shaderc and compiles the Adapter; the shaderc cases
+  # below ask for it.
+  set(_expect_shaderc OFF)
+  if(NOT "${ARGV21}" STREQUAL "")
+    set(_expect_shaderc "${ARGV21}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -154,6 +161,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_ASSET_MESHOPT=${_expect_meshopt}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_BASISU=${_expect_basisu}"
     "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}"
+    "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SHADERC=${_expect_shaderc}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -176,6 +184,10 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV20}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command
       "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}")
+  endif()
+  if(NOT "${ARGV22}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command
+      "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=${_expect_shaderc}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -1342,3 +1354,121 @@ terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_spi
 terreate_matrix_expect_spirv_reflect_adapter_error(spirv_reflect_adapter_old_spirv_tools_environment ON
   "requires a SPIRV-Tools whose libspirv\\.h declares"
   "SPIRV_TOOLS_DIR=${_fake_tools}")
+
+# The shaderc shader compiler Adapter (#521): its build input is a shaderc installation (headers and
+# the shared library), named by SHADERC_DIR in the project devShell and found by the standard search
+# elsewhere (Debian's libshaderc-dev); the matrix never fetches anything. shaderc is linked privately,
+# so the cases also check that the Adapter links Graphics (and shaderc) only and that no other component
+# sees shaderc. The expectation of this Adapter is ARGV21 and its DEFAULT_OPTION ARGV22 (see above for the
+# leading positions); this wrapper names only what the cases below vary.
+function(terreate_matrix_shaderc_case name component core platform graphics asset extra expect
+         default_option)
+  terreate_matrix_case("${name}" "${component}" "${core}" "${platform}" "${graphics}"
+    "" "${extra}" "${asset}" "" "" "" "" "" "" "" "" "" "" "" "" "" "${expect}" "${default_option}")
+endfunction()
+
+# Core and Graphics (no Asset, no Platform).
+terreate_matrix_shaderc_case(adapter_graphics_shaderc AdapterGraphicsShaderc ON OFF ON OFF "" ON "")
+# With Asset and Platform too.
+terreate_matrix_shaderc_case(adapter_graphics_shaderc_full AdapterGraphicsShaderc ON ON ON "" "" ON "")
+# The default of the option follows Graphics and the presence of shaderc: ON with both, OFF without.
+terreate_matrix_shaderc_case(shaderc_adapter_default_on AdapterGraphicsShaderc
+  ON OFF ON OFF "" ON DEFAULT_OPTION)
+terreate_matrix_shaderc_case(shaderc_adapter_default_without_graphics Core
+  ON OFF OFF OFF "" OFF DEFAULT_OPTION)
+terreate_matrix_shaderc_case(shaderc_adapter_default_without_shaderc Graphics
+  ON OFF ON OFF "-DTERREATE_SHADERC_DIR=${_terreate_matrix_root}/no-such-shaderc"
+  OFF DEFAULT_OPTION)
+
+# A shaderc installation whose headers lack the API the Adapter uses (and, in another tree, only a
+# static archive of the library): the default option stays OFF with it and an explicit ON is a
+# configure error. Both trees are fakes: the configure step stops before anything is compiled.
+set(_fake_shaderc_old "${_terreate_matrix_root}/fake-shaderc-old")
+file(MAKE_DIRECTORY "${_fake_shaderc_old}/include/shaderc" "${_fake_shaderc_old}/lib")
+file(WRITE "${_fake_shaderc_old}/include/shaderc/shaderc.hpp" "// fake: no includer, no Vulkan 1.4\n")
+file(WRITE "${_fake_shaderc_old}/include/shaderc/shaderc.h" "// fake\n")
+file(WRITE "${_fake_shaderc_old}/include/shaderc/env.h" "// fake\n")
+file(WRITE "${_fake_shaderc_old}/lib/libshaderc_shared.so" "fake\n")
+set(_fake_shaderc_static "${_terreate_matrix_root}/fake-shaderc-static")
+file(MAKE_DIRECTORY "${_fake_shaderc_static}/include/shaderc" "${_fake_shaderc_static}/lib")
+file(WRITE "${_fake_shaderc_static}/include/shaderc/shaderc.hpp" "// fake\n")
+file(WRITE "${_fake_shaderc_static}/lib/libshaderc.a" "fake\n")
+terreate_matrix_shaderc_case(shaderc_adapter_default_with_old_shaderc Graphics
+  ON OFF ON OFF "-DTERREATE_SHADERC_DIR=${_fake_shaderc_old}" OFF DEFAULT_OPTION)
+terreate_matrix_shaderc_case(shaderc_adapter_default_with_static_only_shaderc Graphics
+  ON OFF ON OFF "-DTERREATE_SHADERC_DIR=${_fake_shaderc_static}" OFF DEFAULT_OPTION)
+
+# The diagnostics of an unsatisfiable shaderc Adapter request name what is missing. `graphics` is
+# whether Graphics is built.
+function(terreate_matrix_expect_shaderc_adapter_error name graphics expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME) or -D definitions.
+  set(_environment)
+  set(_definitions)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _definitions "${_extra}")
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=OFF
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=${graphics}
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON
+    ${_definitions})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable shaderc Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_without_graphics OFF
+  "TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=ON requires TERREATE_BUILD_GRAPHICS=ON")
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_without_shaderc ON
+  "needs the root of a shaderc installation .* but TERREATE_SHADERC_DIR .* does not contain it"
+  "-DTERREATE_SHADERC_DIR=${_terreate_matrix_root}/no-such-shaderc")
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_bad_environment ON
+  "needs the root of a shaderc installation .* but SHADERC_DIR .* does not contain it"
+  "SHADERC_DIR=${_terreate_matrix_root}/no-such-shaderc")
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_old_shaderc ON
+  "requires shaderc 2025\\.2 or newer .*lack shaderc_env_version_vulkan_1_4"
+  "-DTERREATE_SHADERC_DIR=${_fake_shaderc_old}")
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_old_shaderc_environment ON
+  "requires shaderc 2025\\.2 or newer"
+  "SHADERC_DIR=${_fake_shaderc_old}")
+terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_static_only_shaderc ON
+  "needs shaderc .* which was not found"
+  "-DTERREATE_SHADERC_DIR=${_fake_shaderc_static}")

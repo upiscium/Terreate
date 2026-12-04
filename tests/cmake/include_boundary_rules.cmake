@@ -24,6 +24,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/asset_meshopt
   adapter/asset_basisu
   adapter/graphics_spirv_reflect
+  adapter/graphics_shaderc
   integration/platform_graphics
   integration/asset_graphics)
 
@@ -44,6 +45,7 @@ set(TERREATE_BOUNDARY_ALLOW_adapter_asset_draco asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_meshopt asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_basisu asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_spirv_reflect graphics core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_shaderc graphics core)
 # An Integration depends only on the public APIs of the components it connects.
 set(TERREATE_BOUNDARY_ALLOW_integration_platform_graphics platform graphics core)
 set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
@@ -58,17 +60,18 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 # A regex matches the include text at its start or after any `/` (`<stb/stb_image.h>` counts).
 #
 # Evidence for the private entries: each CMakeLists.txt says "<backend> is a private
-# implementation detail" (stb_image, cgltf, Draco, meshoptimizer, SPIRV-Reflect/SPIRV-Tools,
+# implementation detail" (stb_image, cgltf, Draco, meshoptimizer, SPIRV-Reflect/SPIRV-Tools, shaderc,
 # Basis Universal: compiled into or linked privately by the Adapter, never a usage requirement),
 # docs/architecture/index.md "Do not leak the backend", and cmake.package_smoke (`no-glfw`).
 # Vulkan-Hpp and VMA are Graphics' stated public backend (the Graphics API exposes vk:: types
 # and a native escape hatch), so only Graphics' public headers carry them.
 set(TERREATE_BOUNDARY_THIRD_PARTY
-  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools cgltf stb)
+  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc cgltf stb)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
-  graphics adapter/graphics_spirv_reflect integration/asset_graphics integration/platform_graphics)
+  graphics adapter/graphics_spirv_reflect adapter/graphics_shaderc integration/asset_graphics
+  integration/platform_graphics)
 set(TERREATE_BOUNDARY_TP_PUBLIC_vulkan graphics)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vma "(^|/)vk_mem_alloc\\.h$")
@@ -99,6 +102,12 @@ set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_reflect "")
 set(TERREATE_BOUNDARY_TP_REGEX_spirv_tools "(^|/)spirv-tools/")
 set(TERREATE_BOUNDARY_TP_SRC_spirv_tools adapter/graphics_spirv_reflect)
 set(TERREATE_BOUNDARY_TP_PUBLIC_spirv_tools "")
+
+# shaderc (#521) is the backend of the shader compiler Adapter; the regex needs the directory, so the
+# Adapter's own `terreate/adapter/graphics_shaderc/...` include does not match it.
+set(TERREATE_BOUNDARY_TP_REGEX_shaderc "(^|/)shaderc/")
+set(TERREATE_BOUNDARY_TP_SRC_shaderc adapter/graphics_shaderc)
+set(TERREATE_BOUNDARY_TP_PUBLIC_shaderc "")
 
 set(TERREATE_BOUNDARY_TP_REGEX_cgltf "(^|/)cgltf\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)

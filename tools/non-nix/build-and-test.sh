@@ -47,6 +47,7 @@ echo "libvulkan-dev (loader and distribution headers; the headers are too old fo
 echo "Vulkan-Hpp headers used: $vulkan_headers_dir (VK_HEADER_VERSION $(sed -n 's/^#define VK_HEADER_VERSION \([0-9]*\)$/\1/p' "$vulkan_headers_dir/vulkan/vulkan_core.h"))"
 echo "VulkanMemoryAllocator: $(dpkg-query -W -f='${Version}' libvulkan-memory-allocator-dev)"
 echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
+echo "shaderc: $(dpkg-query -W -f='${Version}' libshaderc-dev) (Debian package, found by the standard search; no CMake package)"
 draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix/include/draco/core/draco_version.h")
 echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
 echo "meshoptimizer $(basename "$meshopt_prefix") (built by fetch-deps.sh; Debian 13's 0.22 cannot decode vertex format version 1): ${meshopt_dir:-NOT FOUND}"
@@ -73,6 +74,15 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DTERREATE_MESHOPT_DIR="$meshopt_dir" \
   -DTERREATE_BASISU_DIR="$basisu_dir" \
   -DTERREATE_SPIRV_REFLECT_DIR="$spirv_reflect_dir"
+
+# The shaderc Adapter (#521) must be built here: Debian's libshaderc-dev is found by the standard
+# search and the Adapter is on by default when it is. Fail loudly instead of silently running
+# without its tests.
+if ! grep -q '^TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC:BOOL=ON$' "$build/CMakeCache.txt"; then
+  echo "the shaderc Adapter (TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC) is not enabled although libshaderc-dev is installed"
+  exit 1
+fi
+echo "AdapterGraphicsShaderc: enabled"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"
