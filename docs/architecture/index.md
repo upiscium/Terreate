@@ -125,7 +125,9 @@ The pages below fix the contract of each part that exists. The Asset-Graphics In
 [meshoptimizer Adapter](asset_meshopt.md) and the Basis Universal Adapter's in
 [Basis Universal Adapter](asset_basisu.md) and the SPIR-V reflection Adapter's in
 [SPIR-V reflection Adapter](spirv_reflection.md) (its value types and opt-in conversions to the pipeline builders' inputs are in
-[Shader reflection values](shader_reflection.md)). The Platform-Graphics
+[Shader reflection values](shader_reflection.md)). The optional shader compiler adapter contract (#261: compile request and result,
+structured diagnostics, the include hook, the offline versus runtime boundary; no backend ships with Graphics) is in
+[Shader compiler adapter contract](shader_compiler.md). The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
 the other pages follow the topic they name and predate the
 [component template](../development/component-template.md), which new components follow. Start with the cross-cutting

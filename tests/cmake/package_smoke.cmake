@@ -102,7 +102,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_data|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -419,7 +419,7 @@ function(terreate_package_configure_and_install name platform graphics)
         message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
       endif()
     endforeach()
-    foreach(_resource IN ITEMS shader_reflection reflection_conversion)
+    foreach(_resource IN ITEMS shader_reflection shader_compiler reflection_conversion)
       if(NOT EXISTS "${_prefix}/include/terreate/graphics/${_resource}.hpp")
         message(FATAL_ERROR "${name} install is missing public Graphics ${_resource} header")
       endif()
@@ -813,6 +813,7 @@ static_assert(std::is_trivially_copyable_v<terreate::graphics::Completion>);
 #include <terreate/graphics/presentation.hpp>
 #include <terreate/graphics/spirv_binary.hpp>
 #include <terreate/graphics/shader_module.hpp>
+#include <terreate/graphics/shader_compiler.hpp>
 #include <terreate/graphics/descriptor_set_layout.hpp>
 #include <terreate/graphics/descriptor_pool.hpp>
 #include <terreate/graphics/descriptor_set.hpp>
@@ -832,6 +833,7 @@ static_assert(std::is_trivially_copyable_v<terreate::graphics::Completion>);
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -937,6 +939,24 @@ int main() {
   if (!create_module ||
       terreate::graphics::make_error_code(
           terreate::graphics::ShaderModuleError::invalid_device).value() == 0) return 42;
+
+  // The shader compiler adapter contract (#261) is installed with Graphics and needs no compiler
+  // library: an unbound view is the "no compiler" state, and a request is validated on the CPU.
+  {
+    using namespace terreate::graphics;
+    static_assert(std::is_trivially_copyable_v<ShaderCompilerView>);
+    const ShaderCompilerView no_compiler;
+    constexpr std::string_view glsl_text = "void main() {}";
+    ShaderCompileRequest compile_request;
+    compile_request.source = shaderSourceBytes(glsl_text);
+    compile_request.name = "smoke.vert";
+    if (no_compiler || !validateShaderCompileRequest(compile_request)) return 96;
+    const auto no_backend = compileShader(no_compiler, compile_request);
+    if (no_backend || no_backend.error().code() != make_error_code(ShaderCompileError::no_backend))
+      return 97;
+    compile_request.entry_point = {};
+    if (validateShaderCompileRequest(compile_request)) return 98;
+  }
 
   using terreate::graphics::PipelineLayout;
   using terreate::graphics::ComputePipeline;

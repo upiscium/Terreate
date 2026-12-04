@@ -172,6 +172,8 @@ add_library(terreate_graphics STATIC
   include/terreate/graphics/spirv_binary.hpp
   src/shader_module.cpp
   include/terreate/graphics/shader_module.hpp
+  src/shader_compiler.cpp
+  include/terreate/graphics/shader_compiler.hpp
   src/shader_reflection.cpp
   include/terreate/graphics/shader_reflection.hpp
   src/reflection_conversion.cpp

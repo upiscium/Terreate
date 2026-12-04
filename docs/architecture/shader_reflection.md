@@ -4,6 +4,9 @@ What a SPIR-V module declares (its entry points, descriptor bindings, push const
 vertex inputs) as **plain values** in Graphics, and the pure functions that turn those values into the input of the
 explicit pipeline builders (#243). Reading a module into these values is the job of the optional
 [SPIR-V reflection Adapter](spirv_reflection.md); nothing in this page needs it, a Device or Vulkan at run time.
+The compiler side, source to SPIR-V before any of this, is the separate [Shader compiler adapter contract](shader_compiler.md): its
+result is the `SpirvBinary` that reflection and `createShaderModule` take, so a compiled shader and an offline `.spv` file are
+indistinguishable from here on.
 
 ## Reflection never creates pipeline semantics
 
