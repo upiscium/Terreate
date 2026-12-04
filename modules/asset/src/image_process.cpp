@@ -36,6 +36,14 @@ public:
       return "the conversion between these interpretations is not defined";
     case ImageProcessError::output_too_large:
       return "the converted image would exceed the output size limit";
+    case ImageProcessError::invalid_cube_layers:
+      return "the number of cube layers or faces is not a positive multiple of 6";
+    case ImageProcessError::cube_not_square:
+      return "a cube face is not square";
+    case ImageProcessError::invalid_layout:
+      return "the image extent does not match the cube layout";
+    case ImageProcessError::face_mismatch:
+      return "the cube face images differ or are not single 2D images";
     }
     return "unknown image processing error";
   }

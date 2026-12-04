@@ -103,7 +103,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_convert|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -254,7 +254,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode compressed_image compressed_mesh image_convert image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -1968,6 +1968,7 @@ terreate_package_configure_and_install(asset_only OFF OFF ON)
 set(_asset_source [=[
 #include <terreate/asset/decode.hpp>
 #include <terreate/asset/image_convert.hpp>
+#include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
 #include <terreate/asset/image_process.hpp>
 #include <terreate/asset/image_resize.hpp>
@@ -2063,6 +2064,25 @@ int main() {
   if (no_format ||
       no_format.error().code() != asset::make_error_code(asset::ImageProcessError::format_not_selected))
     return 36;
+  // #324: an installed cubemap conversion: a 6 x 1 strip of 1 x 1 faces becomes a cube of six layers,
+  // and a panorama is resampled to a cube with an explicit filter (a missing one is refused).
+  asset::ImageData strip;
+  strip.format = asset::PixelFormat::r8;
+  strip.interpretation = asset::ColorInterpretation::linear;
+  strip.extent = {6, 1, 1};
+  strip.data = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}, std::byte{5}, std::byte{6}};
+  auto strip_layout = asset::packedLayout(strip.format, strip.extent, 1, 1);
+  if (!strip_layout) return 37;
+  strip.subresources = std::move(strip_layout->subresources);
+  const auto cube = asset::facesToCube(strip, asset::CubeLayout::strip_horizontal);
+  if (!cube || cube->array_layers != 6 || cube->data.size() != 6 || cube->data[4] != std::byte{5} ||
+      !asset::validate(*cube)) return 38;
+  const auto panorama = asset::equirectangularToCube(base, {.face_size = 1, .filter = asset::ResizeFilter::nearest});
+  if (!panorama || panorama->array_layers != 6 || !asset::validate(*panorama)) return 39;
+  const auto no_filter = asset::equirectangularToCube(base, {.face_size = 1});
+  if (no_filter ||
+      no_filter.error().code() != asset::make_error_code(asset::ImageProcessError::filter_not_selected))
+    return 40;
   // #276 part 2: an installed ModelData with a two-node hierarchy validates, and
   // a cycle is reported with the named category.
   asset::ModelData model;

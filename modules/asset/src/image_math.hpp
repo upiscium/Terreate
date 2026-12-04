@@ -77,6 +77,37 @@ inline double sinPi(double x) noexcept {
   return (n - 2.0 * std::floor(n * 0.5)) != 0.0 ? -s : s;
 }
 
+// sin(pi * x) for any finite x with |x| below 2^50: odd extension of sinPi.
+inline double sinPiSigned(double x) noexcept { return x < 0.0 ? -sinPi(-x) : sinPi(x); }
+
+// cos(pi * x) = sin(pi * (1/2 - x)), exactly 0 at x = +-1/2.
+inline double cosPi(double x) noexcept { return sinPiSigned(0.5 - x); }
+
+// atan(t) for 0 <= t <= 1: two argument halvings atan(t) = 2 atan(t / (1 + sqrt(1 + t^2))) bring
+// the argument below tan(pi / 16), then the Maclaurin series. sqrt is exactly specified.
+inline double atanUnit(double t) noexcept {
+  for (int halving = 0; halving < 2; ++halving)
+    t = t / (1.0 + std::sqrt(1.0 + t * t));
+  const double t2 = t * t;
+  double p = 0.0;
+  for (int k = 13; k >= 0; --k)
+    p = ((k % 2 == 0) ? 1.0 : -1.0) / static_cast<double>(2 * k + 1) + t2 * p;
+  return 4.0 * (t * p);
+}
+
+// atan2(y, x) in radians, (-pi, pi]; 0 for (0, 0). The sign of a zero is ignored: a zero y gives
+// 0 or pi, never -pi.
+inline double detAtan2(double y, double x) noexcept {
+  const double ax = std::fabs(x);
+  const double ay = std::fabs(y);
+  if (ax == 0.0 && ay == 0.0)
+    return 0.0;
+  double angle = ay <= ax ? atanUnit(ay / ax) : 0.5 * kPi - atanUnit(ax / ay);
+  if (x < 0.0)
+    angle = kPi - angle;
+  return y < 0.0 ? -angle : angle;
+}
+
 // Natural logarithm of x > 0 (not subnormal): x = m * 2^e, m in [sqrt(.5), sqrt(2)),
 // log m = 2 atanh((m - 1) / (m + 1)) as a series.
 inline double detLog(double x) noexcept {

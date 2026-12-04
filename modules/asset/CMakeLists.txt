@@ -12,6 +12,7 @@ add_library(terreate_asset STATIC
   src/image_data.cpp
   src/image_process.cpp
   src/image_convert.cpp
+  src/image_cube.cpp
   src/image_resize.cpp
   src/ktx2.cpp
   src/mip_chain.cpp
@@ -24,6 +25,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
   include/terreate/asset/image_convert.hpp
+  include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp
   include/terreate/asset/image_process.hpp
   include/terreate/asset/image_resize.hpp
