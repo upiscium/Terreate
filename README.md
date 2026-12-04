@@ -250,7 +250,23 @@ Graphics also defines, without bundling any compiler, the contract of an optiona
 `<terreate/graphics/shader_compiler.hpp>`; see [Shader compiler adapter contract](docs/architecture/shader_compiler.md)): a CPU-only
 compile request and result with structured diagnostics, an application-provided include hook, a backend-options escape hatch and
 an optional forwarding of diagnostics to your `DiagnosticSinkView`. Precompiled SPIR-V stays the first-class path, Graphics
-works with no compiler bound, nothing compiles implicitly, and no backend ships yet.
+works with no compiler bound, and nothing compiles implicitly. A source error is a normal result with located diagnostics by
+default; a request can choose (`ShaderCompileRequest::source_error_policy = ShaderSourceErrorPolicy::as_error`) to receive it as
+a `ShaderCompileError::compile_failed` error instead, with the full diagnostics still forwarded to your sink and available through
+an optional out argument of `compileShader`.
+
+The shaderc Adapter (#521), `Terreate::AdapterGraphicsShaderc`, is the first real backend of that contract: it compiles GLSL
+and HLSL source text to SPIR-V with [shaderc](https://github.com/google/shaderc) on the calling thread
+(`terreate::adapter::graphics_shaderc::ShadercCompiler`, bound with `ShaderCompilerView::bind`; see
+[shaderc Adapter](docs/architecture/graphics_shaderc.md)). All stages shaderc supports (including mesh, task and ray tracing),
+Vulkan 1.0 to 1.4 and SPIR-V 1.0 to 1.6 targets, the three optimization levels, macros, a documented subset of shaderc options
+(everything else is reported ignored by name), every `#include` through your resolver with the contract's depth, count and byte
+limits, and diagnostics parsed from shaderc's messages (file and line; shaderc prints no column). shaderc is a private backend (no
+public header includes it) and is found by files, since it publishes no CMake package: `libshaderc-dev` on Debian 13 (2025.2, the
+minimum, found by itself) or `TERREATE_SHADERC_DIR` / `SHADERC_DIR` (the devShell sets it, shaderc 2026.1). One `ShadercCompiler`
+may compile from several threads (shaderc documents it). Its option, `TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC`, is on by default
+only when `TERREATE_BUILD_GRAPHICS` is on and a sufficient shaderc is found; request it with
+`find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)`, which imports Graphics, Core and shaderc.
 
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and

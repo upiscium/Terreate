@@ -19,6 +19,39 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   precompiled SPIR-V remains the first-class path, Graphics works with no compiler bound, and no implicit compile exists. See
   `docs/architecture/shader_compiler.md` (including the offline versus runtime table). Tests: `graphics.shader_compiler`,
   `graphics.shader_compiler.gpu`, with a fake reference backend in the test tree only.
+- **shaderc shader compiler Adapter (#521)**: `Terreate::AdapterGraphicsShaderc` (header
+  `<terreate/adapter/graphics_shaderc/compiler.hpp>`, option `TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC`) is the first real backend of
+  the #261 contract: `ShadercCompiler`, bound with `ShaderCompilerView::bind`, compiles GLSL and HLSL to SPIR-V with shaderc on the
+  calling thread. It maps the request to shaderc (all stages shaderc supports including mesh, task and ray tracing; Vulkan 1.0 to 1.4
+  with SPIR-V 1.0 to 1.6, declining a SPIR-V version above what the core of that Vulkan version accepts as `unsupported_target`;
+  the three optimization levels; macros), routes every `#include` through the contract's `ShaderIncludeSession` (limits and
+  records apply, a failure is a located `include_failed` diagnostic, a limit is a `limit_exceeded` error, an include cycle ends at
+  the depth limit, no file is ever opened), forwards a documented subset of shaderc options as `backend_options` (14 boolean
+  options; every other name or bad value is reported `ignored` by name with a note) and parses shaderc's message text into
+  structured diagnostics (`parseShadercMessages`, public in `<terreate/adapter/graphics_shaderc/messages.hpp>`: line forms with and
+  without a column, severities, continuation lines, summary lines, names with colons; bounded by `limits.max_diagnostics` and a text
+  cap; shaderc prints no column, so `column` is 0). A missing HLSL entry point, which shaderc only warns about, and a GLSL entry point
+  other than `main`, which shaderc ignores, are source errors. One `ShadercCompiler` may compile from several threads (shaderc documents
+  it). shaderc is a private backend (no public header includes it; the Adapter links Graphics only), found **by files** because it
+  publishes no CMake package: `TERREATE_SHADERC_DIR` / `SHADERC_DIR` (the devShell sets it, shaderc 2026.1), else the standard search
+  (Debian 13 `libshaderc-dev` 2025.2-1, now in the non-Nix image). The minimum is shaderc 2025.2, the oldest release tested, enforced as
+  an API proxy because shaderc has no usable version; the Adapter is off by default without a sufficient shaderc. See
+  `docs/architecture/graphics_shaderc.md`. Tests: `adapter.graphics_shaderc` (real sources, reflection cross-check when the
+  reflection Adapter is built, includes and limits, options, hostile input, determinism, four threads, the message parser),
+  `adapter.graphics_shaderc.gpu` (a `ShaderModule` from the results on every usable device), the component matrix, the installed-package
+  smoke test and the include-boundary rules.
+
+### Changed
+
+- **Shader compiler contract (#261, #521)**: the caller can choose how a **source error** is returned. New
+  `ShaderCompileRequest::source_error_policy` (`ShaderSourceErrorPolicy::in_result`, the default and every earlier behavior, or
+  `as_error`), new `ShaderCompileError::compile_failed` (value 10, appended) whose detail is the first error diagnostic with its
+  location and the counts, and a fourth, defaulted parameter of `compileShader`, `ShaderCompileResult *source_error_result`, that
+  receives the complete result when the policy turns a source error into an error (diagnostics are still forwarded to the sink in
+  both modes). `compileShader` applies it for every backend; a backend never returns `compile_failed`. The contract page also now says
+  that a value a backend cannot parse for an option it knows is reported `ignored` with a note, as its checklist requires, instead of
+  `invalid_request` (the two statements contradicted each other). Source compatible: the default behavior and the old call
+  forms are unchanged; the function's type gained a parameter and `ShaderCompileError` a value.
 ### Documentation
 
 - **Thread-affinity and synchronization statements per component** (#514; documentation and header comments only, no behavior

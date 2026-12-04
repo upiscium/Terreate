@@ -8,14 +8,15 @@ program that never touches `<terreate/graphics/shader_compiler.hpp>` is unaffect
 
 The contract is in `<terreate/graphics/shader_compiler.hpp>` (CPU-only: no Device, no Vulkan call, no file system;
 only the shader stage is a Vulkan type, `vk::ShaderStageFlagBits`). It follows the pattern of the SPIR-V reflection work:
-a CPU-side result type in Graphics and an optional backend that the application supplies. No backend exists yet; the
-tests carry a fake reference backend that proves the contract can be implemented (see "Tests").
+a CPU-side result type in Graphics and an optional backend that the application supplies. The first real backend is the
+[shaderc Adapter](graphics_shaderc.md) (#521); Graphics itself still ships none, and the
+tests carry a fake reference backend that proves the contract can be implemented without any compiler library (see "Tests").
 
 ## What the contract covers, and what it does not
 
 | Covered | Not covered (non-goals) |
 | --- | --- |
-| a request: source bytes, identity, language, stage, entry point, target environment, optimization hint, macros, include hook, backend options, limits | a real backend (glslang, shaderc, Slang): a follow-up Adapter, chosen by the owner |
+| a request: source bytes, identity, language, stage, entry point, target environment, optimization hint, macros, include hook, backend options, limits, the source-error policy | a compiler in Graphics: backends are optional Adapters ([shaderc](graphics_shaderc.md) is the first; glslang and Slang are not planned here) |
 | a result: SPIR-V words, structured diagnostics, backend name and version, applied/ignored options, include provenance | a convenience such as `createShaderModule(device, source)` that hides a compile: **it will not exist** |
 | `compileShader`: request validation, the backend call, result validation, diagnostics cap, exception mapping | caching of compiled shaders, hot reload, file watching, a shader library: the application's (#332) |
 | forwarding diagnostics to the application's `DiagnosticSinkView` | reading files: includes go through the application's hook only |
@@ -31,7 +32,8 @@ keep a pointer into it. A result and a diagnostic own all their data and may be 
   backend's own `language_name`), `stage` (exactly one `vk::ShaderStageFlagBits` bit), `entry_point` (default `main`),
   `target` (`ShaderTargetEnvironment`: `vulkan_minor` 0 to 4 and `spirv_version_word`, the SPIR-V header version word such
   as `0x00010500`, 0 for the backend's default), `optimization` (`none`, `size`, `performance`: a hint), `macros`,
-  `include_resolver`, `backend_options` and `limits`.
+  `include_resolver`, `backend_options`, `limits` and `source_error_policy` (`in_result`, the default, or `as_error`: see
+  "Choosing how a source error is returned").
 * `ShaderCompileResult`: `succeeded`, `spirv_words`, `diagnostics`, `diagnostics_truncated` and `diagnostics_dropped`,
   `backend` (`ShaderBackendInfo`: name and version text), `options` (what was applied or ignored), `includes`
   (provenance). `spirv()` gives the words as a `SpirvBinary`; `errorCount()` counts error diagnostics.
@@ -57,11 +59,30 @@ This is the decision the contract turns on.
 | the **backend or adapter** broke: an exception, an internal failure, an error that is not a `ShaderCompileError` | a `Result` error: `backend_failure` (a foreign error is wrapped, its text kept in the detail); `allocation_failed` for out of memory | not a property of the source |
 | the backend returned a result that **breaks the contract** | a `Result` error: `invalid_result` (or `limit_exceeded` for output over `max_output_words`) | the application never sees an inconsistent result |
 | no backend is bound | a `Result` error: `no_backend` | |
+| the **shader source** is wrong **and the caller chose `as_error`** | a `Result` error: `compile_failed` (detail: the first error with its location and the counts); the full result stays reachable | see below: the choice is the caller's, per request |
 
 `ShaderCompileError` is a named error category (`terreate.graphics.shader_compiler`) like the other adapters'. `succeeded`
 is **stated by the backend and never inferred**: `compileShader` rejects a succeeded result that holds an error diagnostic
 or no SPIR-V, and a failed result that holds SPIR-V or no error diagnostic, so the two cannot disagree silently. A warning
 never fails a compile.
+
+### Choosing how a source error is returned
+
+The rule above is the default, and `ShaderCompileRequest::source_error_policy` lets the **caller** choose the other form per
+request (#521), for call sites that want one `if (!result)` for everything that went wrong:
+
+| `source_error_policy` | A source error is | Diagnostics |
+| --- | --- | --- |
+| `in_result` (default; every earlier behavior) | a `ShaderCompileResult` value, `succeeded == false` | in the result, and forwarded to the sink |
+| `as_error` | a `Result` error `ShaderCompileError::compile_failed`, context `compileShader`, **detail** `source:line:column: first error message (N error(s), M warning(s))` (the location parts that are unknown are left out, the message is cut at 512 bytes, dropped diagnostics are counted) | forwarded to the sink **exactly as in the other mode**; the complete result (all diagnostics, include records, option reports, backend, no SPIR-V) is moved into the `ShaderCompileResult *source_error_result` argument of `compileShader` when it is not null |
+
+`terreate::Error` carries a code, a context, a detail and a source location, not a payload, so the structured diagnostics cannot
+travel in the error itself; the optional out argument (`compileShader(view, request, sink, &full_result)`) is how the caller
+still gets everything, and it is left untouched in every other case (a succeeded compile, any other error, the `in_result`
+policy). The policy applies to **every backend** and is implemented in `compileShader`, not in an Adapter: a backend never sees it
+and never returns `compile_failed` (one that does is wrapped as `backend_failure`, like any code outside its list), and a direct
+`ShaderCompilerView::compile` call is not affected. A succeeded compile, warnings included, is a value in both modes. An unknown
+policy value is `invalid_request`.
 
 ## The include hook
 
@@ -103,7 +124,9 @@ The same rule makes ignoring visible: a backend may ignore the `optimization` hi
 **must say so**. `ShaderCompileResult::options` has an entry named `optimization` (constant `shader_option_optimization`)
 and one for every distinct backend option name, each `applied` or `ignored` with an optional note. `compileShader` rejects a
 result that omits one (`invalid_result`). A backend does not fail on an unknown option name; it reports it ignored. A value
-it cannot parse is `invalid_request`.
+it cannot parse for an option it knows is likewise **reported `ignored` with a note** (the shaderc Adapter does this): a
+backend may return only the codes of the checklist below, and `invalid_request` is not among them (`compileShader` would wrap
+it as `backend_failure`). This sentence used to say `invalid_request`; the two statements contradicted each other.
 
 ## Limits and their defaults
 
@@ -225,7 +248,7 @@ A backend is a small class (in an Adapter component or in the application) with
    fails without a message gets a synthesized error diagnostic;
 6. fill `backend` (name, version) and report `optimization` and every option name as `applied` or `ignored`;
 7. check `limits.max_output_words` (or let `compileShader` do it); keep all allocation bounded by the limits;
-8. return only `unsupported_language`, `unsupported_stage`, `unsupported_target`, `limit_exceeded`, `backend_failure` or `allocation_failed` (any other error, including `include_failed` and foreign codes, is wrapped as `backend_failure`); an includer callback cannot return an error, so the adapter keeps the session's `limit_exceeded` aside, aborts the compile as far as the compiler allows, discards its output and returns the kept error, and not leak an exception it can
+8. return only `unsupported_language`, `unsupported_stage`, `unsupported_target`, `limit_exceeded`, `backend_failure` or `allocation_failed` (any other error, including `include_failed`, `compile_failed` and foreign codes, is wrapped as `backend_failure`); an includer callback cannot return an error, so the adapter keeps the session's `limit_exceeded` aside, aborts the compile as far as the compiler allows, discards its output and returns the kept error, and not leak an exception it can
    catch (an exception that escapes is mapped to `backend_failure`, and `std::bad_alloc` to `allocation_failed`);
 9. be deterministic for equal requests: the same diagnostics in the same order, the same words for the same compiler version;
 10. do its own global initialization in its own constructor, **not** inside `compile` behind the application's back, and document
@@ -237,13 +260,15 @@ backend private, like the SPIR-V reflection Adapter), or add a dependency to `Te
 
 `validateShaderCompileRequest` and `validateShaderCompileResult` are public so a backend's own tests can use the same checks.
 
-### Candidates, not decisions
+### Backends
 
-These are the compilers a follow-up Adapter would most plausibly bind; none is chosen here.
+The first real backend is **shaderc**, as the optional [shaderc Adapter](graphics_shaderc.md) (#521): its include callback,
+optimization levels and target environment map almost one to one onto the contract, it is in nixpkgs with headers and in Debian 13
+(`libshaderc-dev`). The other two are the compilers a further Adapter would most plausibly bind; neither is planned.
 
 | Backend | Maps to the contract |
 | --- | --- |
-| **shaderc** (`libshaderc`) | `CompileOptions::SetIncluder` takes `GetInclude(requested, type relative/standard, requesting, depth)`: a direct fit for `ShaderIncludeRequest`; `SetOptimizationLevel` zero/size/performance equals `ShaderOptimization`; `SetTargetEnvironment`/`SetTargetSpirv`; macros; GLSL and HLSL; messages as text per compile |
+| **shaderc** (`libshaderc`): the [shaderc Adapter](graphics_shaderc.md) | `CompileOptions::SetIncluder` takes `GetInclude(requested, type relative/standard, requesting, depth)`: a direct fit for `ShaderIncludeRequest`; `SetOptimizationLevel` zero/size/performance equals `ShaderOptimization`; `SetTargetEnvironment`/`SetTargetSpirv`; macros; GLSL and HLSL; messages as text per compile |
 | **glslang** | `TShader` with a `TShader::Includer` (`includeLocal`/`includeSystem`); GLSL and HLSL; one `InitializeProcess()` per process; messages as an info log text |
 | **Slang** | an `ISlangFileSystem` for includes (and modules, which `#include` is not); Slang source rather than GLSL, SPIR-V among several targets; diagnostics as a blob; a global session that is not thread-safe |
 
@@ -261,9 +286,9 @@ with errors kept, exception mapping, each kind of contract-breaking result, host
 long line, 1000 includes, a deep chain, a `../` path reaching the hook untouched), determinism, and that the produced words
 pass the `SpirvBinary` check. `graphics.shader_compiler.gpu` passes the words of a compile to the existing
 `createShaderModule` on every usable device. The installed-package smoke test includes the header and calls the contract with
-no compiler bound.
+no compiler bound, and the source-error policy (the `as_error` form, the out argument, an unknown policy value, a backend that returns `compile_failed`) is covered here with the fake backend and, with a real compiler, by `adapter.graphics_shaderc`.
 
 **Known gaps:** `compileShader` maps `bad_alloc` and other exceptions raised while validating to `allocation_failed` or `backend_failure`, but no test injects an allocation failure; a diagnostic's own text size is not bounded by `max_string_bytes` (only the count is capped); the SPIR-V version of a result is not compared with the requested one; `ShaderIncludeSession` is not thread-safe.
 
-**Not covered:** any real compiler (none is linked); concurrent use of a backend; the interaction with a real file system
+**Not covered here:** any real compiler (none is linked into Graphics; the shaderc Adapter's page lists what it covers); concurrent use of a backend; the interaction with a real file system
 (the tests use an in-memory resolver).

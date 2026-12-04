@@ -21,6 +21,7 @@ namespace each:
 | meshoptimizer Adapter | `terreate::adapter::asset_meshopt` | meshopt-compressed buffer bytes in memory to the decoded bytes (the decoder of `EXT_meshopt_compression`) |
 | Basis Universal Adapter | `terreate::adapter::asset_basisu` | the Basis Universal data of a parsed KTX2 file (`asset::CompressedImageSource`) to the GPU block format the application chooses (`asset::CompressedImageData`) |
 | SPIR-V reflection Adapter | `terreate::adapter::graphics_spirv_reflect` | a SPIR-V binary (`graphics::SpirvBinary`) to plain `graphics::ShaderReflection` values: entry points, descriptor bindings, push constants, specialization constants, vertex inputs, and findings for what is ambiguous or not described |
+| shaderc Adapter | `terreate::adapter::graphics_shaderc` | GLSL and HLSL source text to SPIR-V behind Graphics' shader compiler contract (`graphics::ShaderCompilerView`), with structured diagnostics, an include hook and a choice of how a source error is returned |
 
 Use the *Namespaces* and *Files* tabs to navigate by component. Contracts and
 design notes are in the architecture documentation (see the repository's
