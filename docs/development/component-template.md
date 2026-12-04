@@ -31,7 +31,12 @@ in its page under `docs/architecture/`. A new component is not complete without 
    checks that nothing includes another component's private headers or a `src/` path.
 4. Ownership, borrowing and lifetime; C++ lifetime versus GPU execution lifetime where
    it applies.
-5. Execution and threading authority: who calls what, and who waits.
+5. Execution and threading authority: who calls what, and who waits. Say, per type, which thread may call
+   (no affinity, or a named thread), which operations are externally synchronized and which only read
+   (checked in the source, or tested), and on which thread each callable runs, in the vocabulary of
+   [execution](../architecture/execution.md#threading-statements-per-component); where the code does not settle
+   it, write "not established; treat as externally synchronized" and why. Put the same statement in the header
+   comment of the main type, and add the component to the table in `execution.md`.
 6. Requested, supported and effective state, where the domain has it.
 7. Errors (`Result`/`Error`) and diagnostics.
 8. Optional versus required dependencies, and what a consumer of the component receives.

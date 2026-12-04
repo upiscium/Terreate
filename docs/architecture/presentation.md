@@ -105,3 +105,31 @@ as for `querySurfaceSupport`.
 
 Swapchain creation and recreation, and `VK_KHR_get_surface_capabilities2` /
 extended color spaces.
+
+## Swapchain threading
+
+There is no architecture page for the Swapchain itself; its statement is here and in the header comments of
+`swapchain.hpp`, `swapchain_frame.hpp` and `swapchain_retirement.hpp`. No call has a thread affinity. Terreate holds no lock;
+**externally synchronized** means the application serializes the calls on one object, moves and destruction included.
+
+- **Observe and resolve.** `querySurfaceSupport`, `evaluateSurfaceCandidates` and `selectSurfacePhysicalDevice` read the
+  Instance, the candidate and the Surface and write nothing in Terreate; the Vulkan queries behind them
+  (`vkGetPhysicalDeviceSurface*`) have no externally synchronized parameter. `resolvePresentation`,
+  `classifySurfaceCandidate`, `applyPresentation` (which edits the `DeviceDescription` it is given) and `resolveSwapchain` are
+  pure CPU functions of their arguments. Not tested concurrently.
+- **`Swapchain`.** Externally synchronized. `vkAcquireNextImageKHR` marks the swapchain, the semaphore and the fence as
+  externally synchronized and `vkDestroySwapchainKHR` the swapchain, so `acquireNextImage`, `presentImage` (for the swapchain it
+  presents), `createSwapchain` / `recreateSwapchain` with it as the old Swapchain, move and destruction must not overlap on one
+  Swapchain. `presentImage` also externally synchronizes the `Queue`. Swapchains of different Surfaces do not touch each other
+  ("recreating one Swapchain touches no other Swapchain, Surface or Device"), and the only state they share is the atomic
+  generation counter that makes identities unique.
+- **Observers.** `configuration()`, `images()`, `owns()`, `generation()`, `lineage()`, `nativeHandle()` and `correlatedWith()`
+  only read state fixed at creation and may overlap each other. **`retired()` is the exception:** `createSwapchain` (and so
+  `recreateSwapchain`) sets the flag of the *old* Swapchain before the native `vkCreateSwapchainKHR` call (and so also when that call fails) although it takes that Swapchain by `const` reference
+  (`swapchain.cpp`, `description.old_swapchain->implementation_->retired = true`). A `const Swapchain &` is therefore **not** safe
+  to read while a creation that names it as the old Swapchain runs. Vulkan already requires `oldSwapchain` to be externally
+  synchronized, so an application that serializes creation with every other use of the old Swapchain is correct; the `const`
+  in the signature is what is misleading.
+- **`SwapchainImage`.** A copyable value; reading it is safe. It dies with its Swapchain, from any thread.
+- **`SwapchainRetirementQueue`.** Externally synchronized like `RetirementQueue` ([retirement](gpu_retirement.md#threading)),
+  including its const observers. `collect()` destroys the released Swapchains on the calling thread.

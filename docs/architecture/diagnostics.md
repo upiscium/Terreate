@@ -54,6 +54,42 @@ The sink callback must be non-throwing. Event construction and native
 translation may allocate, but the sink view itself never allocates while being
 bound, copied, or emitted.
 
+## Threads
+
+The code has exactly two places that call `emit` (checked with `grep -rn "emit(" modules adapters
+integrations`): the Graphics Debug Utils messenger callback of an `Instance`, and the Platform GLFW error
+callback of a `Runtime`. Terreate never calls `emit` for anything else, from no other thread, and starts no
+thread to do it.
+
+- **The view.** `DiagnosticSinkView` is two pointers with no shared state. `emit` takes no lock, queues
+  nothing and orders nothing; two threads that emit through copies of one view run the target at the
+  same time. Whether that is safe is a property of the target. The application either makes the target safe for
+  concurrent calls or guarantees that one thread at a time can reach it (**externally synchronized**).
+- **Graphics messenger callback.** Vulkan, not Terreate, chooses the thread. The callback is a `noexcept`
+  function that builds an owning `DiagnosticEvent` on its own stack and calls `sink.emit` directly, on the thread
+  that Vulkan calls it from, with no lock and no queue, and always returns `VK_FALSE`. In practice that is a thread
+  that issues Vulkan calls on the `Instance` (including the `createInstance` call itself, which reports the
+  messages of `vkCreateInstance` before the `Instance` exists), and when the application calls Vulkan from
+  several threads, several callbacks can be inside the sink at once. **Not established:** whether a layer or a
+  driver ever calls the callback from a thread of its own, and whether the Vulkan specification promises a
+  particular thread (the text was not checked for this page). Treat the sink target as reachable from any thread.
+- **What does not race.** The callback state (`CallbackState`, a copy of the view) is written once in
+  `createInstance` and only read afterwards. In `Instance` the messenger is destroyed before that state, so
+  destroying the `Instance` cannot leave a callback with a dangling state through Terreate's own order
+  (a Vulkan implementation that delivers a message after `vkDestroyDebugUtilsMessengerEXT` returned would be a
+  defect of that implementation, not something this code can observe). The sink target must still outlive
+  the `Instance` ([Instance](logical-device.md#threading-and-lifetime-operations)).
+- **Platform error callback.** GLFW calls its error callback on the thread that raised the error, and the
+  Runtime forwards it, still on that thread, to the sink and then to the earlier callback. Every GLFW call
+  Terreate checks is on the Runtime thread except `postEmptyEvent` (destruction of a Runtime and its Windows is not thread-checked; it must be on the Runtime thread by contract), which any thread may call. So the sink
+  normally runs on the Runtime thread, but an error raised by `postEmptyEvent` runs it on the posting
+  thread, possibly while the Runtime thread is inside the sink
+  ([Platform runtime](platform_runtime.md#threading-of-the-diagnostic-sink)). A re-entrant error on the same thread is
+  bounded by a `thread_local` depth counter.
+- **Exceptions.** The Graphics callback catches everything; the Platform callback catches `std::bad_alloc` from
+  building the event (the only exception that code can raise), and the sink is `noexcept`. Neither lets an
+  exception out to Vulkan or GLFW. An event that cannot be built is dropped.
+
 ## Relationship to fallible operations and diagnostics UI
 
 `DiagnosticEvent` is an observational diagnostics value, not the failure
