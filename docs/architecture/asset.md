@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324), font and glyph data contracts (#342)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -1415,3 +1415,97 @@ no I/O of its own. An application that already has the bytes passes a `MemoryRes
   characters, `\` or `:`; it is normalized again with each reference.
 - Windows ignores trailing dots and spaces, reserves device names and treats some non-ASCII forms
   specially; a file-system resolver on such a system must handle that itself.
+
+## Font and glyph data contracts (#342)
+
+`<terreate/asset/font.hpp>` defines what a font face and a glyph look like in memory, before any
+parser, rasterizer, shaper or GPU exists. It includes no third-party and no Graphics header: every type
+is CPU data, tested with hand-built values and no font file. This is part 1 of #342; the atlas types
+(rectangles, UV metadata, glyph bitmaps) are added by part 2 in a separate header and are not described here.
+
+### Types
+
+| Type | What it is |
+| --- | --- |
+| `FontId`, `GlyphId`, `GlyphKey` | Strong `uint32_t` ids and the pair `{font, glyph}` (equality, ordering, `std::hash`). `FontId` 0 is invalid and assigned by the application (no global counter, no registry); `GlyphId` 0 is `.notdef` by convention and valid. |
+| `FontUnits`, `FontMetrics` | `units_per_em` (at least 1) and the vertical metrics in font units, y UP, font-file convention: `ascender`, `descender` (normally negative), `line_gap`, optional `cap_height`, `x_height`, `underline_position`, `underline_thickness`. |
+| `FontScale` | `em_pixels` (finite, above 0) and `hinting_hint`, the pixel size a font is used at; a request value, not a face property. |
+| `FontContainer`, `FontSource` | `unknown, ttf, otf, ttc, woff, woff2, bdf, custom`, and the parser input `{identity, bytes, face_index, container}`. |
+| `FontFlags`, `CodepointRange`, `FontCoverage` | `scalable, color, variable, vertical`; an inclusive code point range; a sorted, non-overlapping vector of ranges with `covers(char32_t)` (binary search). |
+| `FontFace` | `id`, `family`, `style`, `units`, `metrics`, `glyph_count`, `flags`, `coverage`, `custom`, `unsupported`. Plain data a parser fills. |
+| `GlyphMetrics` | In font units: `glyph`, `advance_x/y`, `bearing_x/y`, `width/height`, `has_outline`, `is_color`, `custom`. **Top-left origin, y DOWN**: the box's top-left corner is at `(bearing_x, bearing_y)` from the pen origin on the baseline, so a glyph above the baseline has a negative `bearing_y` (`bearing_y = -top` of a font file). `FontMetrics` keeps the font file's y UP convention; a line's top in y-down terms is `-ascender`. |
+| `FontSet` | Owning `faces` and a flat `fallback_chain` of `FontId`; `find(FontId)` returns a pointer or nullptr. It holds no glyph metrics: those are per (face, size, rasterizer) data, produced by a parser or rasterizer and checked against their face with `validate(GlyphMetrics, FontFace)`. |
+| `FallbackSelector` | A non-owning, type-erased view of an application callable `Result<FontId>(char32_t, FontId requested, const FontSet &)`, bound with `FallbackSelector::bind(callable)` like `ResourceResolverView`. |
+| `FontLimits` | `max_faces` (256), `max_glyphs_per_face` (65536), `max_coverage_ranges` (65536), all used by `validate`; passed explicitly, `defaultFontLimits()` returns these numbers. |
+
+### Ownership and threading
+
+`FontFace`, `FontSet`, `GlyphMetrics` and the rest are owning, copyable values. A `FontFace` holds no pointer to the
+font bytes and no backend object; backend- or format-specific facts go into `custom` (`CustomEntry`, strings or
+bytes), what could not be represented into `unsupported` (`UnsupportedFeature`), never into a `std::any` or
+`shared_ptr<void>`. `FontSource` and `FallbackSelector` are the only borrowed values: the caller keeps the bytes
+(for the parse call) and the callable (for as long as the selector is used) alive. Const reads are thread-safe; there
+are no hidden threads, statics or caches. See [ownership](ownership.md#cpu-only-asset-data).
+
+### Validation
+
+`validate(const FontFace &, const FontLimits &)`, `validate(const FontSet &, const FontLimits &)`,
+`validate(const GlyphMetrics &, const FontFace &)`, `validate(const FontScale &)` and
+`validate(const FontCoverage &, const FontLimits &)` return `Result<void>`, report the first violation with the
+offending field in the message and never repair or clamp. Order of checks for a face: id, units per em, metrics, glyph
+count, coverage, custom keys. A `FontSet` checks the face count, then each face in order (its validity, then that its id differs from the earlier faces), then the chain. A cycle cannot occur in a flat
+list, so a chain that returns to an earlier entry, or names the same face again, is reported as a repeated entry.
+
+| `FontError` (category `terreate.asset.font`, values from 1, appended only) | Raised for |
+| --- | --- |
+| `invalid_font_id` | id 0, a repeated face id, an unknown requested id |
+| `zero_units_per_em` | `units_per_em == 0` |
+| `invalid_font_metrics` | `descender > ascender`, `ascender - descender` above `INT32_MAX` (`size_overflow`), negative `line_gap`, `cap_height`, `x_height` or `underline_thickness` |
+| `invalid_coverage` | a range with `first > last`, `last` above U+10FFFF, or not above the previous range's end |
+| `invalid_fallback_chain` | an entry 0, not in the set, or repeated |
+| `glyph_out_of_range` | a glyph id not below `glyph_count` |
+| `invalid_glyph_metrics` | negative `width` or `height`; `is_color` in a face without `FontFlags::color` |
+| `invalid_scale` | `em_pixels` not finite or not above 0 |
+| `invalid_custom_entry` | an empty or repeated `custom` key, an `unsupported` entry with an empty kind |
+| `size_overflow` | a box edge (`bearing_x + width`, `bearing_y + height`) or a converted length that does not fit its type |
+| `invalid_glyph_count` | `glyph_count == 0` (a face has at least `.notdef`) |
+| `limit_exceeded` | face, glyph or coverage-range count above its `FontLimits` value |
+| `selector_not_bound` | `FallbackSelector::select` on an unbound selector |
+| `no_font_covers_codepoint` | `selectFallbackByCoverage` found no covering face |
+
+### Units to pixels
+
+`fontUnitsToPixels(units, FontUnits, FontScale) -> Result<float>` is `units * em_pixels / units_per_em` in IEEE
+binary64 (one multiplication, one division, no libm call, no fused multiply-add: the library is compiled with
+`-ffp-contract=off`) rounded once to float (exact multiplication for `|units| <= 2^29`; beyond that the product is rounded too, still deterministic). `fontUnitsToPixelsRounded` rounds the binary64 value to an `int32_t`
+**half up** (toward positive infinity: 0.5 becomes 1, -0.5 becomes 0, -1.5 becomes -1). `hinting_hint` is ignored by both.
+A zero `units_per_em` or an invalid scale is refused; a result that does not fit gives `size_overflow`. All
+backends therefore get the same layout numbers whatever they rasterize.
+
+### Fallback
+
+The library has no default fallback policy. The application binds a `FallbackSelector` to its own policy;
+`select` on an unbound selector fails with `selector_not_bound`, and the callable's result is returned as produced
+(not checked against the set). The one reference policy is the free function `selectFallbackByCoverage(codepoint,
+requested, set)`: the requested face if it is in the set and covers the code point, otherwise the first face of
+`fallback_chain`, in order, that covers it; `no_font_covers_codepoint` when none does. What to draw then (`.notdef`
+of the requested face, a replacement character) is the application's decision. It does not validate the set and
+skips unknown chain entries.
+
+### How other work plugs in
+
+- **#527 (font parsing and rasterization)** takes a `FontSource` (borrowed bytes) and returns a `FontFace` and
+  `GlyphMetrics`; backend facts go into `custom`. It validates what it builds with the functions above and appends
+  its own errors to its own category. Nothing here depends on FreeType or any other library.
+- **#301 (text shaping)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
+  renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
+  `FallbackSelector`.
+- **#343 (SDF/MSDF)** generators consume glyph data by `GlyphKey` and `GlyphMetrics`; they add no type here.
+- **#344 (GPU glyph atlas)** is the Asset-Graphics side. It uploads what part 2's atlas types (`glyph_atlas.hpp`)
+  describe; this header holds no GPU handle.
+
+### Out of scope
+
+Reading font files and rasterizing glyphs (#527), glyph outlines (`GlyphOutline` may be added append-only later),
+shaping (#301), GPU resources (#344), SDF/MSDF generation (#343), and the atlas and glyph bitmap types (part 2 of
+#342, `glyph_atlas.hpp`). Names are not validated beyond what is listed; `family` and `style` may be empty.

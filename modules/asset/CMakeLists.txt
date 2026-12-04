@@ -18,12 +18,14 @@ add_library(terreate_asset STATIC
   src/mip_chain.cpp
   src/mesh_data.cpp
   src/decode.cpp
+  src/font.cpp
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
   include/terreate/asset/compressed_image.hpp
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
+  include/terreate/asset/font.hpp
   include/terreate/asset/image_convert.hpp
   include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp
