@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize (#324)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -522,6 +522,204 @@ auto two = terreate::unwrap(asset::generateMipChain(base, {.levels = 2}));
 Tests: `asset.mip_chain` checks hand-computed results (2x2, 4x4, odd extents 3x3, 5x3, 7x1, 1xN, sRGB value pairs,
 straight alpha, normal renormalization, every format family, layers, padding, fewer levels, 3D, errors, determinism)
 and that every output validates.
+
+### CPU image processing (#324)
+
+Besides `generateMipChain`, Asset has an explicit, CPU-only family of image processing functions. Step 1 of #324 is
+`resizeImage` ([below](#image-resize-324)); pixel/texture format conversion and cubemap face/environment conversion are
+planned in #324 and not implemented ([format conversion](#format-conversion-planned-in-324-not-implemented),
+[cubemap conversion](#cubemap-conversion-planned-in-324-not-implemented)). They share one model, so that the second and
+third function look like the first.
+
+- **Value semantics.** A processing function takes `const ImageData &` and an options struct and returns
+  `Result<ImageData>`: a new, tightly packed, validated image. The input is only read. Nothing in Terreate calls one
+  implicitly (the upload does not resize), and none depends on Graphics or a GPU.
+- **No policy.** Asset does not choose a quality or filter policy. Where a choice affects the result (the resize
+  filter), the options struct has no usable default: leaving it unset is a named error. Where a rule is data
+  correctness rather than taste (alpha weighting, normal renormalization), the rule is documented and has an explicit
+  switch where a caller could reasonably want the other behavior.
+- **Working space.** Values are computed in IEEE double. `srgb` color components are decoded to linear light, filtered
+  and encoded again (an explicit option filters the stored values instead); alpha is always linear. `AlphaMode::straight`
+  images are filtered as premultiplied and un-premultiplied afterwards; `premultiplied` and `none` are filtered as they
+  are. `normal_map` images can be renormalized after filtering. These are the rules of the mip chain, restated for
+  filters with negative lobes in the resize section.
+- **Metadata.** `ColorInterpretation` and `AlphaMode` are carried over unchanged unless a function is a documented
+  conversion of them (format conversion, planned, will state its rules in a table). `custom` and `unsupported` are
+  copied.
+- **Errors.** `ImageProcessError` (`<terreate/asset/image_process.hpp>`, category `terreate.asset.image_process`) names the
+  failures that belong to processing: `invalid_extent`, `invalid_filter`, `filter_not_selected`, `unsupported_format`,
+  `unsupported_volume`, `intermediate_too_large`, `size_overflow`. Everything else keeps its own category, unchanged: an
+  invalid input is its `ImageDataError`, an excessive requested size is `DecodeError::dimension_exceeded` or
+  `pixel_count_exceeded` (the limits of `DecodeLimits`, checked with `checkImageSize`) and a result that does not fit
+  `std::size_t` is `ImageDataError::size_overflow` (from `packedLayout`). All size checks run before the result or any
+  temporary buffer is allocated.
+- **Determinism.** The CPU function is the specification: the same input and options give the same bytes on every
+  platform (how: see [Determinism](#determinism-of-the-cpu-baseline)).
+- **GPU.** A GPU implementation may later be offered by the Asset-Graphics Integration for speed (as `gpu_blit` is for
+  mip chains). It would be an opt-in with its own documented tolerance; nothing here requires it, and the CPU function
+  stays the reference it is tested against.
+
+### Image resize (#324)
+
+`<terreate/asset/image_resize.hpp>`: `resizeImage(image, options) -> Result<ImageData>` resizes the base level of every
+layer of an image to `options.width x options.height` with a filter the caller names.
+
+```cpp
+#include <terreate/asset/image_resize.hpp>
+
+namespace asset = terreate::asset;
+
+auto small = terreate::unwrap(asset::resizeImage(
+    image, {.width = 256, .height = 128, .filter = asset::ResizeFilter::lanczos3}));
+```
+
+**Input and output.** Input: a valid image of any `PixelFormat`, interpretation, alpha mode and pitches (read through the
+subresource table), with depth 1. Output: the same format, interpretation, alpha mode, `array_layers`, `custom` and
+`unsupported`; extent `width x height x 1`; **one mip level**; the table from `packedLayout`.
+
+- **3D is unsupported**: an input with depth above 1 is `ImageProcessError::unsupported_volume`, and the target depth is
+  always 1. (A volume filter needs a third axis and a memory model of its own; it can be added without changing this
+  function.)
+- **Mip levels are dropped.** An input with `mip_levels > 1` is accepted: only level 0 of each layer is read, the result
+  has one level, and the caller regenerates levels with `generateMipChain` if wanted. (Resizing an existing chain level by
+  level would silently give a chain that does not match its base.)
+- **Layers** are resized independently; every layer equals the result of resizing it as a single image.
+- **The same size** is not short-circuited: the filter runs. `nearest`, `box`, `triangle`, `catmull_rom` and `lanczos3`
+  are interpolating (their weight is 1 at distance 0 and 0 at every other integer) and reproduce the input exactly.
+  `mitchell` is **not** interpolating (weights 1/18, 16/18, 1/18): a same-size Mitchell resize blurs slightly, which is
+  what the caller asked for by choosing it. A caller who wants a copy copies the image.
+
+**Options.** `ResizeOptions`:
+
+| Field | Meaning |
+| --- | --- |
+| `width`, `height` | the target size, at least 1 each; 0 (the unset value) is `invalid_extent` |
+| `filter` | `std::optional<ResizeFilter>`, **required**; empty is `filter_not_selected`, a value that is no enumerator is `invalid_filter`. There is no default and no enumerator is "the" default |
+| `renormalize_normals` | default true, as for the mip chain (see below) |
+| `filter_in_stored_space` | default false: `srgb` colors are filtered in linear light; true filters the stored codes as plain numbers |
+| `limits` | `DecodeLimits`; the target is checked with `checkImageSize` (default 16384 per side, 67108864 pixels) |
+| `max_intermediate_bytes` | the limit of the temporary memory, default 256 MiB (below) |
+
+**Axis mapping and the kernels.** Each axis is processed on its own (the filter is separable). For an axis with source
+size `n` and target size `m`, let `s = n / m`. Destination pixel `i` maps to the source position
+
+    c = (i + 0.5) * s - 0.5            (computed as ((2i + 1) * n - m) / (2m), one rounding)
+
+where source pixel `j` has its centre at position `j`. The filter scale is `f = max(1, s)`: when shrinking, the kernel
+is widened by the scale factor (so every source pixel contributes: area-aware), when enlarging it keeps its own size.
+The tap of source pixel `j` has the weight `k((j - c) / f)` for the kernel `k` below (with `k(x) = 0` outside its support
+radius `r`, so `j` runs over `c - r f < j < c + r f`). **Edge rule: clamp to edge**: a `j` outside `0 .. n-1` reads pixel
+0 or n-1, so its weight is added to the edge pixel. The weights of one destination pixel are **normalized to sum 1** (each
+divided by their sum, taps in increasing `j`); taps with weight exactly 0 are dropped (so a NaN or infinity in a source
+pixel only reaches destination pixels that weigh it). In the unreachable case that the sum is not positive the single tap
+`floor(c + 0.5)` is used.
+
+| Filter | Kernel `k(x)`, `a = abs(x)` | Support radius | Interpolating |
+| --- | --- | --- | --- |
+| `nearest` | not a kernel: the source pixel `floor((2i + 1) * n / (2m))` (integer arithmetic), weight 1 | - | yes |
+| `box` | the mean of the source image over the footprint `[i s, (i + 1) s)` of the destination pixel: the weight of pixel `j` is its overlap length with the footprint, `[j, j + 1)`, computed in exact integer arithmetic (the rule of the mip chain) | `s / 2` | yes at the same size |
+| `triangle` | `1 - a` for `a < 1`, else 0 | 1 | yes |
+| `catmull_rom` | `(3a^3 - 5a^2 + 2) / 2` for `a < 1`; `(-a^3 + 5a^2 - 8a + 4) / 2` for `1 <= a < 2`; else 0 (Keys cubic, `a = -0.5`) | 2 | yes |
+| `mitchell` | `(21a^3 - 36a^2 + 16) / 18` for `a < 1`; `(-7a^3 + 36a^2 - 60a + 32) / 18` for `1 <= a < 2`; else 0 (Mitchell-Netravali, `B = C = 1/3`) | 2 | **no** |
+| `lanczos3` | `sinc(a) sinc(a / 3)` for `0 < a < 3` with `sinc(t) = sin(pi t) / (pi t)`; `k(0) = 1`; else 0 | 3 | yes |
+
+`box` is area-exact, not a point-sampled window: for an exact 2:1 reduction every destination pixel is the plain mean of
+a 2x2 block, and for every reduction by the `mipExtent` rule (including odd sizes) it has the weights of
+`generateMipChain`. (When enlarging, an aligned `box` replicates pixels; a footprint that crosses a source boundary blends
+the two pixels by overlap.) `catmull_rom`, `mitchell` and `lanczos3` have negative lobes: results may overshoot the data
+range.
+
+**Values, in order.** For each layer the horizontal pass runs first (every source row to the target width, all
+channels), writing a double intermediate image; the vertical pass then reads it and writes the destination pixel. Per
+destination pixel the sums run over the taps in increasing source order.
+
+| Data | What is filtered |
+| --- | --- |
+| integer formats, `linear` or `normal_map` | the raw integer values |
+| 8-bit `srgb` (color components: all but component 3 of an rgba format) | decoded with the exact sRGB transfer function (as in the mip chain), filtered linearly, encoded again; with `filter_in_stored_space` the raw codes |
+| alpha component (always linear) | as stored |
+| float formats | the float values (always linear) |
+| `AlphaMode::straight` | filtered as premultiplied: `color * alpha` and `alpha` are filtered, then `color = filtered(color * alpha) / filtered(alpha)` when `filtered(alpha) > 0`; otherwise (alpha 0, or negative through ringing) the color is the plain filtered color (the rule of the mip chain, which has weights >= 0 only) |
+| `AlphaMode::premultiplied`, `none` | every component as it is (for `none` the alpha component of an rgba format is just another component); a premultiplied color is not clamped to alpha afterwards |
+| `normal_map` with at least 3 components and `renormalize_normals` | after filtering, `x y z` is taken as a vector (`2 * value / max - 1`), scaled to length 1 and encoded; a vector shorter than 1e-6 is left as it is; with 2 components nothing is renormalized |
+
+**Rounding and range.** Integer results are rounded to nearest, ties up (`floor(x + 0.5)`: the same rule as the mip chain, so
+0 and 255 as sRGB codes give 188 and as linear data 128) and then **clamped to `0..max`** (negative lobes and overshoot are
+cut; NaN becomes 0). Float results are **not clamped**: negative values and values above 1 stay; NaN and infinity follow
+IEEE (a NaN or infinite source value spreads to every destination pixel whose kernel reaches it with non-zero weight;
+infinities of opposite sign give NaN); a finite result above the float range becomes infinity (an explicit rule, never an
+undefined conversion).
+
+**Intermediate precision and memory.** The intermediate image is IEEE binary64 per channel (channels: the component
+count, or `2 * colors + 1 = 7` for straight alpha: `color * alpha`, `alpha` and the plain colors for the zero-alpha rule).
+Its size is `width * source height * channels * 8` bytes. Together with a worst-case bound of the tap tables
+(`target * (6 * ceil(n / m) + 1)` taps of 16 bytes per axis when shrinking, 7 taps per target pixel when enlarging, counted twice for container growth) it
+must not exceed `ResizeOptions::max_intermediate_bytes` (default 256 MiB), else `intermediate_too_large`; the check
+precedes every allocation. Choosing a smaller target or splitting an image into strips keeps a very large resize below
+the limit; raising the limit is the application's explicit act. A dimension above 2^30 is `size_overflow` (the index
+arithmetic is 64-bit and stays far from overflow below that).
+
+**Errors, in the order checked:** the `ImageDataError` of `validate(image)`; `filter_not_selected`; `invalid_filter`;
+`invalid_extent`; `unsupported_volume`; `DecodeError::dimension_exceeded` / `pixel_count_exceeded`; `size_overflow`;
+`ImageDataError::size_overflow` for a result that does not fit `std::size_t`; `intermediate_too_large`. Allocation failure
+throws `std::bad_alloc`.
+
+#### Determinism of the CPU baseline
+
+The claim: the same input and options give the same bytes on every platform and compiler. What makes it hold, and what it
+assumes:
+
+1. **Fixed evaluation order**: passes, taps (increasing source index), channels and sums are in the order written in the
+   code; nothing is reordered, vectorized across a sum, or run in parallel.
+2. **Double accumulation**, with IEEE binary64 basic operations only (`+ - * /`, `sqrt`, `floor`, `frexp`,
+   `ldexp`), which are exactly specified.
+3. **No libm transcendental functions** in `resizeImage`: `sin` (Lanczos), `pow` (sRGB transfer function) and `log`/`exp`
+   are implemented with fixed series of basic operations in the source, because the results of the library functions may
+   differ in the last bit between C libraries. (`generateMipChain` still calls `std::pow`; it is not changed here.) The
+   series are accurate to about 1e-15 relative; accuracy matters less than that they are identical everywhere.
+4. **No FMA contraction.** GCC's default is `-ffp-contract=fast` outside ISO C modes, so on a target with FMA
+   (AArch64, x86-64 with `-mfma` or `-march=native`) `a * b + c` would be fused and the last bits would change. The Asset
+   library is therefore compiled with `-ffp-contract=off` on GCC, Clang and AppleClang (`modules/asset/CMakeLists.txt`).
+   Measured with the test `asset.image_resize` (golden hashes below): the same source built `-O2 -mfma
+   -ffp-contract=off` and `-O0` and `-O3 -mavx2 -mfma -ffp-contract=off` gives identical hashes, while `-O2 -mfma
+   -ffp-contract=fast` changes the `triangle` result.
+5. **No `-ffast-math`** (none of the project's flags enables it; do not add it to Asset). On x86-64 doubles are SSE2 doubles;
+   a 32-bit x87 build with excess precision is outside the claim (use `-msse2 -mfpmath=sse`).
+6. **Integer arithmetic for positions** (`nearest`, `box` overlaps, the centre numerator) is exact in 64 bits.
+
+The test `asset.image_resize` pins this with FNV-1a hashes of whole results (all six filters, an sRGB straight-alpha
+RGBA8 image and a float image, enlarging and shrinking); the same hashes must hold on the Nix GCC and on the Debian GCC
+build of the verification container.
+
+Tests: `asset.image_resize` checks hand-computed values of every filter (4x1 -> 2x1, 2x1 -> 4x1, 2x2 -> 4x4, 3x3 -> 2x2,
+1xN), the interpolating and non-interpolating identity, sRGB linear light vs stored space, straight, premultiplied and
+no alpha, normal-map renormalization, every `PixelFormat` family, NaN/infinity and overflow rules, layers, dropping mips,
+pitch padding, every error, an independent double-precision reference with libm, box against `generateMipChain` level 1
+for the same options (they coincide, odd sizes included), run-to-run determinism and the golden hashes; and that every
+output validates.
+
+### Format conversion (planned in #324, not implemented)
+
+Design note for step 2 of #324; nothing here exists yet. `convertImage(image, options) -> Result<ImageData>` will follow
+the model above (a new tightly packed image, same layers/mips/extent, errors in `ImageProcessError` plus `ImageDataError`).
+The target is a `PixelFormat` plus an explicit `ColorInterpretation` and `AlphaMode`: Asset never guesses a color space.
+Every conversion is a table entry with a rule, not an implicit default: component widening and narrowing (`x * max_to /
+max_from`, rounding ties up, or a documented float rule), adding a component (the added alpha is the maximum, added green
+and blue copy red only if the caller asks, otherwise 0), dropping components, sRGB <-> linear (the exact transfer function
+of the mip chain, applied only when the interpretation changes), straight <-> premultiplied alpha (an explicit
+`AlphaMode` change, with the zero-alpha rule stated), and float -> integer clamping with NaN -> 0. Float -> 8-bit `srgb`
+and 8-bit `srgb` -> `linear` float are the two color-managed paths; everything else leaves the numeric meaning of the
+values unchanged. Open questions are listed in the pull request of step 1.
+
+### Cubemap conversion (planned in #324, not implemented)
+
+Design note for step 3 of #324; nothing here exists yet. A cube map stays "a 2D image with a multiple of 6 layers" (layer
+order +X, -X, +Y, -Y, +Z, -Z, as `ImageData` and Vulkan define it). The conversion functions will follow the model above:
+a cross/strip/list of faces <-> six layers (pure rearrangement, with documented per-face orientation: texture rows top
+first, the Vulkan cube face coordinate convention), and an equirectangular image <-> cube faces (a resampling step that
+takes an explicit `ResizeFilter`; no default) with a documented sample-direction convention and, for the float formats, no
+clamping. Environment *filtering* (irradiance, prefiltered specular) is not part of this proposal. Open questions are
+listed in the pull request of step 1.
 
 ## ModelData (#276 part 2)
 

@@ -1425,6 +1425,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.mip_chain: mip-chain=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.mip_chain: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_image_resize_tests tests/test_asset_image_resize.cpp)
+    target_link_libraries(terreate_asset_image_resize_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_image_resize_tests)
+    add_test(NAME asset.image_resize COMMAND terreate_asset_image_resize_tests)
+    set_tests_properties(asset.image_resize PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.image_resize: image-resize=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.image_resize: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_primitives_tests tests/test_asset_primitives.cpp)
     target_link_libraries(terreate_asset_primitives_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_primitives_tests)
