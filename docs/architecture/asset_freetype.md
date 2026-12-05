@@ -1,4 +1,4 @@
-# FreeType Adapter: opening faces, glyph metrics and coverage rasterization (#527, parts 1 and 2)
+# FreeType Adapter: opening faces, glyph metrics, coverage rasterization and outlines (#527)
 
 `Terreate::AdapterAssetFreetype` opens **one face** of an in-memory TrueType or OpenType font with
 [FreeType](https://freetype.org) and describes it as an `asset::FontFace` (metrics, names, Unicode coverage, flags), checked by
@@ -21,9 +21,9 @@ if (opened) {
 }
 ```
 
-This is **parts 1 and 2 of 4** of the Issue: build foundation and opening (part 1), glyph lookup, glyph metrics and coverage
-rasterization with the hinting policy (part 2, [below](#glyph-lookup-and-metrics)). Outline access and distance fields are not here;
-`FontRasterizer` has no member for them yet.
+This page covers the Adapter parts of the Issue: build foundation and opening (part 1), glyph lookup, glyph metrics and coverage
+rasterization with the hinting policy (part 2, [below](#glyph-lookup-and-metrics)), and glyph outlines as the Asset `GlyphOutline`
+(part 4, [below](#outlines)). Distance fields (SDF/MSDF generation) are not here: they are #343 and consume the outline.
 
 ## Responsibility and non-goals
 
@@ -160,6 +160,73 @@ changes anything.
 scale even for a font with bit 3, so the unflagged and flagged fixtures render identically at 16.4, 16.5, 20.5 and 23.7 px/em. No
 switch to an unscaled load with an own transform was needed, and `none` keeps the `FT_Set_Char_Size` path.
 
+## Outlines
+
+```cpp
+auto outline = rasterizer.outline(terreate::asset::GlyphId{2},
+                                  ft::OutlineOptions(terreate::asset::defaultOutlineLimits()));
+// outline->contours, segments: line / quadratic / cubic, font units, y DOWN
+```
+
+`outline(GlyphId, const OutlineOptions &) -> Result<asset::GlyphOutline>` returns the vector outline of a glyph as the plain
+Asset value (no FreeType type leaves the Adapter). `OutlineOptions` has one required member, the Asset `asset::OutlineLimits`
+(constructor-required, no default, like `RasterizeOptions`). Like the other members it is not `const` and is for one thread.
+
+**Loading.** The glyph is loaded with `FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP`, the same flags as `metrics`: the
+numbers are the font file's integers (a composite is already resolved by FreeType), no size is involved and **no font program runs**.
+A glyph whose format is not an outline is `unsupported_glyph`; this is the same test as `GlyphMetrics::has_outline`, so a glyph
+without `has_outline` always fails, and one with it succeeds unless a limit or an error below applies.
+
+**Conversion rules.** The contours are read with FreeType's own rules (`FT_Outline_Decompose` in the private backend, shift 0, so
+nothing is scaled or rounded by it); the Adapter writes the callbacks' result into the contract.
+- An on-curve point ends a `line`; a quadratic (TrueType) off-curve point is the control of a `quadratic` whose end is the next
+  on-curve point; between **two consecutive quadratic off-curve points the implied on-curve point is their midpoint**, which ends
+  the first quadratic and starts the next; two cubic off-curve points and the following on-curve point make a `cubic`.
+- A contour that **starts with an off-curve point** starts at its last point when that is on-curve (the point is then not a segment
+  end of its own except through the implicit closing); when both the first and the last point are off-curve it starts at the midpoint of the
+  two and its last quadratic ends there.
+- **Rounding.** A midpoint is `(a + b) / 2` in FreeType's integer arithmetic on the font file's y-up numbers: an odd sum is
+  truncated **toward zero**, then y is negated. The half font unit that is lost is FreeType's behavior, not the Adapter's choice. The
+  test pins it (the fixture's glyph H: `(0 + -767) / 2 = -383`, so the start is `y = +383` y down, not 384). A TrueType glyph with
+  an odd sum is therefore up to half a unit away from the exact curve, in font units.
+- **y is negated** for every point and the order of contours, points and segments is kept. `fill_rule` is `non_zero` (the TrueType and
+  CFF drivers never set FreeType's even-odd outline flag, so the flag is not consulted; the CFF driver does set `FT_OUTLINE_REVERSE_FILL`, which changes no coordinate and not a non-zero fill, and is not consulted either). Unused points are `{0, 0}`; `custom` is empty.
+- **Closing.** Every contour is `closed`. FreeType reports a final line back to the start for every contour that does not end in a
+  curve; the contract closes implicitly, so that line is **not stored**, with one exception: a contour that would be left without a
+  segment (a one-point contour) keeps one zero-length `line`. A contour that ends with a curve back to the start (the
+  both-ends-off-curve case) has no closing line to drop. A glyph that repeats its first point as the last stays as the font wrote it
+  (a zero-length line before the implicit one): `validate` accepts it.
+- A glyph with an outline but no ink (a space) gives a valid outline with **zero contours**.
+
+**Direction, measured.** TrueType outer contours are clockwise and holes counter-clockwise in the font file's y-up plane; negating y
+reverses both. On the fixture the signed area `S` (as the `GlyphOutline` documentation defines it) is: rectangle A
+`S = +786432 = 2 * 512 * 768`, the triangle C `+491520`, the `.notdef` outer contour `S > 0` and its hole `S < 0`
+(`2 * 768 * 768` and `-2 * 640 * 640`). So **outer `S > 0`, holes `S < 0`** in the contract's coordinates for TrueType, as the
+Asset contract states. A CFF face would have the opposite signs, and that is **not measured** (below).
+
+**Limits and their order.** After the load: a non-outline glyph is `unsupported_glyph`; then FreeType's outline is checked against
+`FreetypeLimits::max_outline_points` and `max_contours` (`FreetypeError::limit_exceeded`, set at open, the same check as
+`rasterize`); then its contour count against `OutlineOptions::limits.max_contours` (`asset::FontError::outline_limit_exceeded`); then
+the outline is converted and `asset::validate(outline, options.limits, face)` runs, which counts the points as the contract does
+(a quadratic is 2 points, and an implied midpoint is an extra point that the font does not have: the fixture's F has 5 points in the
+font and 6 as an outline) and reports `outline_limit_exceeded` for them. **When both limit sets are exceeded the `FreetypeLimits`
+error wins**, because it is checked first and keeps `rasterize` and `outline` consistent. The work and memory of a conversion are
+bounded by the `FreetypeLimits` check, which comes before it.
+
+**Overflow.** A coordinate that does not fit int32 after the negation is `asset::FontError::size_overflow` (the same error as
+`metrics`); a coordinate that fits int32 but is beyond `asset::outline_coordinate_limit` (2^29) is the `validate` error
+`asset::FontError::invalid_outline`. TrueType coordinates are 16-bit, so the fixture cannot reach either: both paths are
+**untested** (no fixture).
+
+**What is not covered.** The **cubic and CFF path is not tested**: there is no OTF/CFF fixture (a minimal `OTTO` font needs a
+CFF table with a charstring and subroutine structure that the fixture builder does not have), so `cubic` segments, the CFF
+contour-start rule, the CFF direction (the Asset contract says outer `S < 0` in this space) and the OpenType-CFF container are
+**not verified**; the code only forwards FreeType's `cubic_to` and applies the same y flip. Also untested: `unsupported_glyph`
+(no non-outline fixture), a contour that FreeType refuses (`malformed_font` from the decomposition), a one-point contour, a glyph that repeats its first point as its last, and out-of-memory
+while converting (the vectors use the system allocator, not the FreeType budget). The consistency of the conventions between
+`metrics`, `rasterize` and `outline` IS tested end to end: a trivial exact fill (non-zero winding sampled at the pixel centers) of the
+outline of A and of the `.notdef` (hole included) at 16 px/em gives exactly the pixels of FreeType's bitmap, and a mirrored A would not.
+
 ## Determinism
 
 The same bytes, face index and options give the same `FontFace` (the tests open twice and compare every member), on one FreeType
@@ -186,7 +253,7 @@ a named error or a face that passes `validate`, with no crash; this is a smoke t
 ## Threading and ownership
 
 `FontRasterizer` is move-only and owns **one** `FT_Library`, **one** `FT_Face` and a private copy of the bytes. One object is for
-one thread at a time: its methods are not safe for concurrent calls, even `const` ones (and `glyphIndex`, `metrics` and `rasterize` are not
+one thread at a time: its methods are not safe for concurrent calls, even `const` ones (and `glyphIndex`, `metrics`, `rasterize` and `outline` are not
 `const`, because they change FreeType's face state: size and glyph slot), and there is no internal mutex. Parallel use
 is one `FontRasterizer` per thread (FreeType keeps no process-wide state here; the test runs two threads). A moved-from object
 reports `valid() == false`, `check()` fails with `invalid_rasterizer`, and `face()` returns an empty description (id 0).
@@ -223,11 +290,11 @@ ships the library together with an application. The FTL text is part of the Free
 `FreetypeError` (category `terreate.adapter.asset_freetype`, values from 1, append-only): `malformed_font`,
 `unsupported_container`, `unsupported_font_kind`, `unsupported_glyph` (a glyph that is not an outline), `invalid_face_index`,
 `container_mismatch`, `invalid_option` (also an unusable `RasterLimits::max_em_pixels`), `out_of_memory`, `limit_exceeded` (face count,
-coverage ranges, outline points and contours, `max_em_pixels`), `backend_failure` (the
+coverage ranges, outline points and contours for `rasterize` and `outline`, `max_em_pixels`), `backend_failure` (the
 FreeType error code is in the message; the raw code is not API), `backend_version_mismatch`, `invalid_rasterizer`. Size failures
 are the shared `asset::DecodeError::input_too_large` (input) and `dimension_exceeded` / `pixel_count_exceeded` (bitmap); description
 failures are `asset::FontError` (for example `limit_exceeded` for the glyph count, `zero_units_per_em`, and for glyphs
-`glyph_out_of_range`, `size_overflow`, `invalid_scale`).
+`glyph_out_of_range`, `size_overflow`, `invalid_scale`, and for outlines `outline_limit_exceeded` and `invalid_outline`).
 
 ## Tests
 
@@ -247,6 +314,15 @@ recorded and (for a font without instructions) equal; R1; every rejection (em 0,
 the object usable afterwards; a rasterized bitmap placed in a hand-built `GlyphAtlas` that `validate` accepts; and a flip-every-byte
 smoke test through `metrics` and `rasterize`. The component matrix, the include-boundary check and the installed-package smoke
 test cover the build rules (default, explicit, without Asset, without FreeType, too old, static-only, isolation).
+
+Part 4 (outlines) adds a fixture option `extra_outline_glyphs` (off by default, so the standard font keeps its 7 glyphs) with three
+glyphs F, G and H for the contour rules, and tests: the exact segments of A, B, C, D, the composite E (equal to A translated), the
+`.notdef` (two contours, outer and hole, with the signs of the signed area) and the space (zero contours); the implied midpoint
+between consecutive off-curve points (F), a contour starting off-curve with an on-curve last point (G) and with both ends off-curve
+(H, with the rounding); the control box of every glyph equal to the metrics' box; `validate` for every glyph and consistency with
+`has_outline`; determinism across calls, rasterizers and a size set in between; out-of-range glyph, moved-from; every limit one at a
+time (FreetypeLimits points and contours, OutlineLimits contours and points at the boundary, the precedence, a value-initialized
+`OutlineLimits`); and the end-to-end fill comparison against FreeType's bitmap described above.
 
 **Not covered (part 2):** `unsupported_glyph` (no non-outline fixture); color, variable and bitmap-strike glyphs; vertical metrics (the fixture
 has no `vhea`: only `advance_y == 0` is tested); `size_overflow` of a metric (no fixture reaches 2^31); a font whose hinting

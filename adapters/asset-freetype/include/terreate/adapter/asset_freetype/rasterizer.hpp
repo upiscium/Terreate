@@ -9,6 +9,7 @@
 #include <terreate/asset/decode.hpp>
 #include <terreate/asset/font.hpp>
 #include <terreate/asset/glyph_atlas.hpp>
+#include <terreate/asset/glyph_outline.hpp>
 #include <terreate/core/result.hpp>
 
 /// The FreeType Adapter (#527): opens one TrueType or OpenType face from application-provided bytes
@@ -20,8 +21,8 @@
 /// The Adapter reads only the bytes it is given. It never opens a file, creates no thread, keeps no
 /// global state and reads no environment variable (in particular not FreeType's
 /// `FREETYPE_PROPERTIES`). Besides opening, it looks up glyphs (`glyphIndex`), reads glyph
-/// metrics (`metrics`) and rasterizes coverage bitmaps (`rasterize`). Outline access and distance
-/// fields are not part of this header yet.
+/// metrics (`metrics`), rasterizes coverage bitmaps (`rasterize`) and reads glyph outlines as the
+/// Asset `asset::GlyphOutline` (`outline`). Distance fields are not part of this header.
 ///
 /// FreeType is NOT sandboxed and has no time bound. This Adapter is a baseline decoder, not a
 /// hardened one: fonts from untrusted sources should be processed in a separate, restricted
@@ -39,8 +40,8 @@ enum class FreetypeError : std::uint8_t {
   unsupported_container,
   /// The face is not a scalable outline face (for example a bitmap-only font).
   unsupported_font_kind,
-  /// A glyph cannot be rasterized because it is not an outline glyph (for example a glyph that
-  /// only exists as a bitmap or in a color format). Not produced by `open`.
+  /// A glyph cannot be rasterized or read as an outline because it is not an outline glyph (for
+  /// example a glyph that only exists as a bitmap or in a color format). Not produced by `open`.
   unsupported_glyph,
   /// `FontSource::face_index` is not a face of the container, or selects a named instance
   /// (a nonzero upper 16 bits).
@@ -52,8 +53,8 @@ enum class FreetypeError : std::uint8_t {
   /// The backend's memory budget (`FreetypeLimits::max_memory_bytes`) or an allocation failed.
   out_of_memory,
   /// A count or size is above a limit the Adapter checks: while opening (the number of faces of a
-  /// collection, the number of coverage ranges) or while rasterizing (the points or contours of a
-  /// glyph outline, `RasterLimits::max_em_pixels`); the message names it.
+  /// collection, the number of coverage ranges) or while rasterizing or reading an outline (the
+  /// points or contours of a glyph outline, `RasterLimits::max_em_pixels`); the message names it.
   limit_exceeded,
   /// FreeType reported an error that has no more specific name; the FreeType error code is in the
   /// message (the raw code is never part of the API).
@@ -82,12 +83,13 @@ struct FreetypeLimits {
   /// The longest family, style or PostScript name kept in the description, in bytes: 256. A
   /// longer name is cut at a UTF-8 character boundary and the cut is recorded in a custom entry.
   std::uint32_t max_name_bytes = 256;
-  /// The most points one glyph outline may have when it is rasterized, checked right after
-  /// FreeType loaded the glyph (composites included): 65535, the most a TrueType `maxp` can state.
-  /// More makes `rasterize` fail with `FreetypeError::limit_exceeded`.
+  /// The most points one glyph outline may have when it is rasterized or read by `outline`,
+  /// checked right after FreeType loaded the glyph (composites included): 65535, the most a
+  /// TrueType `maxp` can state. More makes `rasterize` and `outline` fail with
+  /// `FreetypeError::limit_exceeded`.
   std::uint32_t max_outline_points = 65'535;
-  /// The most contours one glyph outline may have when it is rasterized: 4096. More makes
-  /// `rasterize` fail with `FreetypeError::limit_exceeded`.
+  /// The most contours one glyph outline may have when it is rasterized or read by `outline`:
+  /// 4096. More makes `rasterize` and `outline` fail with `FreetypeError::limit_exceeded`.
   std::uint32_t max_contours = 4'096;
 };
 
@@ -187,6 +189,19 @@ struct RasterizeOptions {
   constexpr RasterizeOptions(const asset::FontScale &font_scale, HintingMode hinting_mode,
                              const RasterLimits &raster_limits) noexcept
       : scale(font_scale), hinting(hinting_mode), limits(raster_limits) {}
+};
+
+/// The request of one `outline` call. The limits are REQUIRED and have no default: the caller
+/// states how large an outline it accepts (`asset::defaultOutlineLimits()` for the conservative
+/// numbers).
+struct OutlineOptions {
+  /// The bounds on the size of the returned outline, applied as `asset::validate(GlyphOutline,
+  /// OutlineLimits, FontFace)` applies them (contours, and points counted as OutlineLimits says).
+  asset::OutlineLimits limits;
+
+  /// The limits are required.
+  explicit constexpr OutlineOptions(const asset::OutlineLimits &outline_limits) noexcept
+      : limits(outline_limits) {}
 };
 
 /// One open font face: a move-only owner of ONE FreeType library and ONE face, plus a private copy
@@ -317,6 +332,55 @@ public:
   /// A call that fails leaves the object usable.
   [[nodiscard]] auto rasterize(asset::GlyphId glyph, const RasterizeOptions &options)
       -> terreate::Result<std::optional<asset::GlyphBitmap>>;
+
+  /// The vector outline of `glyph` as an `asset::GlyphOutline`, in the face's font units, y DOWN,
+  /// independent of any size.
+  ///
+  /// The glyph is loaded unscaled, unhinted and without bitmaps
+  /// (`FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP`), so no font program runs and
+  /// the numbers are the integers of the font file (composites already resolved by FreeType).
+  /// The contours are read with FreeType's own contour rules (`FT_Outline_Decompose`):
+  ///  - an on-curve point is the end of a `line` segment, a quadratic (TrueType) off-curve point
+  ///    is the control point of a `quadratic` segment, and two cubic off-curve points followed by
+  ///    an on-curve point are a `cubic` segment (CFF; see the architecture page: the cubic path
+  ///    is not exercised by a test);
+  ///  - between two consecutive quadratic off-curve points the implied on-curve point is their
+  ///    midpoint; a coordinate sum that is odd is truncated toward zero (FreeType's integer
+  ///    division) in the font file's y-up numbers, before y is negated;
+  ///  - a contour that starts with an off-curve point starts at its last point when that is
+  ///    on-curve, otherwise at the midpoint of its first and last point (same rounding);
+  ///  - `y` is negated for every point (the contract is y down); the order of contours, points
+  ///    and segments is kept, so the direction of every contour is reversed (TrueType: outer
+  ///    S > 0, holes S < 0 in the contract's coordinates; see the `GlyphOutline` documentation and
+  ///    the architecture page);
+  ///  - every contour is `closed`; the closing line FreeType reports is NOT stored (the implicit
+  ///    closing line of the contract replaces it), unless it would leave the contour without a
+  ///    segment (a one-point contour keeps one zero-length `line`);
+  ///  - unused points are {0, 0}; `fill_rule` is `non_zero` (FreeType's TrueType and CFF drivers
+  ///    never ask for even-odd); `custom` is empty.
+  /// A glyph without ink (a space) gives an outline without contours.
+  ///
+  /// The result passes `asset::validate(GlyphOutline, options.limits, face())` and is consistent
+  /// with `metrics`: a glyph whose `GlyphMetrics::has_outline` is false fails with
+  /// `unsupported_glyph`, and one whose is true succeeds unless a limit or an error below applies.
+  ///
+  /// Order of the checks: the object is valid (`FreetypeError::invalid_rasterizer`), the glyph
+  /// (`asset::FontError::glyph_out_of_range`), FreeType loads the glyph (the load can fail like
+  /// `metrics`: `out_of_memory`, `malformed_font`, `backend_failure`), a glyph that is not an
+  /// outline fails with `FreetypeError::unsupported_glyph`, the FreeType outline's points and
+  /// contours are checked against `FreetypeLimits` (`FreetypeError::limit_exceeded`), the contours
+  /// against `options.limits` (`asset::FontError::outline_limit_exceeded`), the outline is
+  /// converted (a coordinate that does not fit int32 is `asset::FontError::size_overflow`,
+  /// FreeType refusing a malformed outline is `FreetypeError::malformed_font`), and finally
+  /// `asset::validate` is applied (the points against `options.limits`
+  /// `outline_limit_exceeded`; a coordinate beyond `asset::outline_coordinate_limit` is
+  /// `asset::FontError::invalid_outline`). When both limit sets are exceeded, the
+  /// `FreetypeLimits` error is reported because it is checked first.
+  ///
+  /// A call that fails leaves the object usable. Not const, for one thread at a time like every
+  /// member.
+  [[nodiscard]] auto outline(asset::GlyphId glyph, const OutlineOptions &options)
+      -> terreate::Result<asset::GlyphOutline>;
 
 private:
   struct Impl;
