@@ -624,6 +624,109 @@ endif()
 option(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC
   "Build the optional Terreate shaderc shader compiler Adapter (GLSL/HLSL to SPIR-V behind Graphics' compiler contract)"
   ${_terreate_adapter_graphics_shaderc_default})
+
+# The FreeType Adapter (#527) opens font files (TrueType and OpenType/TrueType collections) from
+# memory behind Asset's font contracts. Its backend is FreeType (FTL, or GPLv2: this project uses it
+# under the FreeType License), a compiled library that the Adapter links PRIVATELY (no public header
+# includes a FreeType header, and the Adapter is the only component that owns it). FreeType is NOT
+# bundled. Its CMake package (FreetypeConfig.cmake) is not always installed and pulls in transitive
+# targets, so, like shaderc, it is found by files, never by find_package: the headers (below
+# include/freetype2: ft2build.h and freetype/freetype.h) and the SHARED library libfreetype. Where it
+# comes from, in order: the cache variable TERREATE_FREETYPE_DIR, the environment variable
+# FREETYPE_DIR (the project devShell sets it): the ROOT of an installation that holds
+# include/freetype2/freetype/freetype.h and the library below lib (lib64, lib/<multiarch>); then the
+# standard search of the compiler and CMAKE_PREFIX_PATH (Debian's /usr). The first one that is set
+# decides; a set but unusable value is an error when the Adapter is asked for, never a fall-through
+# to another location. A static libfreetype.a alone is "not found" (its own dependencies, zlib,
+# bzip2, brotli, libpng, would have to be linked by name).
+#
+# The version is read from the FREETYPE_MAJOR/MINOR/PATCH macros of freetype/freetype.h: the
+# pkg-config Version of FreeType is a libtool number (Debian 13's 2.13.3 says 26.2.20), not a
+# release. The Adapter is built and tested with FreeType 2.13.3 (Debian 13) and 2.14.3 (nixpkgs);
+# the oldest one tested, 2.13.3, is the minimum. A header that has no readable version is refused.
+set(TERREATE_FREETYPE_DIR "" CACHE PATH
+  "Root of a FreeType installation: include/freetype2/freetype/freetype.h and the shared library below lib (AdapterAssetFreetype build input)")
+set(TERREATE_MINIMUM_FREETYPE_VERSION "2.13.3")
+set(_terreate_freetype_include_dir "")
+set(_terreate_freetype_library "")
+set(_terreate_freetype_invalid_source "")
+set(_terreate_freetype_root "")
+set(_terreate_freetype_root_source "")
+set(_terreate_freetype_version "")
+set(_terreate_freetype_too_old FALSE)
+if(NOT "${TERREATE_FREETYPE_DIR}" STREQUAL "")
+  set(_terreate_freetype_root_source "TERREATE_FREETYPE_DIR")
+  set(_terreate_freetype_root "${TERREATE_FREETYPE_DIR}")
+elseif(DEFINED ENV{FREETYPE_DIR} AND NOT "$ENV{FREETYPE_DIR}" STREQUAL "")
+  set(_terreate_freetype_root_source "FREETYPE_DIR")
+  set(_terreate_freetype_root "$ENV{FREETYPE_DIR}")
+endif()
+if(NOT "${_terreate_freetype_root}" STREQUAL "")
+  if(EXISTS "${_terreate_freetype_root}/include/freetype2/freetype/freetype.h")
+    set(_terreate_freetype_include_dir "${_terreate_freetype_root}/include/freetype2")
+    find_library(_terreate_freetype_library_candidate NAMES freetype
+      HINTS "${_terreate_freetype_root}" PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+      NO_DEFAULT_PATH NO_CACHE)
+  else()
+    set(_terreate_freetype_invalid_source "${_terreate_freetype_root_source}")
+  endif()
+else()
+  find_path(_terreate_freetype_include_dir_candidate NAMES freetype/freetype.h
+    PATH_SUFFIXES freetype2 NO_CACHE)
+  find_library(_terreate_freetype_library_candidate NAMES freetype NO_CACHE)
+  if(_terreate_freetype_include_dir_candidate)
+    set(_terreate_freetype_include_dir "${_terreate_freetype_include_dir_candidate}")
+  endif()
+endif()
+if(_terreate_freetype_library_candidate)
+  set(_terreate_freetype_library "${_terreate_freetype_library_candidate}")
+endif()
+# Only the shared library is accepted: a static archive of that name is "not found".
+if(_terreate_freetype_library MATCHES "\\.a$")
+  set(_terreate_freetype_library "")
+endif()
+if(NOT "${_terreate_freetype_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_freetype_library}" STREQUAL "")
+  set(_terreate_freetype_parts "")
+  foreach(_terreate_freetype_part IN ITEMS MAJOR MINOR PATCH)
+    set(_terreate_freetype_part_value "")
+    if(EXISTS "${_terreate_freetype_include_dir}/freetype/freetype.h")
+      file(STRINGS "${_terreate_freetype_include_dir}/freetype/freetype.h"
+        _terreate_freetype_part_lines REGEX "^#[ \t]*define[ \t]+FREETYPE_${_terreate_freetype_part}[ \t]+[0-9]+")
+      if(_terreate_freetype_part_lines MATCHES "FREETYPE_${_terreate_freetype_part}[ \t]+([0-9]+)")
+        set(_terreate_freetype_part_value "${CMAKE_MATCH_1}")
+      endif()
+    endif()
+    list(APPEND _terreate_freetype_parts "${_terreate_freetype_part_value}")
+  endforeach()
+  unset(_terreate_freetype_part)
+  unset(_terreate_freetype_part_value)
+  unset(_terreate_freetype_part_lines)
+  if("" IN_LIST _terreate_freetype_parts)
+    set(_terreate_freetype_too_old TRUE)
+  else()
+    list(JOIN _terreate_freetype_parts "." _terreate_freetype_version)
+    if("${_terreate_freetype_version}" VERSION_LESS "${TERREATE_MINIMUM_FREETYPE_VERSION}")
+      set(_terreate_freetype_too_old TRUE)
+    endif()
+  endif()
+  unset(_terreate_freetype_parts)
+endif()
+# On by default only when Asset is on and a sufficient FreeType was found. Asking for it without
+# Asset, without FreeType or with a too old one is a configure error below, never a silent
+# correction (the default only stays OFF).
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_freetype_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_freetype_library}" STREQUAL "" AND NOT _terreate_freetype_too_old)
+  set(_terreate_adapter_asset_freetype_default ON)
+else()
+  set(_terreate_adapter_asset_freetype_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_freetype_too_old)
+    message(STATUS "AdapterAssetFreetype is off by default: found FreeType \"${_terreate_freetype_version}\" is older than ${TERREATE_MINIMUM_FREETYPE_VERSION} or has no readable version (see TERREATE_FREETYPE_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE
+  "Build the optional Terreate FreeType Adapter (opens TrueType/OpenType font faces from memory behind Asset's font contracts)"
+  ${_terreate_adapter_asset_freetype_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -1303,6 +1406,48 @@ if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
     INTERFACE_INCLUDE_DIRECTORIES "${_terreate_shaderc_include_dir}")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON requires "
+      "TERREATE_BUILD_ASSET=ON (the Adapter implements Asset's font contracts). "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF")
+  endif()
+  if(NOT "${_terreate_freetype_invalid_source}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON needs the root of a FreeType installation "
+      "(include/freetype2/freetype/freetype.h), but ${_terreate_freetype_invalid_source} "
+      "(${_terreate_freetype_root}) does not contain it. Fix it, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF")
+  endif()
+  if("${_terreate_freetype_include_dir}" STREQUAL "" OR "${_terreate_freetype_library}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON needs FreeType (include/freetype2/freetype/freetype.h "
+      "and the shared library libfreetype; a static libfreetype.a alone is not accepted), which was "
+      "not found (include directory: '${_terreate_freetype_include_dir}', library: "
+      "'${_terreate_freetype_library}'). Install it (Debian: libfreetype-dev), set "
+      "TERREATE_FREETYPE_DIR (or the environment variable FREETYPE_DIR) to its root, add its prefix "
+      "to CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF")
+  endif()
+  if(_terreate_freetype_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON requires FreeType "
+      "${TERREATE_MINIMUM_FREETYPE_VERSION} or newer, but the headers in "
+      "${_terreate_freetype_include_dir}/freetype have version '${_terreate_freetype_version}' "
+      "(empty: no readable FREETYPE_MAJOR/MINOR/PATCH): older releases are not supported. Point "
+      "TERREATE_FREETYPE_DIR (or FREETYPE_DIR) at a newer FreeType, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF")
+  endif()
+  message(STATUS "FreeType: ${_terreate_freetype_library} (headers ${_terreate_freetype_include_dir}; ${_terreate_freetype_version}, >= ${TERREATE_MINIMUM_FREETYPE_VERSION})")
+  # The imported target the Adapter links PRIVATELY. A static library exports a private link
+  # dependency as a link-only requirement, so the installed package defines the same target again
+  # (see TerreateConfig.cmake.in).
+  add_library(terreate_freetype_backend SHARED IMPORTED GLOBAL)
+  set_target_properties(terreate_freetype_backend PROPERTIES
+    IMPORTED_LOCATION "${_terreate_freetype_library}"
+    INTERFACE_INCLUDE_DIRECTORIES "${_terreate_freetype_include_dir}")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -1359,6 +1504,9 @@ if(TERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT)
 endif()
 if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
   add_subdirectory(adapters/graphics-shaderc)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+  add_subdirectory(adapters/asset-freetype)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -2355,6 +2503,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "adapter\\.graphics_shaderc: (assertion=FAIL|.*BLOCKED)")
   endif()
 
+  # #527: the FreeType Adapter opens in-memory fonts (the fixtures are built by the test itself, no
+  # file system, no display). CPU-only and deterministic. The test links the Adapter alone: FreeType
+  # is a private backend. The `FREETYPE_PROPERTIES` independence case sets the variable itself.
+  if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+    add_executable(terreate_adapter_asset_freetype_tests
+      tests/test_adapter_asset_freetype.cpp)
+    target_link_libraries(terreate_adapter_asset_freetype_tests PRIVATE
+      Terreate::AdapterAssetFreetype)
+    terreate_configure_target(terreate_adapter_asset_freetype_tests)
+    add_test(NAME adapter.asset_freetype COMMAND terreate_adapter_asset_freetype_tests)
+    set_tests_properties(adapter.asset_freetype PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_freetype: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_freetype: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -2684,6 +2847,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_SHADERC_DIR=${_terreate_shaderc_root}")
   endif()
+  # The FreeType root only when it was named; a default search is repeated by the child configure.
+  if(NOT "${_terreate_freetype_root}" STREQUAL "" AND NOT "${_terreate_freetype_library}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_FREETYPE_DIR=${_terreate_freetype_root}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -2820,6 +2988,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterGraphicsShadercTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+    export(TARGETS terreate_adapter_asset_freetype
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetFreetypeTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -2935,6 +3108,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
     install(EXPORT TerreateAdapterGraphicsShadercTargets
       FILE TerreateAdapterGraphicsShadercTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+    install(EXPORT TerreateAdapterAssetFreetypeTargets
+      FILE TerreateAdapterAssetFreetypeTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

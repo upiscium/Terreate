@@ -23,6 +23,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/asset_draco
   adapter/asset_meshopt
   adapter/asset_basisu
+  adapter/asset_freetype
   adapter/graphics_spirv_reflect
   adapter/graphics_shaderc
   integration/platform_graphics
@@ -44,6 +45,7 @@ set(TERREATE_BOUNDARY_ALLOW_adapter_asset_gltf_cgltf asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_draco asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_meshopt asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_basisu asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_freetype asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_spirv_reflect graphics core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_shaderc graphics core)
 # An Integration depends only on the public APIs of the components it connects.
@@ -66,7 +68,7 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 # Vulkan-Hpp and VMA are Graphics' stated public backend (the Graphics API exposes vk:: types
 # and a native escape hatch), so only Graphics' public headers carry them.
 set(TERREATE_BOUNDARY_THIRD_PARTY
-  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc cgltf stb)
+  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc freetype cgltf stb)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
@@ -109,7 +111,17 @@ set(TERREATE_BOUNDARY_TP_REGEX_shaderc "(^|/)shaderc/")
 set(TERREATE_BOUNDARY_TP_SRC_shaderc adapter/graphics_shaderc)
 set(TERREATE_BOUNDARY_TP_PUBLIC_shaderc "")
 
-set(TERREATE_BOUNDARY_TP_REGEX_cgltf "(^|/)cgltf\\.h$")
+# FreeType (#527) is the backend of the font Adapter. Its sources include FreeType in the DIRECT form,
+# `<ft2build.h>` and `<freetype/freetype.h>`, and never in the macro form `#include FT_FREETYPE_H`
+# (FreeType's documented alternative): this check only sees literal include paths, so a macro include
+# would be invisible to it and could leak FreeType unnoticed. The regex needs the directory (or the
+# exact `ft2build.h`), so the Adapter's own `terreate/adapter/asset_freetype/...` include does not
+# match it. Only the Adapter's private src/freetype_backend.hpp includes FreeType.
+set(TERREATE_BOUNDARY_TP_REGEX_freetype "(^|/)(ft2build\\.h$|freetype/)")
+set(TERREATE_BOUNDARY_TP_SRC_freetype adapter/asset_freetype)
+set(TERREATE_BOUNDARY_TP_PUBLIC_freetype "")
+
+set(TERREATE_BOUNDARY_TP_REGEX_cgltf"(^|/)cgltf\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)
 set(TERREATE_BOUNDARY_TP_PUBLIC_cgltf "")
 

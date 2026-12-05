@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR. They may come from CMake
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR and TERREATE_TEST_FREETYPE_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR and SHADERC_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR and FREETYPE_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -27,7 +27,8 @@ foreach(_terreate_test_input IN ITEMS
     "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
     "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
-    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR")
+    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR"
+    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -103,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -218,6 +219,14 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF)
   endif()
+  # The FreeType Adapter (#527) follows Asset; FreeType comes from the project devShell
+  # (FREETYPE_DIR) or the standard search. It is a compiled shared library the installed package
+  # finds again, never installs and never names by a build path.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -314,6 +323,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_basisu/transcoder.hpp")
       message(FATAL_ERROR "${name} install is missing the public Basis Universal Adapter transcoder header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_freetype/rasterizer.hpp")
+      message(FATAL_ERROR "${name} install is missing the public FreeType Adapter rasterizer header")
+    endif()
   else()
     file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
     if(_asset_adapter_dirs)
@@ -344,6 +356,27 @@ function(terreate_package_configure_and_install name platform graphics)
   file(GLOB_RECURSE _installed_shaderc_files "${_prefix}/*libshaderc*" "${_prefix}/*/shaderc.h" "${_prefix}/*/shaderc.hpp")
   if(_installed_shaderc_files)
     message(FATAL_ERROR "${name} install contains shaderc files: ${_installed_shaderc_files}")
+  endif()
+  # FreeType (#527) is a compiled library the Adapter links: its headers and libraries are not
+  # installed by Terreate, and no public header includes them. (The Adapter's own names contain
+  # `freetype`, so the check is for FreeType's file names and directories, not for the word.)
+  if(EXISTS "${_prefix}/include/freetype" OR EXISTS "${_prefix}/include/freetype2" OR
+     EXISTS "${_prefix}/include/ft2build.h")
+    message(FATAL_ERROR "${name} install contains FreeType headers")
+  endif()
+  file(GLOB_RECURSE _installed_freetype_files "${_prefix}/*libfreetype*" "${_prefix}/*/ft2build.h"
+    "${_prefix}/*/freetype/freetype.h" "${_prefix}/*/FreetypeConfig.cmake")
+  if(_installed_freetype_files)
+    message(FATAL_ERROR "${name} install contains FreeType files: ${_installed_freetype_files}")
+  endif()
+  # The build's FreeType (its library and its include directory), as the configure step printed them
+  # ("FreeType: <library> (headers <dir>; ...)"), must appear in no package file below.
+  set(_build_freetype_paths)
+  if(_configure_output MATCHES "FreeType: ([^ \n]+) \\(headers ([^;\n]+);")
+    list(APPEND _build_freetype_paths "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+  endif()
+  if(_asset AND NOT _build_freetype_paths)
+    message(FATAL_ERROR "${name} fixture configure did not report the FreeType it used")
   endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
   # named by the package: no stb header in the install tree, and no package file that refers
@@ -395,6 +428,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]shaderc/")
       message(FATAL_ERROR "${name} public header includes a shaderc header: ${_installed_header}")
+    endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*([<\"](ft2build\\.h|freetype/)|FT_[A-Z0-9_]+_H)")
+      message(FATAL_ERROR "${name} public header includes a FreeType header: ${_installed_header}")
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
@@ -454,6 +490,22 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "libshaderc[a-z_]*\\.(a|so)")
       message(FATAL_ERROR
         "${name} package file names a shaderc library file: ${_installed_cmake_file}")
+    endif()
+    # FreeType is found again by the consumer the same way: the package may name the imported target
+    # terreate_freetype_backend, never the build's FreeType paths (the root the test named, the
+    # library or the include directory the build used) nor a FreeType library file.
+    foreach(_build_freetype_path IN LISTS _build_freetype_paths TERREATE_TEST_FREETYPE_DIR)
+      if(NOT "${_build_freetype_path}" STREQUAL "")
+        string(FIND "${_installed_cmake_contents}" "${_build_freetype_path}" _freetype_build_path)
+        if(NOT _freetype_build_path EQUAL -1)
+          message(FATAL_ERROR
+            "${name} package file refers to the build's FreeType (${_build_freetype_path}): ${_installed_cmake_file}")
+        endif()
+      endif()
+    endforeach()
+    if("${_installed_cmake_contents}" MATCHES "libfreetype[a-z_0-9.]*\\.(a|so)")
+      message(FATAL_ERROR
+        "${name} package file names a FreeType library file: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -3043,6 +3095,50 @@ foreach(_shaderc_prefix_name IN ITEMS graphics_only all_components)
     "package\\.adapter_graphics_shaderc: shaderc=PASS")
 endforeach()
 
+# The installed FreeType Adapter (#527): a consumer that links only the Adapter refuses bytes that
+# only look like a WOFF container with the Adapter's own error and names the container with
+# inspectFontContainer. That needs the installed archive and an initialized FreeType, which the
+# consumer's configure finds again (the environment variable FREETYPE_DIR or the standard search);
+# no consumer source includes a FreeType header, and none of FreeType's names is visible.
+set(_freetype_source [=[
+#include <terreate/adapter/asset_freetype/rasterizer.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdio>
+
+#if defined(FT_FREETYPE_H) || defined(FT_FREETYPE_H_) || defined(FREETYPE_MAJOR) || \
+    defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the Adapter's header must not expose FreeType, Vulkan or GLFW"
+#endif
+
+// FT_Face is a FreeType typedef: this fails to compile if the Adapter's headers declared it.
+struct FT_Face {};
+
+namespace ft = terreate::adapter::asset_freetype;
+
+int main() {
+  const std::array<std::byte, 4> garbage{std::byte{'w'}, std::byte{'O'}, std::byte{'F'},
+                                         std::byte{'F'}};
+  terreate::asset::FontSource source;
+  source.bytes = terreate::asset::ByteView{garbage.data(), garbage.size()};
+  const auto opened = ft::FontRasterizer::open(source, ft::FontOpenOptions{.id = {1}});
+  if (opened ||
+      opened.error().code() != ft::make_error_code(ft::FreetypeError::unsupported_container))
+    return 1;
+  const auto container = ft::inspectFontContainer(source.bytes);
+  if (!container || container->container != terreate::asset::FontContainer::woff)
+    return 2;
+  std::puts("package.adapter_asset_freetype: freetype=PASS");
+  return 0;
+}
+]=])
+foreach(_freetype_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(freetype_${_freetype_prefix_name}_runtime
+    "${${_freetype_prefix_name}_PREFIX}" AdapterAssetFreetype "${_freetype_source}"
+    "package\\.adapter_asset_freetype: freetype=PASS")
+endforeach()
+
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
 set(_core_isolation_build
@@ -3283,7 +3379,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "core_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT"
                                 "platform_only;AdapterGraphicsSpirvReflect;ADAPTER_GRAPHICS_SPIRV_REFLECT"
                                 "core_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC"
-                                "platform_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC")
+                                "platform_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC"
+                                "core_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
+                                "platform_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
+                                "graphics_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -3341,7 +3440,7 @@ terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -4302,12 +4401,261 @@ if(NOT _shaderc_old_optional_result EQUAL 0)
     "an optional shaderc Adapter with an old shaderc failed configuration\n${_shaderc_old_optional_output}")
 endif()
 
+# 14. The FreeType Adapter (#527) receives Asset (and Core through it) and FreeType, which the package
+#     finds for this request only: no Vulkan, no GLFW, no Graphics, no Platform, no Integration, no
+#     other Adapter, and no FreeType include directory, definition or option in its usage requirements.
+#     The consumer finds FreeType in three ways: the root the build named (the cache variable
+#     TERREATE_FREETYPE_DIR, when the test was given one or the environment names one), the environment
+#     variable only (as the devShell sets it), and the standard search alone (no root named at all,
+#     the root on CMAKE_PREFIX_PATH instead, like Debian's libfreetype-dev).
+set(_freetype_named_root "")
+if(DEFINED ENV{FREETYPE_DIR} AND NOT "$ENV{FREETYPE_DIR}" STREQUAL "")
+  set(_freetype_named_root "$ENV{FREETYPE_DIR}")
+endif()
+set(_freetype_isolation_body [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetFreetype
+                         terreate_freetype_backend)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a FreeType Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                             Terreate::AdapterGraphicsShaderc terreate_shaderc_backend
+                             SPIRV-Tools-static draco::draco draco::draco_static
+                             meshoptimizer::meshoptimizer glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a FreeType Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetFreetype INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_freetype_backend>")
+  message(FATAL_ERROR "the FreeType Adapter must link Asset and a link-only FreeType: ${_links}")
+endif()
+get_target_property(_backend_includes terreate_freetype_backend INTERFACE_INCLUDE_DIRECTORIES)
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetFreetype ${_property})
+  if(_value AND NOT _value MATCHES "NOTFOUND")
+    foreach(_backend_include IN LISTS _backend_includes)
+      string(FIND "${_value}" "${_backend_include}" _position)
+      if(NOT _position EQUAL -1)
+        message(FATAL_ERROR "FreeType leaked into the Adapter's ${_property}: ${_value}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_freetype/rasterizer.hpp>\nint main() { terreate::asset::FontSource source; return terreate::adapter::asset_freetype::FontRasterizer::open(source, {}) ? 1 : 0; }\n")
+add_executable(freetype_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(freetype_isolation PRIVATE Terreate::AdapterAssetFreetype)
+set_target_properties(freetype_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=])
+set(_freetype_isolation_cases)
+foreach(_freetype_isolation_prefix_name IN ITEMS asset_only all_components)
+  # Whatever the environment gives (the devShell's FREETYPE_DIR, or nothing and a standard install).
+  list(APPEND _freetype_isolation_cases "${_freetype_isolation_prefix_name}|environment|")
+  if(NOT "${_freetype_named_root}" STREQUAL "")
+    # The cache variable names the root (it beats the environment variable).
+    list(APPEND _freetype_isolation_cases
+      "${_freetype_isolation_prefix_name}|named|set(TERREATE_FREETYPE_DIR \"${_freetype_named_root}\" CACHE PATH \"\" FORCE)\n")
+    # No root named at all: the standard search, which finds the same installation through the prefix
+    # path. (The environment variable is removed for this configure only.)
+    list(APPEND _freetype_isolation_cases
+      "${_freetype_isolation_prefix_name}|search|list(APPEND CMAKE_PREFIX_PATH \"${_freetype_named_root}\")\n")
+  endif()
+endforeach()
+foreach(_freetype_isolation_case IN LISTS _freetype_isolation_cases)
+  string(REPLACE "|" ";" _freetype_isolation_fields "${_freetype_isolation_case}")
+  list(GET _freetype_isolation_fields 0 _freetype_isolation_prefix_name)
+  list(GET _freetype_isolation_fields 1 _freetype_isolation_mode)
+  string(REGEX REPLACE "^[^|]*\\|[^|]*\\|" "" _freetype_isolation_prelude "${_freetype_isolation_case}")
+  if(_freetype_isolation_mode STREQUAL "search")
+    unset(ENV{FREETYPE_DIR})
+  endif()
+  terreate_configure_consumer("freetype-isolation-${_freetype_isolation_prefix_name}-${_freetype_isolation_mode}"
+    "${${_freetype_isolation_prefix_name}_PREFIX}"
+    "${_freetype_isolation_prelude}${_freetype_isolation_body}"
+    _freetype_isolation_result _freetype_isolation_output)
+  if(_freetype_isolation_mode STREQUAL "search")
+    set(ENV{FREETYPE_DIR} "${_freetype_named_root}")
+  endif()
+  if(NOT _freetype_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_freetype_isolation_prefix_name} (${_freetype_isolation_mode}) FreeType Adapter consumer needed more than Asset and FreeType\n"
+      "${_freetype_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/freetype-isolation-${_freetype_isolation_prefix_name}-${_freetype_isolation_mode}-build"
+    RESULT_VARIABLE _freetype_isolation_build_result
+    OUTPUT_VARIABLE _freetype_isolation_build_output
+    ERROR_VARIABLE _freetype_isolation_build_error)
+  if(NOT _freetype_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_freetype_isolation_prefix_name} (${_freetype_isolation_mode}) FreeType Adapter consumer failed to build\n"
+      "${_freetype_isolation_build_output}\n${_freetype_isolation_build_error}")
+  endif()
+endforeach()
+# An Asset-only request works without FreeType: the package never searches for it, so a root that holds
+# nothing is harmless, and neither the FreeType target nor the Adapter appears. The same request with
+# FreeType hidden from the environment finds the same.
+foreach(_freetype_hidden IN ITEMS visible hidden)
+  if(_freetype_hidden STREQUAL "hidden")
+    unset(ENV{FREETYPE_DIR})
+  endif()
+  terreate_configure_consumer(no-freetype-without-the-adapter-${_freetype_hidden}
+    "${asset_only_PREFIX}" [=[
+set(TERREATE_FREETYPE_DIR "${TERREATE_TEST_PREFIX}/no-such-freetype" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset)
+if(NOT TARGET Terreate::Asset OR TARGET terreate_freetype_backend OR
+   TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR "an Asset request reached FreeType")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp" "int main() { return 0; }\n")
+add_executable(asset_only_consumer "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(asset_only_consumer PRIVATE Terreate::Asset)
+set_target_properties(asset_only_consumer PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _no_freetype_result _no_freetype_output)
+  if(_freetype_hidden STREQUAL "hidden" AND NOT "${_freetype_named_root}" STREQUAL "")
+    set(ENV{FREETYPE_DIR} "${_freetype_named_root}")
+  endif()
+  if(NOT _no_freetype_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset request (FreeType ${_freetype_hidden}) reached FreeType\n${_no_freetype_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/no-freetype-without-the-adapter-${_freetype_hidden}-build"
+    RESULT_VARIABLE _no_freetype_build_result
+    OUTPUT_VARIABLE _no_freetype_build_output
+    ERROR_VARIABLE _no_freetype_build_error)
+  if(NOT _no_freetype_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset-only consumer (FreeType ${_freetype_hidden}) failed to build\n"
+      "${_no_freetype_build_output}\n${_no_freetype_build_error}")
+  endif()
+endforeach()
+# A request for every component except the FreeType Adapter never searches for FreeType either.
+terreate_configure_consumer(no-freetype-in-the-full-request "${all_components_PREFIX}" [=[
+set(TERREATE_FREETYPE_DIR "${TERREATE_TEST_PREFIX}/no-such-freetype" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+if(TARGET terreate_freetype_backend OR TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR "a request without the FreeType Adapter reached FreeType")
+endif()
+]=] _no_freetype_full_result _no_freetype_full_output)
+if(NOT _no_freetype_full_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the FreeType Adapter reached FreeType\n${_no_freetype_full_output}")
+endif()
+# With FreeType unfindable an optional FreeType Adapter leaves Core usable, and a required one names
+# FreeType in the failure.
+terreate_configure_consumer(freetype-optional "${all_components_PREFIX}" [=[
+set(TERREATE_FREETYPE_DIR "${TERREATE_TEST_PREFIX}/no-such-freetype" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetFreetype)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetFreetype_FOUND OR TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR "an optional FreeType Adapter without FreeType changed Core resolution")
+endif()
+]=] _freetype_optional_result _freetype_optional_output)
+if(NOT _freetype_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional FreeType Adapter without FreeType failed configuration\n${_freetype_optional_output}")
+endif()
+terreate_configure_consumer(freetype-required-missing "${all_components_PREFIX}" [=[
+set(TERREATE_FREETYPE_DIR "${TERREATE_TEST_PREFIX}/no-such-freetype" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)
+]=] _freetype_required_result _freetype_required_output)
+if(_freetype_required_result EQUAL 0)
+  message(FATAL_ERROR "a required FreeType Adapter without FreeType unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _freetype_required_flat "${_freetype_required_output}")
+if(NOT _freetype_required_flat MATCHES "FreeType .*was not found")
+  message(FATAL_ERROR
+    "the failure of a required FreeType Adapter does not name FreeType\n${_freetype_required_output}")
+endif()
+
+# The installed config also rejects a FreeType whose header says a release below the minimum, and a
+# tree that holds only a static archive. Tiny fake installations stand in for them: a required request
+# fails naming what is required (or what was not found), an optional one leaves Core usable.
+function(terreate_package_fake_freetype root major minor patch library)
+  file(MAKE_DIRECTORY "${root}/include/freetype2/freetype" "${root}/lib")
+  file(WRITE "${root}/include/freetype2/ft2build.h" "// fake\n")
+  file(WRITE "${root}/include/freetype2/freetype/freetype.h"
+    "#define FREETYPE_MAJOR ${major}\n#define FREETYPE_MINOR ${minor}\n#define FREETYPE_PATCH ${patch}\n")
+  file(WRITE "${root}/lib/${library}" "fake\n")
+endfunction()
+set(_freetype_old_dir "${_terreate_package_root}/fake-freetype-old")
+terreate_package_fake_freetype("${_freetype_old_dir}" 2 13 2 libfreetype.so)
+set(_freetype_static_dir "${_terreate_package_root}/fake-freetype-static")
+terreate_package_fake_freetype("${_freetype_static_dir}" 2 14 0 libfreetype.a)
+terreate_configure_consumer(freetype-old-required "${all_components_PREFIX}" "
+set(TERREATE_FREETYPE_DIR \"${_freetype_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)
+" _freetype_old_required_result _freetype_old_required_output)
+if(_freetype_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required FreeType Adapter with an old FreeType unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _freetype_old_required_flat "${_freetype_old_required_output}")
+if(NOT _freetype_old_required_flat MATCHES
+   "requires FreeType 2\\.13\\.3 or newer .*older releases are not supported")
+  message(FATAL_ERROR
+    "the failure with an old FreeType does not name what is required\n${_freetype_old_required_output}")
+endif()
+terreate_configure_consumer(freetype-old-optional "${all_components_PREFIX}" "
+set(TERREATE_FREETYPE_DIR \"${_freetype_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetFreetype)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetFreetype_FOUND OR TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR \"an optional FreeType Adapter with an old FreeType was accepted\")
+endif()
+" _freetype_old_optional_result _freetype_old_optional_output)
+if(NOT _freetype_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional FreeType Adapter with an old FreeType failed configuration\n${_freetype_old_optional_output}")
+endif()
+terreate_configure_consumer(freetype-static-required "${all_components_PREFIX}" "
+set(TERREATE_FREETYPE_DIR \"${_freetype_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)
+" _freetype_static_required_result _freetype_static_required_output)
+if(_freetype_static_required_result EQUAL 0)
+  message(FATAL_ERROR "a required FreeType Adapter with a static-only FreeType unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _freetype_static_required_flat "${_freetype_static_required_output}")
+if(NOT _freetype_static_required_flat MATCHES "FreeType .*was not found")
+  message(FATAL_ERROR
+    "the failure with a static-only FreeType does not say it was not found\n${_freetype_static_required_output}")
+endif()
+terreate_configure_consumer(freetype-static-optional "${all_components_PREFIX}" "
+set(TERREATE_FREETYPE_DIR \"${_freetype_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetFreetype)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetFreetype_FOUND OR TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR \"an optional FreeType Adapter with a static-only FreeType was accepted\")
+endif()
+" _freetype_static_optional_result _freetype_static_optional_output)
+if(NOT _freetype_static_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional FreeType Adapter with a static-only FreeType failed configuration\n${_freetype_static_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
@@ -4363,6 +4711,24 @@ foreach(_target IN ITEMS Terreate::AdapterAssetImageStb Terreate::AdapterAssetGl
     message(FATAL_ERROR "${_target} must link exactly Asset (the Adapters do not link each other): ${_links}")
   endif()
 endforeach()
+# The same for FreeType: only its Adapter links it, as a link-only requirement beside Asset, and no
+# other component or Adapter does.
+foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                         Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                         Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                         Terreate::AdapterGraphicsShaderc)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "[Ff]ree[Tt]ype")
+    message(FATAL_ERROR "${_target} links FreeType or the FreeType Adapter: ${_links}")
+  endif()
+endforeach()
+get_target_property(_freetype_links Terreate::AdapterAssetFreetype INTERFACE_LINK_LIBRARIES)
+if(NOT "${_freetype_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_freetype_backend>")
+  message(FATAL_ERROR
+    "the FreeType Adapter must link Asset and a link-only FreeType: ${_freetype_links}")
+endif()
 ]=] _no_link_adapter_result _no_link_adapter_output)
 if(NOT _no_link_adapter_result EQUAL 0)
   message(FATAL_ERROR "a component links an Adapter\n${_no_link_adapter_output}")

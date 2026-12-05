@@ -100,6 +100,14 @@
             name = "shaderc-root";
             paths = [ pkgs.shaderc.dev pkgs.shaderc.lib ];
           }}";
+          # The root of a FreeType installation (the dev output with the headers, include/freetype2,
+          # and the lib output with libfreetype.so are joined into one tree); read by the
+          # AdapterAssetFreetype configure step. FreeType (FTL) is a compiled shared library that is
+          # not bundled, so the installed package needs it again.
+          FREETYPE_DIR = "${pkgs.symlinkJoin {
+            name = "freetype-root";
+            paths = [ pkgs.freetype.dev pkgs.freetype ];
+          }}";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -156,6 +164,10 @@
             spirv-tools
             spirv-tools.dev
             spirv-cross
+
+            # FreeType (FTL): the backend of the optional AdapterAssetFreetype component (#527).
+            freetype
+            freetype.dev
 
             # GLFW/Vulkan window-system development headers and libraries.
             wayland
