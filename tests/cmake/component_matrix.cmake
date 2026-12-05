@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and (when it was named, not found by a search) TERREATE_TEST_SHADERC_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and (when it was named, not found by a search) TERREATE_TEST_SHADERC_DIR and TERREATE_TEST_FREETYPE_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR and SHADERC_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR and FREETYPE_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -27,7 +27,8 @@ foreach(_terreate_test_input IN ITEMS
     "BASISU_DIR;TERREATE_TEST_BASISU_DIR"
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
     "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
-    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR")
+    "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR"
+    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -56,7 +57,7 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # DEFAULT_OPTION. `ARGV13` and `ARGV14` do the same for the Draco Adapter (#475). `ARGV15` and
 # `ARGV16` do the same for the meshoptimizer Adapter (#476). `ARGV17` and `ARGV18` do the
 # same for the Basis Universal Adapter (#325). `ARGV19` and `ARGV20` do the same for the SPIR-V
-# reflection Adapter (#262). `ARGV21` and `ARGV22` do the same for the shaderc Adapter (#521).
+# reflection Adapter (#262). `ARGV21` and `ARGV22` do the same for the shaderc Adapter (#521). `ARGV23` and `ARGV24` do the same for the FreeType Adapter (#527).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -132,6 +133,12 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV21}" STREQUAL "")
     set(_expect_shaderc "${ARGV21}")
   endif()
+  # Off unless the case says otherwise: it needs FreeType and compiles the Adapter; the FreeType cases
+  # below ask for it.
+  set(_expect_freetype OFF)
+  if(NOT "${ARGV23}" STREQUAL "")
+    set(_expect_freetype "${ARGV23}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -162,6 +169,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_ASSET_BASISU=${_expect_basisu}"
     "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}"
     "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SHADERC=${_expect_shaderc}"
+    "-DTERREATE_EXPECT_ADAPTER_ASSET_FREETYPE=${_expect_freetype}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
@@ -188,6 +196,10 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV22}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command
       "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=${_expect_shaderc}")
+  endif()
+  if(NOT "${ARGV24}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command
+      "-DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=${_expect_freetype}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -1472,3 +1484,146 @@ terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_old_shaderc_environ
 terreate_matrix_expect_shaderc_adapter_error(shaderc_adapter_static_only_shaderc ON
   "needs shaderc .* which was not found"
   "-DTERREATE_SHADERC_DIR=${_fake_shaderc_static}")
+
+# The FreeType Adapter (#527): its build input is a FreeType installation (the headers below
+# include/freetype2 and the shared library), named by FREETYPE_DIR in the project devShell and found
+# by the standard search elsewhere (Debian's libfreetype-dev); the matrix never fetches anything.
+# FreeType is linked privately, so the cases also check that the Adapter links Asset (and FreeType)
+# only and that no other component sees FreeType. The expectation of this Adapter is ARGV23 and its
+# DEFAULT_OPTION ARGV24 (see above for the leading positions); this wrapper names only what the cases
+# below vary. The consumer program of the matrix project is built (compiled and linked), not run.
+function(terreate_matrix_freetype_case name component core platform graphics asset extra expect
+         default_option)
+  terreate_matrix_case("${name}" "${component}" "${core}" "${platform}" "${graphics}"
+    "" "${extra}" "${asset}" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "${expect}"
+    "${default_option}")
+endfunction()
+
+# Core and Asset only (no Graphics, no Platform).
+terreate_matrix_freetype_case(adapter_asset_freetype AdapterAssetFreetype ON OFF OFF ON "" ON "")
+# With Platform and Graphics too.
+terreate_matrix_freetype_case(adapter_asset_freetype_full AdapterAssetFreetype ON ON ON ON "" ON "")
+# Isolation: a consumer of Asset alone, or of Graphics, in a build that also holds the Adapter links
+# no FreeType (the matrix project checks the link properties of every other target).
+terreate_matrix_freetype_case(freetype_adapter_asset_only_consumer Asset ON OFF OFF ON "" ON "")
+terreate_matrix_freetype_case(freetype_adapter_graphics_consumer Graphics ON OFF ON ON "" ON "")
+# The default of the option follows Asset and the presence of FreeType: ON with both, OFF without.
+terreate_matrix_freetype_case(freetype_adapter_default_on AdapterAssetFreetype
+  ON OFF OFF ON "" ON DEFAULT_OPTION)
+terreate_matrix_freetype_case(freetype_adapter_default_without_asset Core
+  ON OFF OFF OFF "" OFF DEFAULT_OPTION)
+terreate_matrix_freetype_case(freetype_adapter_default_without_freetype Asset
+  ON OFF OFF ON "-DTERREATE_FREETYPE_DIR=${_terreate_matrix_root}/no-such-freetype"
+  OFF DEFAULT_OPTION)
+
+# FreeType installations that cannot be used. Fakes: the configure step stops before anything is
+# compiled. `old` holds a header that says 2.13.2 (one patch release below the minimum) and a shared
+# library, `static` holds only a static archive (and a header that is new enough), `good` is
+# sufficient on paper and is used only where a case fails before the build.
+function(terreate_matrix_fake_freetype root major minor patch library)
+  file(MAKE_DIRECTORY "${root}/include/freetype2/freetype" "${root}/lib")
+  file(WRITE "${root}/include/freetype2/ft2build.h" "// fake\n")
+  file(WRITE "${root}/include/freetype2/freetype/freetype.h"
+    "#define FREETYPE_MAJOR ${major}\n#define FREETYPE_MINOR ${minor}\n#define FREETYPE_PATCH ${patch}\n")
+  file(WRITE "${root}/lib/${library}" "fake\n")
+endfunction()
+set(_fake_freetype_old "${_terreate_matrix_root}/fake-freetype-old")
+terreate_matrix_fake_freetype("${_fake_freetype_old}" 2 13 2 libfreetype.so)
+set(_fake_freetype_static "${_terreate_matrix_root}/fake-freetype-static")
+terreate_matrix_fake_freetype("${_fake_freetype_static}" 2 14 0 libfreetype.a)
+set(_fake_freetype_good "${_terreate_matrix_root}/fake-freetype-good")
+terreate_matrix_fake_freetype("${_fake_freetype_good}" 2 13 3 libfreetype.so)
+terreate_matrix_freetype_case(freetype_adapter_default_with_old_freetype Asset
+  ON OFF OFF ON "-DTERREATE_FREETYPE_DIR=${_fake_freetype_old}" OFF DEFAULT_OPTION)
+terreate_matrix_freetype_case(freetype_adapter_default_with_static_only_freetype Asset
+  ON OFF OFF ON "-DTERREATE_FREETYPE_DIR=${_fake_freetype_static}" OFF DEFAULT_OPTION)
+terreate_matrix_freetype_case(freetype_adapter_default_with_wrong_directory Asset
+  ON OFF OFF ON "-DTERREATE_FREETYPE_DIR=${_terreate_matrix_root}/no-such-freetype"
+  OFF DEFAULT_OPTION)
+
+# The diagnostics of an unsatisfiable FreeType Adapter request name what is missing. `asset` is
+# whether Asset is built.
+function(terreate_matrix_expect_freetype_adapter_error name asset expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME) or -D definitions.
+  set(_environment)
+  set(_definitions)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _definitions "${_extra}")
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=${asset}
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON
+    ${_definitions})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable FreeType Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_without_asset OFF
+  "TERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON requires TERREATE_BUILD_ASSET=ON")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_without_freetype ON
+  "needs the root of a FreeType installation .* but TERREATE_FREETYPE_DIR .* does not contain it"
+  "-DTERREATE_FREETYPE_DIR=${_terreate_matrix_root}/no-such-freetype")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_bad_environment ON
+  "needs the root of a FreeType installation .* but FREETYPE_DIR .* does not contain it"
+  "FREETYPE_DIR=${_terreate_matrix_root}/no-such-freetype")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_old_freetype ON
+  "requires FreeType 2\\.13\\.3 or newer, but .*version '2\\.13\\.2'"
+  "-DTERREATE_FREETYPE_DIR=${_fake_freetype_old}")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_old_freetype_environment ON
+  "requires FreeType 2\\.13\\.3 or newer, but .*version '2\\.13\\.2'"
+  "FREETYPE_DIR=${_fake_freetype_old}")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_static_only_freetype ON
+  "needs FreeType .*which was not found"
+  "-DTERREATE_FREETYPE_DIR=${_fake_freetype_static}")
+# The first value that is set decides: the cache variable beats the environment variable, in both
+# directions (a bad cache value is not rescued by a good environment value, and a too old cache value
+# is not replaced by a good one).
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_cache_beats_environment_missing ON
+  "but TERREATE_FREETYPE_DIR .* does not contain it"
+  "-DTERREATE_FREETYPE_DIR=${_terreate_matrix_root}/no-such-freetype"
+  "FREETYPE_DIR=${_fake_freetype_good}")
+terreate_matrix_expect_freetype_adapter_error(freetype_adapter_cache_beats_environment_old ON
+  "requires FreeType 2\\.13\\.3 or newer, but .*version '2\\.13\\.2'"
+  "-DTERREATE_FREETYPE_DIR=${_fake_freetype_old}"
+  "FREETYPE_DIR=${_fake_freetype_good}")

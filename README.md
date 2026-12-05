@@ -22,6 +22,11 @@ The changelog is `CHANGELOG.md`; releases follow `docs/development/release.md`.
 Terreate is released under the BSD 3-Clause License: see `LICENSE`. The installed package carries it in the
 documentation directory (`share/doc/Terreate`).
 
+The optional FreeType Adapter (`AdapterAssetFreetype`) uses FreeType under the **FreeType License (FTL)**, not the GPL option. FreeType
+is not bundled or installed by Terreate. **If you distribute a binary that contains FreeType, the FTL requires you to credit it in your
+documentation**, for example: "Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights
+reserved." See [FreeType Adapter](docs/architecture/asset_freetype.md).
+
 ## Development shell
 
 Enter the pinned project environment before configuring:
@@ -267,6 +272,17 @@ minimum, found by itself) or `TERREATE_SHADERC_DIR` / `SHADERC_DIR` (the devShel
 may compile from several threads (shaderc documents it). Its option, `TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC`, is on by default
 only when `TERREATE_BUILD_GRAPHICS` is on and a sufficient shaderc is found; request it with
 `find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)`, which imports Graphics, Core and shaderc.
+
+The FreeType Adapter (#527, part 1), `Terreate::AdapterAssetFreetype`, opens one face of an in-memory TrueType or OpenType font
+(`terreate::adapter::asset_freetype::FontRasterizer::open`) and returns it as a validated `asset::FontFace` (metrics, names, Unicode
+coverage, flags; see [FreeType Adapter](docs/architecture/asset_freetype.md)). WOFF and WOFF2 are refused (supply a decompressed
+sfnt), only scalable faces are opened, and every limit is explicit. **FreeType is not sandboxed and has no time bound: this is a baseline
+decoder, so process untrusted fonts in a separate restricted process.** FreeType is a private backend (no public header includes it), is
+**not bundled**, and is found by files: `libfreetype-dev` on Debian 13 (2.13.3, the minimum, found by itself) or `TERREATE_FREETYPE_DIR` /
+`FREETYPE_DIR` (the devShell sets it, FreeType 2.14.3); only the shared library is accepted. Its option,
+`TERREATE_BUILD_ADAPTER_ASSET_FREETYPE`, is on by default only when `TERREATE_BUILD_ASSET` is on and a sufficient FreeType is found; request
+it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)`, which imports Asset, Core and FreeType (an Asset-only consumer needs
+no FreeType). Glyph metrics and rasterization follow in later parts.
 
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and

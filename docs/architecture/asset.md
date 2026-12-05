@@ -1497,7 +1497,8 @@ skips unknown chain entries.
 
 - **#527 (font parsing and rasterization)** takes a `FontSource` (borrowed bytes) and returns a `FontFace` and
   `GlyphMetrics`; backend facts go into `custom`. It validates what it builds with the functions above and appends
-  its own errors to its own category. Nothing here depends on FreeType or any other library.
+  its own errors to its own category. Nothing here depends on FreeType or any other library. Its first part, opening a
+  face into a `FontFace`, is the optional [FreeType Adapter](asset_freetype.md).
 - **#301 (text shaping)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.

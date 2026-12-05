@@ -422,6 +422,70 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
+# The FreeType Adapter (#527): present exactly when expected. Its public dependency is Asset (Core
+# comes through it), never Graphics or Platform. FreeType is linked privately through the imported
+# target terreate_freetype_backend, which a static library exports as a link-only requirement (so a
+# consumer's link finds it) and which appears in no public include directory, definition or option:
+# no consumer compiles against a FreeType header.
+if(TERREATE_EXPECT_ADAPTER_ASSET_FREETYPE)
+  if(NOT TARGET Terreate::AdapterAssetFreetype)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetFreetype")
+  endif()
+  get_target_property(_freetype_links terreate_adapter_asset_freetype LINK_LIBRARIES)
+  if(NOT "${_freetype_links}" STREQUAL "Terreate::Asset;terreate_freetype_backend")
+    message(FATAL_ERROR
+      "the FreeType Adapter must link exactly Asset publicly and FreeType privately in "
+      "LINK_LIBRARIES: ${_freetype_links}")
+  endif()
+  get_target_property(_freetype_interface_links terreate_adapter_asset_freetype
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_freetype_interface_links}" STREQUAL
+     "Terreate::Asset;$<LINK_ONLY:terreate_freetype_backend>")
+    message(FATAL_ERROR
+      "the FreeType Adapter must expose exactly Asset and a link-only FreeType in "
+      "INTERFACE_LINK_LIBRARIES: ${_freetype_interface_links}")
+  endif()
+  get_target_property(_freetype_backend_includes terreate_freetype_backend INTERFACE_INCLUDE_DIRECTORIES)
+  get_target_property(_freetype_backend_library terreate_freetype_backend IMPORTED_LOCATION)
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_freetype_interface terreate_adapter_asset_freetype ${_interface_property})
+    set(_freetype_leaked FALSE)
+    foreach(_freetype_path IN ITEMS "${_freetype_backend_includes}" "${_freetype_backend_library}")
+      if(NOT "${_freetype_path}" STREQUAL "" AND NOT "${_freetype_interface}" STREQUAL "" AND
+         NOT "${_freetype_interface}" MATCHES "NOTFOUND")
+        string(FIND "${_freetype_interface}" "${_freetype_path}" _freetype_position)
+        if(NOT _freetype_position EQUAL -1)
+          set(_freetype_leaked TRUE)
+        endif()
+      endif()
+    endforeach()
+    if(_freetype_leaked OR "${_freetype_interface}" MATCHES "libfreetype|freetype2|FT2_BUILD")
+      message(FATAL_ERROR
+        "FreeType leaked into the public ${_interface_property} of the Adapter: ${_freetype_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetFreetype)
+  message(FATAL_ERROR "disabled component unexpectedly created Terreate::AdapterAssetFreetype")
+endif()
+# Nothing else receives FreeType, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
+    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Ff]ree[Tt]ype")
+        message(FATAL_ERROR
+          "${_other_target} must not link FreeType or the FreeType Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
 # Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
 foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
     terreate_integration_platform_graphics terreate_integration_asset_graphics
@@ -534,7 +598,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc)$")
+if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -785,6 +849,54 @@ int main() {
                          terreate::graphics::ShaderCompileError::unsupported_language)
              ? 0
              : 1;
+}
+]=])
+elseif(_component STREQUAL "AdapterAssetFreetype")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, that the
+  # consumer sees no FreeType (neither the macro form FT_FREETYPE_H nor FREETYPE_MAJOR nor FT_Face),
+  # no Graphics and no GLFW through them, and (by linking) that the Adapter's archive finds FreeType
+  # at link time. The program (built here, run by nothing in the matrix) refuses garbage bytes that
+  # only look like a WOFF container with the Adapter's own error, which needs an initialized FreeType.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_freetype/rasterizer.hpp>
+
+#include <array>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+#if defined(FT_FREETYPE_H) || defined(FREETYPE_MAJOR) || \
+    defined(FT_FREETYPE_H_) || defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the FreeType Adapter must not expose FreeType, Vulkan or GLFW"
+#endif
+
+// FT_Face is a typedef of FreeType: declaring a struct of that name at global scope fails to compile
+// when the Adapter's public headers declared it.
+struct FT_Face {};
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_freetype::FontRasterizer::open(
+        std::declval<const terreate::asset::FontSource &>(),
+        std::declval<const terreate::adapter::asset_freetype::FontOpenOptions &>())),
+    terreate::Result<terreate::adapter::asset_freetype::FontRasterizer>>);
+
+int main() {
+  const std::array<std::byte, 4> garbage{std::byte{'w'}, std::byte{'O'}, std::byte{'F'},
+                                         std::byte{'F'}};
+  terreate::asset::FontSource source;
+  source.bytes = terreate::asset::ByteView{garbage.data(), garbage.size()};
+  const auto opened = terreate::adapter::asset_freetype::FontRasterizer::open(
+      source, terreate::adapter::asset_freetype::FontOpenOptions{.id = {1}});
+  if (opened.has_value() ||
+      opened.error().code() !=
+          terreate::adapter::asset_freetype::make_error_code(
+              terreate::adapter::asset_freetype::FreetypeError::unsupported_container))
+    return 1;
+  const auto container = terreate::adapter::asset_freetype::inspectFontContainer(source.bytes);
+  return container.has_value() &&
+                 container->container == terreate::asset::FontContainer::woff
+             ? 0
+             : 2;
 }
 ]=])
 elseif(_component STREQUAL "IntegrationAssetGraphics")

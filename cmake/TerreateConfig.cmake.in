@@ -5,7 +5,7 @@ unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
 set(_Terreate_supported_components Core Asset Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
   AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect
-  AdapterGraphicsShaderc)
+  AdapterGraphicsShaderc AdapterAssetFreetype)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
@@ -42,6 +42,8 @@ set(_Terreate_adapter_graphics_spirv_reflect_built
 set(_Terreate_spirv_tools_target "@_terreate_spirv_tools_target@")
 set(_Terreate_adapter_graphics_shaderc_built
   "@TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC@")
+set(_Terreate_adapter_asset_freetype_built
+  "@TERREATE_BUILD_ADAPTER_ASSET_FREETYPE@")
 set(_Terreate_minimum_vulkan_api_version "1.3")
 # CMake 3.28/3.29 let a dependency package overwrite PACKAGE_PREFIX_DIR in
 # this scope.  Preserve Terreate's prefix before any dependency is loaded so
@@ -821,6 +823,125 @@ if(_Terreate_adapter_graphics_shaderc_built AND _Terreate_graphics_available AND
   endif()
 endif()
 
+# The AdapterAssetFreetype component (#527) is the only component that owns FreeType: its static
+# library links the FreeType shared library privately, so a consumer's link needs it again. FreeType
+# is found by files, the way the build found it: a root the consumer names (TERREATE_FREETYPE_DIR or
+# the environment variable FREETYPE_DIR: include/freetype2/freetype/freetype.h and the library below
+# lib), then the standard search (the package names no path of the build that made it). The version
+# is read from the FREETYPE_MAJOR/MINOR/PATCH macros of the header and compared with the minimum the
+# Adapter was built with. The exported target names the imported target terreate_freetype_backend,
+# which is defined here when it was not already. A required request makes a missing or too old
+# FreeType visible, an optional one leaves the other components usable, and no other request
+# searches for it: an Asset-only consumer never needs FreeType.
+set(_Terreate_freetype_requested FALSE)
+set(_Terreate_freetype_required FALSE)
+if(Terreate_FIND_COMPONENTS)
+  foreach(_Terreate_requested_component IN LISTS Terreate_FIND_COMPONENTS)
+    if(_Terreate_requested_component STREQUAL "AdapterAssetFreetype")
+      set(_Terreate_freetype_requested TRUE)
+      if(Terreate_FIND_REQUIRED_${_Terreate_requested_component})
+        set(_Terreate_freetype_required TRUE)
+      endif()
+    endif()
+  endforeach()
+elseif(_Terreate_adapter_asset_freetype_built)
+  set(_Terreate_freetype_requested TRUE)
+  set(_Terreate_freetype_required TRUE)
+endif()
+
+set(_Terreate_adapter_asset_freetype_available FALSE)
+if(_Terreate_adapter_asset_freetype_built AND _Terreate_asset_built AND
+   _Terreate_freetype_requested)
+  set(_Terreate_freetype_too_old FALSE)
+  set(_Terreate_freetype_include_dir "")
+  set(_Terreate_freetype_library "")
+  if(TARGET terreate_freetype_backend)
+    get_target_property(_Terreate_freetype_library terreate_freetype_backend IMPORTED_LOCATION)
+    get_target_property(_Terreate_freetype_include_dir terreate_freetype_backend
+      INTERFACE_INCLUDE_DIRECTORIES)
+  else()
+    unset(_Terreate_freetype_include_dir_found)
+    unset(_Terreate_freetype_library_found)
+    set(_Terreate_freetype_roots)
+    if(DEFINED TERREATE_FREETYPE_DIR AND NOT "${TERREATE_FREETYPE_DIR}" STREQUAL "")
+      list(APPEND _Terreate_freetype_roots "${TERREATE_FREETYPE_DIR}")
+    endif()
+    if(NOT _Terreate_freetype_roots AND DEFINED ENV{FREETYPE_DIR} AND NOT "$ENV{FREETYPE_DIR}" STREQUAL "")
+      list(APPEND _Terreate_freetype_roots "$ENV{FREETYPE_DIR}")
+    endif()
+    if(_Terreate_freetype_roots)
+      find_path(_Terreate_freetype_include_dir_found NAMES freetype/freetype.h
+        HINTS ${_Terreate_freetype_roots} PATH_SUFFIXES include/freetype2 NO_DEFAULT_PATH NO_CACHE)
+      find_library(_Terreate_freetype_library_found NAMES freetype
+        HINTS ${_Terreate_freetype_roots} PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+        NO_DEFAULT_PATH NO_CACHE)
+    endif()
+    # No root named: the standard search, like Debian's libfreetype-dev. A named root that holds
+    # nothing is not replaced by it (the same rule as the build).
+    if(NOT _Terreate_freetype_roots)
+      find_path(_Terreate_freetype_include_dir_found NAMES freetype/freetype.h
+        PATH_SUFFIXES freetype2 NO_CACHE)
+      find_library(_Terreate_freetype_library_found NAMES freetype NO_CACHE)
+    endif()
+    if(_Terreate_freetype_include_dir_found)
+      set(_Terreate_freetype_include_dir "${_Terreate_freetype_include_dir_found}")
+    endif()
+    if(_Terreate_freetype_library_found AND NOT "${_Terreate_freetype_library_found}" MATCHES "\\.a$")
+      set(_Terreate_freetype_library "${_Terreate_freetype_library_found}")
+    endif()
+  endif()
+  # The release comes from the header macros (pkg-config's Version is a libtool number).
+  if(NOT "${_Terreate_freetype_include_dir}" STREQUAL "" AND
+     NOT "${_Terreate_freetype_library}" STREQUAL "" AND NOT TARGET terreate_freetype_backend)
+    set(_Terreate_freetype_parts "")
+    foreach(_Terreate_freetype_part IN ITEMS MAJOR MINOR PATCH)
+      set(_Terreate_freetype_part_value "")
+      if(EXISTS "${_Terreate_freetype_include_dir}/freetype/freetype.h")
+        file(STRINGS "${_Terreate_freetype_include_dir}/freetype/freetype.h"
+          _Terreate_freetype_part_lines REGEX "^#[ \t]*define[ \t]+FREETYPE_${_Terreate_freetype_part}[ \t]+[0-9]+")
+        if(_Terreate_freetype_part_lines MATCHES "FREETYPE_${_Terreate_freetype_part}[ \t]+([0-9]+)")
+          set(_Terreate_freetype_part_value "${CMAKE_MATCH_1}")
+        endif()
+      endif()
+      list(APPEND _Terreate_freetype_parts "${_Terreate_freetype_part_value}")
+    endforeach()
+    unset(_Terreate_freetype_part)
+    unset(_Terreate_freetype_part_value)
+    unset(_Terreate_freetype_part_lines)
+    if("" IN_LIST _Terreate_freetype_parts)
+      set(_Terreate_freetype_too_old TRUE)
+    else()
+      list(JOIN _Terreate_freetype_parts "." _Terreate_freetype_version)
+      if("${_Terreate_freetype_version}" VERSION_LESS "@TERREATE_MINIMUM_FREETYPE_VERSION@")
+        set(_Terreate_freetype_too_old TRUE)
+      endif()
+    endif()
+    unset(_Terreate_freetype_parts)
+  endif()
+  if(_Terreate_freetype_too_old)
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterAssetFreetype requires FreeType @TERREATE_MINIMUM_FREETYPE_VERSION@ or newer (the headers in ${_Terreate_freetype_include_dir}/freetype have no readable or a lower version): older releases are not supported")
+    if(_Terreate_freetype_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  elseif(NOT "${_Terreate_freetype_include_dir}" STREQUAL "" AND
+         NOT "${_Terreate_freetype_library}" STREQUAL "")
+    if(NOT TARGET terreate_freetype_backend)
+      add_library(terreate_freetype_backend SHARED IMPORTED)
+      set_target_properties(terreate_freetype_backend PROPERTIES
+        IMPORTED_LOCATION "${_Terreate_freetype_library}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_Terreate_freetype_include_dir}")
+    endif()
+    set(_Terreate_adapter_asset_freetype_available TRUE)
+  else()
+    set(Terreate_NOT_FOUND_MESSAGE
+      "Terreate AdapterAssetFreetype is unavailable because FreeType (include/freetype2/freetype/freetype.h and the shared libfreetype) was not found; name its root with TERREATE_FREETYPE_DIR or the environment variable FREETYPE_DIR")
+    if(_Terreate_freetype_required)
+      set(Terreate_FOUND FALSE)
+    endif()
+  endif()
+endif()
+
 # Import exactly the requested component dependency closure.  Core is a
 # dependency of Platform and Graphics, but an explicit Core request must not
 # import either optional component merely because those targets were built.
@@ -839,6 +960,7 @@ set(_Terreate_import_AdapterAssetMeshopt FALSE)
 set(_Terreate_import_AdapterAssetBasisu FALSE)
 set(_Terreate_import_AdapterGraphicsSpirvReflect FALSE)
 set(_Terreate_import_AdapterGraphicsShaderc FALSE)
+set(_Terreate_import_AdapterAssetFreetype FALSE)
 if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_core_built)
     set(_Terreate_import_Core TRUE)
@@ -881,6 +1003,11 @@ if(NOT Terreate_FIND_COMPONENTS)
   if(_Terreate_adapter_graphics_shaderc_available)
     set(_Terreate_import_AdapterGraphicsShaderc TRUE)
     set(_Terreate_import_Graphics TRUE)
+    set(_Terreate_import_Core TRUE)
+  endif()
+  if(_Terreate_adapter_asset_freetype_available)
+    set(_Terreate_import_AdapterAssetFreetype TRUE)
+    set(_Terreate_import_Asset TRUE)
     set(_Terreate_import_Core TRUE)
   endif()
   if(_Terreate_integration_platform_graphics_available)
@@ -967,6 +1094,13 @@ else()
       set(_Terreate_import_AdapterGraphicsShaderc TRUE)
       set(_Terreate_import_Graphics TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "AdapterAssetFreetype" AND
+           _Terreate_adapter_asset_freetype_available)
+      # It opens fonts for Asset's font contracts, so Asset and Core come with it; FreeType was found
+      # above. Nothing else is searched for or imported.
+      set(_Terreate_import_AdapterAssetFreetype TRUE)
+      set(_Terreate_import_Asset TRUE)
+      set(_Terreate_import_Core TRUE)
     endif()
   endforeach()
 endif()
@@ -977,7 +1111,7 @@ endif()
 foreach(_Terreate_component IN ITEMS Core Asset Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                   AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                  AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+                                  AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
   if(_Terreate_import_${_Terreate_component})
     set(_Terreate_component_file
@@ -1018,6 +1152,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper ADAPTER_ASSET_BASISU)
   elseif(_Terreate_component STREQUAL "AdapterGraphicsShaderc")
     set(_Terreate_component_upper ADAPTER_GRAPHICS_SHADERC)
+  elseif(_Terreate_component STREQUAL "AdapterAssetFreetype")
+    set(_Terreate_component_upper ADAPTER_ASSET_FREETYPE)
   elseif(_Terreate_component STREQUAL "AdapterGraphicsSpirvReflect")
     set(_Terreate_component_upper ADAPTER_GRAPHICS_SPIRV_REFLECT)
   elseif(_Terreate_component STREQUAL "AdapterAssetImageStb")
@@ -1034,7 +1170,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
-          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, AdapterGraphicsSpirvReflect, and AdapterGraphicsShaderc")
+          "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, AdapterGraphicsSpirvReflect, AdapterGraphicsShaderc, and AdapterAssetFreetype")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
     if(_Terreate_component STREQUAL "Graphics" AND
@@ -1099,6 +1235,14 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         set(Terreate_NOT_FOUND_MESSAGE
           "Terreate AdapterGraphicsShaderc is unavailable because Graphics or shaderc is unavailable")
+      endif()
+    elseif(_Terreate_component STREQUAL "AdapterAssetFreetype" AND
+           _Terreate_adapter_asset_freetype_built AND
+           NOT _Terreate_adapter_asset_freetype_available)
+      # Asset or FreeType is unavailable; keep the explanation set above.
+      if(NOT Terreate_NOT_FOUND_MESSAGE)
+        set(Terreate_NOT_FOUND_MESSAGE
+          "Terreate AdapterAssetFreetype is unavailable because Asset or FreeType is unavailable")
       endif()
     else()
       string(CONCAT Terreate_NOT_FOUND_MESSAGE

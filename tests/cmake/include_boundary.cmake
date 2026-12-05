@@ -368,6 +368,8 @@ _terreate_case(clean ""
   "adapters/asset-draco/src/draco_backend.cpp" "#include <draco/mesh/mesh.h>\n#include <terreate/asset/image.hpp>"
   "adapters/graphics-spirv-reflect/src/reflect.cpp" "#include <spirv_reflect.h>\n#include <terreate/graphics/device.hpp>"
   "adapters/graphics-shaderc/src/compiler.cpp" "#include <shaderc/shaderc.hpp>\n#include <terreate/graphics/shader_compiler.hpp>"
+  "adapters/asset-freetype/src/freetype_backend.hpp" "#include <ft2build.h>\n#include <freetype/freetype.h>\n#include <terreate/adapter/asset_freetype/rasterizer.hpp>\n#include <terreate/asset/font.hpp>"
+  "adapters/asset-freetype/include/terreate/adapter/asset_freetype/rasterizer.hpp" "#include <terreate/asset/font.hpp>"
   "integrations/asset-graphics/src/upload.cpp" "#include <terreate/asset/image.hpp>\n#include <terreate/graphics/device.hpp>"
   "tests/test_a.cpp" "#include <terreate/graphics/device.hpp>\n#include <terreate/asset/image.hpp>\n#include \"fixture.hpp\"\n#include <vulkan/vulkan.hpp>"
   "tests/fixture.hpp" "// local")
@@ -493,6 +495,11 @@ _terreate_case(shaderc_leaks
   "third-party: modules/graphics/src/z\\.cpp:1: component 'graphics' includes the shaderc header;third-party: adapters/graphics-shaderc/include/terreate/adapter/graphics_shaderc/c\\.hpp:1: public header of 'adapter/graphics_shaderc' includes the shaderc header"
   "modules/graphics/src/z.cpp" "#include <shaderc/shaderc.hpp>"
   "adapters/graphics-shaderc/include/terreate/adapter/graphics_shaderc/c.hpp" "#include <shaderc/shaderc.h>")
+_terreate_case(freetype_leaks
+  "third-party: modules/asset/src/f\\.cpp:1: component 'asset' includes the freetype header;third-party: modules/graphics/src/g\\.cpp:1: component 'graphics' includes the freetype header;third-party: adapters/asset-freetype/include/terreate/adapter/asset_freetype/c\\.hpp:1: public header of 'adapter/asset_freetype' includes the freetype header"
+  "modules/asset/src/f.cpp" "#include <freetype/freetype.h>"
+  "modules/graphics/src/g.cpp" "#include <ft2build.h>"
+  "adapters/asset-freetype/include/terreate/adapter/asset_freetype/c.hpp" "#include <freetype/ftoutln.h>")
 
 # The table covers every component directory.
 _terreate_case(component_without_table_row

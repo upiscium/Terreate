@@ -20,6 +20,7 @@ asset_meshopt
 asset_basisu
 graphics_spirv_reflect
 graphics_shaderc
+asset_freetype
 ```
 
 ## Components
@@ -39,6 +40,7 @@ graphics_shaderc
 | Basis Universal Adapter | `Terreate::AdapterAssetBasisu` | `terreate::adapter::asset_basisu` | [Basis Universal Adapter](asset_basisu.md) |
 | SPIR-V reflection Adapter | `Terreate::AdapterGraphicsSpirvReflect` | `terreate::adapter::graphics_spirv_reflect` | [SPIR-V reflection Adapter](graphics_spirv_reflect.md) |
 | shaderc Adapter | `Terreate::AdapterGraphicsShaderc` | `terreate::adapter::graphics_shaderc` | [shaderc Adapter](graphics_shaderc.md) |
+| FreeType Adapter | `Terreate::AdapterAssetFreetype` | `terreate::adapter::asset_freetype` | [FreeType Adapter](asset_freetype.md) |
 
 ## Graphics headers by topic
 

@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **FreeType Adapter, part 1: build foundation and open (#527)**: `Terreate::AdapterAssetFreetype` (header
+  `<terreate/adapter/asset_freetype/rasterizer.hpp>`, option `TERREATE_BUILD_ADAPTER_ASSET_FREETYPE`) opens one face of an in-memory
+  TrueType/OpenType font with FreeType into a validated `asset::FontFace`: `inspectFontContainer` (signature only),
+  `FontRasterizer::open` (move-only owner of one `FT_Library` and one face; the input is copied; WOFF/WOFF2 always refused; face
+  index and collection rules; scalable faces only; metrics, names, Unicode coverage, color/variable flags with `unsupported`
+  entries), `FreetypeLimits` (live-byte memory budget, name length), and `FreetypeError`. The library is created with
+  `FT_New_Library` and a counting allocator, never `FT_Init_FreeType` (it reads `FREETYPE_PROPERTIES`). FreeType (FTL; credit
+  required for binary distributors) is private, not bundled, found by files (`TERREATE_FREETYPE_DIR` / `FREETYPE_DIR`, the
+  devShell sets it; Debian `libfreetype-dev`), shared library only, minimum 2.13.3 read from the header macros. **FreeType is not
+  sandboxed and has no time bound; this is a baseline decoder.** Glyph metrics and rasterization follow in later parts. See
+  `docs/architecture/asset_freetype.md`. Tests: `adapter.asset_freetype`, the component matrix, the include-boundary check and the
+  installed-package smoke test.
+
 - **CPU glyph outline contract (#527, Asset part; refs #203)**: `<terreate/asset/glyph_outline.hpp>` adds `GlyphOutline` (a `GlyphId`,
   `contours`, an `OutlineFillRule` of `non_zero` / `even_odd`, `custom`), `OutlineContour` (start point, `OutlineSegment` list,
   `closed` with an implicit closing line), `OutlineSegment` (`line`, `quadratic`, `cubic`; fixed `c1`, `c2`, `end`, unused points
