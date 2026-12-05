@@ -123,6 +123,11 @@ enum class FontError : std::uint8_t {
   duplicate_atlas_entry,
   /// A pack policy asks for rotation (`allow_rotate`), which no contract supports yet.
   rotation_not_supported,
+  /// A GlyphOutline breaks a documented rule (glyph_outline.hpp): an empty contour, an unknown
+  /// kind or fill rule, a nonzero unused point, or a coordinate beyond the safe range.
+  invalid_outline,
+  /// An outline has more contours or points than its OutlineLimits allow (glyph_outline.hpp).
+  outline_limit_exceeded,
 };
 
 /// The category of FontError codes (name "terreate.asset.font").

@@ -21,6 +21,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `docs/architecture/asset_freetype.md`. Tests: `adapter.asset_freetype`, the component matrix, the include-boundary check and the
   installed-package smoke test.
 
+- **CPU glyph outline contract (#527, Asset part; refs #203)**: `<terreate/asset/glyph_outline.hpp>` adds `GlyphOutline` (a `GlyphId`,
+  `contours`, an `OutlineFillRule` of `non_zero` / `even_odd`, `custom`), `OutlineContour` (start point, `OutlineSegment` list,
+  `closed` with an implicit closing line), `OutlineSegment` (`line`, `quadratic`, `cubic`; fixed `c1`, `c2`, `end`, unused points
+  must be `{0, 0}`), integer font-unit `OutlinePoint` with y DOWN like `GlyphMetrics`, the explicit `OutlineLimits`
+  (`max_contours`, `max_points`; no member defaults, `defaultOutlineLimits()`), `validate(GlyphOutline, OutlineLimits, FontFace)`
+  (glyph range, enumerators, empty contours, unused points, coordinates within +-2^29, limits, custom keys; first violation with the
+  contour and segment index, never repairs) and `outlineControlBox` (conservative integer box of the control points). The
+  documented direction convention (TrueType and CFF, before and after the y flip) lets #343 normalize without FreeType. `FontError`
+  gains `invalid_outline` and `outline_limit_exceeded` (values 24 and 25, appended). No Vulkan, Graphics or third-party include; the
+  decoder adapter that fills it (FreeType) and the MSDF generator (#343) are not part of this. Tests: `asset.glyph_outline`.
+
 - **CPU glyph bitmap and atlas contracts (#342, part 2 of 2)**: `<terreate/asset/glyph_atlas.hpp>` adds `GlyphRasterKind`
   (`coverage`, `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`; separate from `PixelFormat`, with `rasterKindAllows` listing the
   legal kind x format x interpretation x alpha combinations), the explicit `DistanceFieldInfo` (no defaults; unset is invalid),
