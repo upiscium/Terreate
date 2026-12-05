@@ -1498,8 +1498,8 @@ skips unknown chain entries.
 - **#527 (font parsing and rasterization)** takes a `FontSource` (borrowed bytes) and returns a `FontFace` and
   `GlyphMetrics`; backend facts go into `custom`. It validates what it builds with the functions above and appends
   its own errors to its own category. Nothing here depends on FreeType or any other library. Its first parts, opening a
-  face into a `FontFace`, looking up a glyph, reading `GlyphMetrics` and rasterizing a coverage `GlyphBitmap`, are the optional
-  [FreeType Adapter](asset_freetype.md) (outlines and distance fields follow).
+  face into a `FontFace`, looking up a glyph, reading `GlyphMetrics`, rasterizing a coverage `GlyphBitmap` and reading a `GlyphOutline`, are the optional
+  [FreeType Adapter](asset_freetype.md) (distance fields are #343).
 - **#301 (text shaping)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.
@@ -1715,9 +1715,12 @@ bytes. Const reads and `validate` are thread-safe; writing needs external synchr
 
 ### How other work plugs in
 
-- **Decoder adapter (#527, a later part)**: FreeType's outline tags (on-curve, conic off-curve, cubic off-curve) become `line`, `quadratic`
-  and `cubic` segments, `y` is negated, `fill_rule` is `non_zero`, and `GlyphMetrics::has_outline` says whether an outline exists. It
-  validates what it builds with `validate`; FreeType stays private to the adapter.
+- **Decoder adapter (#527)**: the [FreeType Adapter](asset_freetype.md#outlines) fills it with `FontRasterizer::outline(GlyphId,
+  OutlineOptions)`. FreeType's outline tags (on-curve, conic off-curve, cubic off-curve) become `line`, `quadratic` and `cubic` segments
+  (implied midpoints between consecutive off-curve points, FreeType's start-point rule), `y` is negated, `fill_rule` is `non_zero`, and
+  `GlyphMetrics::has_outline` says whether an outline exists (`outline` fails with `unsupported_glyph` otherwise). It validates what it builds with
+  `validate` and the caller gives the `OutlineLimits` explicitly; FreeType stays private to the adapter. Measured on its TrueType
+  fixture: outer `S > 0`, holes `S < 0`. The cubic/CFF path is **not tested** (no OTF fixture).
 - **SDF/MSDF generator (#343)**: takes a `GlyphOutline` (validated) and a `GlyphMetrics`, normalizes direction as above and produces a
   `GlyphBitmap`; it needs no FreeType. Tests of the generator use hand-built outlines.
 

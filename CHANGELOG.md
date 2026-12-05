@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **FreeType Adapter, part 4: glyph outlines (#527; refs #203)**: `FontRasterizer::outline(GlyphId, OutlineOptions)` returns the Asset
+  `GlyphOutline` (font units, y DOWN, `non_zero`, every contour closed with the closing line implicit, a space has zero contours).
+  `OutlineOptions` requires the Asset `OutlineLimits` (no default). The glyph is loaded unscaled, unhinted and without bitmaps (no font
+  program runs) and read with FreeType's contour rules (`FT_Outline_Decompose`, private): on-curve points are lines, quadratic
+  off-curve points quadratics with the implied midpoint between consecutive off-curve points (an odd sum is truncated toward zero, as
+  FreeType does), a contour starting off-curve starts at its last point or at the midpoint of its ends, cubic pairs are cubics. A
+  glyph that is not an outline is `FreetypeError::unsupported_glyph`; `FreetypeLimits` points and contours (`limit_exceeded`) are
+  checked first and win over `OutlineLimits` (`outline_limit_exceeded`); the result passes `asset::validate`. Measured on the TrueType
+  fixture: outer contours `S > 0`, holes `S < 0`. A test fills the outline of A and of the .notdef with a trivial exact scanline filler
+  and gets FreeType's bitmap pixel for pixel (y flip and scale agree between `metrics`, `rasterize` and `outline`). The test fixture
+  builder gains the option `extra_outline_glyphs`. **Not covered: the cubic / CFF path (no OTF fixture), `unsupported_glyph`, and
+  coordinate overflow.** This completes the scope of #527; SDF/MSDF generation (#343) consumes the outline.
+
 - **FreeType Adapter, part 2: glyph lookup, metrics and coverage rasterization (#527; refs #203)**: `FontRasterizer` gains
   `glyphIndex(char32_t)` (Unicode cmap; unmapped is `GlyphId{0}`), `metrics(GlyphId)` (font units, y DOWN, loaded unscaled and
   unhinted; validated against the face; `glyph_out_of_range` and `size_overflow` are the Asset `FontError`s) and
@@ -21,7 +34,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   loaded; `FreetypeError::unsupported_glyph` is used for a non-outline glyph. The effective hinting is recorded as
   `freetype.hinting`. FreeType's smooth rasterizer is integer arithmetic: the same release gives the same bytes, releases may differ by
   a level or two (the tests use exact bytes only for pixel-aligned rectangles and bounds elsewhere). Tests: `adapter.asset_freetype`.
-  Not covered: color, variable, bitmap-strike and CFF glyphs, vertical metrics (no fixture), outlines (a later part).
+  Not covered: color, variable, bitmap-strike and CFF glyphs, vertical metrics (no fixture), outlines (part 4, below).
 
 - **FreeType Adapter, part 1: build foundation and open (#527)**: `Terreate::AdapterAssetFreetype` (header
   `<terreate/adapter/asset_freetype/rasterizer.hpp>`, option `TERREATE_BUILD_ADAPTER_ASSET_FREETYPE`) opens one face of an in-memory
