@@ -273,9 +273,10 @@ may compile from several threads (shaderc documents it). Its option, `TERREATE_B
 only when `TERREATE_BUILD_GRAPHICS` is on and a sufficient shaderc is found; request it with
 `find_package(Terreate REQUIRED COMPONENTS AdapterGraphicsShaderc)`, which imports Graphics, Core and shaderc.
 
-The FreeType Adapter (#527, part 1), `Terreate::AdapterAssetFreetype`, opens one face of an in-memory TrueType or OpenType font
+The FreeType Adapter (#527, parts 1 and 2), `Terreate::AdapterAssetFreetype`, opens one face of an in-memory TrueType or OpenType font
 (`terreate::adapter::asset_freetype::FontRasterizer::open`) and returns it as a validated `asset::FontFace` (metrics, names, Unicode
-coverage, flags; see [FreeType Adapter](docs/architecture/asset_freetype.md)). WOFF and WOFF2 are refused (supply a decompressed
+coverage, flags), looks up glyphs by code point, reads glyph metrics and rasterizes 8-bit coverage bitmaps
+(`glyphIndex`, `metrics`, `rasterize`; see [FreeType Adapter](docs/architecture/asset_freetype.md)). WOFF and WOFF2 are refused (supply a decompressed
 sfnt), only scalable faces are opened, and every limit is explicit. **FreeType is not sandboxed and has no time bound: this is a baseline
 decoder, so process untrusted fonts in a separate restricted process.** FreeType is a private backend (no public header includes it), is
 **not bundled**, and is found by files: `libfreetype-dev` on Debian 13 (2.13.3, the minimum, found by itself) or `TERREATE_FREETYPE_DIR` /

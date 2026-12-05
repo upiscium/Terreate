@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <optional>
@@ -22,6 +23,15 @@ namespace ft = terreate::adapter::asset_freetype::backend;
 // Error construction allocates; on exhaustion a code-only Error is returned, which does not
 // allocate.
 auto makeError(FreetypeError code, const char *operation, const std::string &detail)
+    -> terreate::Error {
+  try {
+    return terreate::Error{make_error_code(code), operation, detail};
+  } catch (const std::bad_alloc &) {
+    return terreate::Error{make_error_code(code)};
+  }
+}
+
+auto makeFontError(asset::FontError code, const char *operation, const std::string &detail)
     -> terreate::Error {
   try {
     return terreate::Error{make_error_code(code), operation, detail};
@@ -169,6 +179,9 @@ struct FontRasterizer::Impl {
   ft::LibraryHandle library;
   ft::FaceHandle face;
   asset::FontFace description;
+  FreetypeLimits ft_limits;
+  // Whether the Unicode character map is selected (glyphIndex uses nothing else).
+  bool unicode_cmap = false;
 };
 
 namespace {
@@ -339,6 +352,323 @@ auto FontRasterizer::face() const noexcept -> const asset::FontFace & {
   return impl_->description;
 }
 
+namespace {
+
+auto invalidRasterizerError(const char *operation) -> terreate::Error {
+  return makeError(FreetypeError::invalid_rasterizer, operation,
+                   "the FontRasterizer was moved from");
+}
+
+// The glyph must be below the face's glyph count (FreeType would say invalid_argument otherwise).
+auto checkGlyphRange(asset::GlyphId glyph, const asset::FontFace &face, const char *operation)
+    -> terreate::Result<void> {
+  if (glyph.value >= face.glyph_count) {
+    return std::unexpected(makeFontError(asset::FontError::glyph_out_of_range, operation,
+                                         "glyph " + std::to_string(glyph.value) +
+                                             " is not below glyph_count " +
+                                             std::to_string(face.glyph_count)));
+  }
+  return {};
+}
+
+auto toInt32(std::int64_t value, const char *operation, std::string_view what)
+    -> terreate::Result<std::int32_t> {
+  if (value < std::numeric_limits<std::int32_t>::min() ||
+      value > std::numeric_limits<std::int32_t>::max()) {
+    return std::unexpected(makeFontError(asset::FontError::size_overflow, operation,
+                                         std::string(what) + " does not fit a 32-bit integer"));
+  }
+  return static_cast<std::int32_t>(value);
+}
+
+// The largest em the Adapter hands to FreeType whatever the caller's limit says: it keeps
+// FreeType's 16.16 scale arithmetic far from overflow.
+constexpr float max_supported_em_pixels = 16384.0F;
+constexpr std::int64_t coordinate_limit = std::int64_t{1} << 40;
+constexpr FT_F26Dot6 dpi = 72; // 72 dpi: points are pixels, so the 26.6 size is the 26.6 em
+
+auto hintingName(HintingMode mode) -> const char * {
+  return mode == HintingMode::font_native ? "font_native" : "none";
+}
+
+// The pixel box of an outline's control box: the 26.6 box rounded outwards to whole pixels, which
+// is the box FreeType's smooth rasterizer renders.
+struct PixelBox {
+  std::int64_t width = 0;
+  std::int64_t height = 0;
+};
+
+auto pixelBox(FT_Outline &outline, const char *operation) -> terreate::Result<PixelBox> {
+  if (outline.n_points <= 0) {
+    return PixelBox{};
+  }
+  FT_BBox box{};
+  FT_Outline_Get_CBox(&outline, &box);
+  for (const std::int64_t value :
+       {static_cast<std::int64_t>(box.xMin), static_cast<std::int64_t>(box.xMax),
+        static_cast<std::int64_t>(box.yMin), static_cast<std::int64_t>(box.yMax)}) {
+    if (value > coordinate_limit || value < -coordinate_limit) {
+      return std::unexpected(makeError(FreetypeError::limit_exceeded, operation,
+                                       "the outline's coordinates are out of range"));
+    }
+  }
+  const auto floor_px = [](FT_Pos value) { return static_cast<std::int64_t>(value) >> 6; };
+  const auto ceil_px = [](FT_Pos value) { return (static_cast<std::int64_t>(value) + 63) >> 6; };
+  return PixelBox{ceil_px(box.xMax) - floor_px(box.xMin), ceil_px(box.yMax) - floor_px(box.yMin)};
+}
+
+} // namespace
+
+auto FontRasterizer::glyphIndex(char32_t codepoint) -> terreate::Result<asset::GlyphId> {
+  constexpr const char *operation = "FontRasterizer::glyphIndex";
+  if (impl_ == nullptr) {
+    return std::unexpected(invalidRasterizerError(operation));
+  }
+  const bool surrogate = codepoint >= U'\xD800' && codepoint <= U'\xDFFF';
+  if (!impl_->unicode_cmap || codepoint > U'\U0010FFFF' || surrogate) {
+    return asset::GlyphId{0};
+  }
+  const FT_UInt index = FT_Get_Char_Index(impl_->face.get(), static_cast<FT_ULong>(codepoint));
+  if (index >= impl_->description.glyph_count) {
+    return asset::GlyphId{0};
+  }
+  return asset::GlyphId{static_cast<std::uint32_t>(index)};
+}
+
+auto FontRasterizer::metrics(asset::GlyphId glyph) -> terreate::Result<asset::GlyphMetrics> {
+  constexpr const char *operation = "FontRasterizer::metrics";
+  try {
+    if (impl_ == nullptr) {
+      return std::unexpected(invalidRasterizerError(operation));
+    }
+    if (auto range = checkGlyphRange(glyph, impl_->description, operation); !range) {
+      return std::unexpected(range.error());
+    }
+    impl_->budget.resetExceeded();
+    FT_Face face = impl_->face.get();
+    if (const FT_Error code = FT_Load_Glyph(
+            face, glyph.value, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
+        code != 0) {
+      return std::unexpected(mapFtError(code, impl_->budget, operation));
+    }
+    if (impl_->budget.exceeded()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "the memory budget was exceeded loading the glyph"));
+    }
+    const FT_Glyph_Metrics &raw = face->glyph->metrics;
+    asset::GlyphMetrics out;
+    out.glyph = glyph;
+    const auto advance_x = toInt32(raw.horiAdvance, operation, "the horizontal advance");
+    const auto bearing_x = toInt32(raw.horiBearingX, operation, "the left bearing");
+    const auto bearing_y =
+        toInt32(-static_cast<std::int64_t>(raw.horiBearingY), operation, "the top bearing");
+    const auto width = toInt32(raw.width, operation, "the width");
+    const auto height = toInt32(raw.height, operation, "the height");
+    for (const auto *part : {&advance_x, &bearing_x, &bearing_y, &width, &height}) {
+      if (!part->has_value()) {
+        return std::unexpected(part->error());
+      }
+    }
+    out.advance_x = *advance_x;
+    out.bearing_x = *bearing_x;
+    out.bearing_y = *bearing_y;
+    out.width = *width;
+    out.height = *height;
+    if (FT_HAS_VERTICAL(face) != 0) {
+      const auto advance_y = toInt32(raw.vertAdvance, operation, "the vertical advance");
+      if (!advance_y) {
+        return std::unexpected(advance_y.error());
+      }
+      out.advance_y = *advance_y;
+    }
+    out.has_outline = face->glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+    out.is_color = false;
+    if (auto valid = asset::validate(out, impl_->description); !valid) {
+      return std::unexpected(valid.error());
+    }
+    return out;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(terreate::Error{make_error_code(FreetypeError::out_of_memory)});
+  }
+}
+
+auto FontRasterizer::rasterize(asset::GlyphId glyph, const RasterizeOptions &options)
+    -> terreate::Result<std::optional<asset::GlyphBitmap>> {
+  constexpr const char *operation = "FontRasterizer::rasterize";
+  try {
+    if (impl_ == nullptr) {
+      return std::unexpected(invalidRasterizerError(operation));
+    }
+    if (auto scale = asset::validate(options.scale); !scale) {
+      return std::unexpected(scale.error());
+    }
+    const auto em_q6 = asset::quantizeEmPixels(options.scale.em_pixels);
+    if (!em_q6) {
+      return std::unexpected(em_q6.error());
+    }
+    const RasterLimits &limits = options.limits;
+    // The comparisons are written so that NaN fails them.
+    if (!(limits.max_em_pixels > 0.0F && limits.max_em_pixels <= max_supported_em_pixels)) {
+      return std::unexpected(
+          makeError(FreetypeError::invalid_option, operation,
+                    "RasterLimits::max_em_pixels must be finite and in (0, 16384]"));
+    }
+    const auto max_em_q6 = asset::quantizeEmPixels(limits.max_em_pixels);
+    if (!max_em_q6) {
+      return std::unexpected(makeError(FreetypeError::invalid_option, operation,
+                                       "RasterLimits::max_em_pixels is below 1/128 pixel"));
+    }
+    if (*em_q6 > *max_em_q6) {
+      return std::unexpected(makeError(FreetypeError::limit_exceeded, operation,
+                                       "em_pixels " + std::to_string(options.scale.em_pixels) +
+                                           " is above RasterLimits::max_em_pixels " +
+                                           std::to_string(limits.max_em_pixels)));
+    }
+    if (auto range = checkGlyphRange(glyph, impl_->description, operation); !range) {
+      return std::unexpected(range.error());
+    }
+
+    ft::MemoryBudget &budget = impl_->budget;
+    budget.resetExceeded();
+    FT_Face face = impl_->face.get();
+    // ppem = em_q6 / 64 at 72 dpi; the same em_q6 therefore gives the same bitmap.
+    const auto size = static_cast<FT_F26Dot6>(*em_q6);
+    if (const FT_Error code = FT_Set_Char_Size(face, size, size, dpi, dpi); code != 0) {
+      return std::unexpected(mapFtError(code, budget, operation));
+    }
+    if (options.hinting != HintingMode::none && options.hinting != HintingMode::font_native) {
+      return std::unexpected(makeError(FreetypeError::invalid_option, operation,
+                                       "RasterizeOptions::hinting is not a HintingMode"));
+    }
+    FT_Int32 load_flags = FT_LOAD_NO_AUTOHINT | FT_LOAD_NO_BITMAP;
+    if (options.hinting == HintingMode::none) {
+      load_flags |= FT_LOAD_NO_HINTING;
+    }
+    if (const FT_Error code = FT_Load_Glyph(face, glyph.value, load_flags); code != 0) {
+      return std::unexpected(mapFtError(code, budget, operation));
+    }
+    if (budget.exceeded()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "the memory budget was exceeded loading the glyph"));
+    }
+    FT_GlyphSlot slot = face->glyph;
+    if (slot->format != FT_GLYPH_FORMAT_OUTLINE) {
+      return std::unexpected(makeError(FreetypeError::unsupported_glyph, operation,
+                                       "the glyph is not an outline glyph"));
+    }
+    if (static_cast<std::uint64_t>(slot->outline.n_points) > impl_->ft_limits.max_outline_points) {
+      return std::unexpected(
+          makeError(FreetypeError::limit_exceeded, operation,
+                    "the outline has " + std::to_string(slot->outline.n_points) +
+                        " points, more than FreetypeLimits::max_outline_points"));
+    }
+    if (static_cast<std::uint64_t>(slot->outline.n_contours) > impl_->ft_limits.max_contours) {
+      return std::unexpected(makeError(FreetypeError::limit_exceeded, operation,
+                                       "the outline has " +
+                                           std::to_string(slot->outline.n_contours) +
+                                           " contours, more than FreetypeLimits::max_contours"));
+    }
+
+    // The size of the bitmap is known from the outline before anything is rendered.
+    const auto box = pixelBox(slot->outline, operation);
+    if (!box) {
+      return std::unexpected(box.error());
+    }
+    if (box->width == 0 || box->height == 0) {
+      return std::optional<asset::GlyphBitmap>{}; // no ink (a space)
+    }
+    asset::DecodeLimits bitmap_limits;
+    bitmap_limits.max_dimension = limits.max_bitmap_dimension;
+    bitmap_limits.max_pixels = limits.max_bitmap_pixels;
+    constexpr auto saturateU32 = [](std::int64_t value) {
+      return static_cast<std::uint32_t>(
+          std::min<std::int64_t>(value, std::numeric_limits<std::uint32_t>::max()));
+    };
+    if (auto fits = asset::checkImageSize(saturateU32(box->width), saturateU32(box->height), 1,
+                                          bitmap_limits);
+        !fits) {
+      return std::unexpected(fits.error());
+    }
+    // Both factors are within the limits now, so the product cannot wrap. FreeType may pad a row
+    // to a multiple of 4 bytes.
+    const auto row_bytes = static_cast<std::uint64_t>((box->width + 3) & ~std::int64_t{3});
+    const std::uint64_t estimate = row_bytes * static_cast<std::uint64_t>(box->height);
+    if (estimate > budget.remaining()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "the bitmap (" + std::to_string(estimate) +
+                                           " bytes) does not fit the FreeType memory budget"));
+    }
+
+    if (const FT_Error code = FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL); code != 0) {
+      return std::unexpected(mapFtError(code, budget, operation));
+    }
+    if (budget.exceeded()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "the memory budget was exceeded rendering the glyph"));
+    }
+    const FT_Bitmap &bitmap = slot->bitmap;
+    if (slot->format != FT_GLYPH_FORMAT_BITMAP || bitmap.pixel_mode != FT_PIXEL_MODE_GRAY ||
+        (bitmap.rows != 0 && bitmap.buffer == nullptr)) {
+      return std::unexpected(makeError(FreetypeError::backend_failure, operation,
+                                       "FreeType did not produce an 8-bit gray bitmap"));
+    }
+    if (bitmap.width == 0 || bitmap.rows == 0) {
+      return std::optional<asset::GlyphBitmap>{};
+    }
+    // The estimate and the bitmap agree; the check is repeated on what was actually made.
+    if (auto fits = asset::checkImageSize(bitmap.width, bitmap.rows, 1, bitmap_limits); !fits) {
+      return std::unexpected(fits.error());
+    }
+    const std::int64_t pitch = bitmap.pitch;
+    if (pitch > -static_cast<std::int64_t>(bitmap.width) &&
+        pitch < static_cast<std::int64_t>(bitmap.width)) {
+      return std::unexpected(makeError(FreetypeError::backend_failure, operation,
+                                       "FreeType's bitmap pitch is smaller than its width"));
+    }
+    const auto top =
+        toInt32(-static_cast<std::int64_t>(slot->bitmap_top), operation, "the top bearing");
+    if (!top) {
+      return std::unexpected(top.error());
+    }
+
+    asset::GlyphBitmap out;
+    out.key = asset::GlyphKey{impl_->description.id, glyph};
+    out.kind = asset::GlyphRasterKind::coverage;
+    out.bearing_x_px = slot->bitmap_left;
+    out.bearing_y_px = *top;
+    const std::size_t width = bitmap.width;
+    const std::size_t rows = bitmap.rows;
+    out.image.format = asset::PixelFormat::r8;
+    out.image.interpretation = asset::ColorInterpretation::linear;
+    out.image.alpha = asset::AlphaMode::none;
+    out.image.extent = asset::ImageExtent{bitmap.width, bitmap.rows, 1};
+    out.image.array_layers = 1;
+    out.image.mip_levels = 1;
+    out.image.data.resize(width * rows);
+    // `pitch` is the offset to add to go one row down, whatever the flow, and `buffer` is the top
+    // row.
+    const unsigned char *source = bitmap.buffer;
+    for (std::size_t row = 0; row < rows; ++row) {
+      const unsigned char *line = source + static_cast<std::ptrdiff_t>(row) * pitch;
+      std::memcpy(out.image.data.data() + row * width, line, width);
+    }
+    asset::ImageSubresource level;
+    level.mip = 0;
+    level.layer = 0;
+    level.offset = 0;
+    level.row_pitch = width;
+    level.slice_pitch = width * rows;
+    out.image.subresources.push_back(level);
+    out.custom.push_back(entry("freetype.hinting", hintingName(options.hinting)));
+    if (auto valid = asset::validate(out); !valid) {
+      return std::unexpected(valid.error());
+    }
+    return std::optional<asset::GlyphBitmap>{std::move(out)};
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(terreate::Error{make_error_code(FreetypeError::out_of_memory)});
+  }
+}
+
 auto FontRasterizer::open(const asset::FontSource &source, const FontOpenOptions &options)
     -> terreate::Result<FontRasterizer> {
   constexpr const char *operation = "FontRasterizer::open";
@@ -481,6 +811,8 @@ auto FontRasterizer::open(const asset::FontSource &source, const FontOpenOptions
       return std::unexpected(valid.error());
     }
     impl->description = std::move(*description);
+    impl->ft_limits = options.ft_limits;
+    impl->unicode_cmap = FT_Select_Charmap(raw_face, FT_ENCODING_UNICODE) == 0;
     return FontRasterizer(std::move(impl));
   } catch (const std::bad_alloc &) {
     return std::unexpected(terreate::Error{make_error_code(FreetypeError::out_of_memory)});

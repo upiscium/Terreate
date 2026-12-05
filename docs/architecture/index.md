@@ -129,7 +129,8 @@ The pages below fix the contract of each part that exists. The Asset-Graphics In
 structured diagnostics, the include hook, the offline versus runtime boundary; no backend ships with Graphics) is in
 [Shader compiler adapter contract](shader_compiler.md); its first backend, the optional shaderc Adapter (#521: GLSL and HLSL to
 SPIR-V, the include hook through the application's resolver, structured diagnostics), is in [shaderc Adapter](graphics_shaderc.md).
-The optional FreeType Adapter (#527: opening TrueType/OpenType faces from memory into `asset::FontFace`) is in
+The optional FreeType Adapter (#527: opening TrueType/OpenType faces from memory into `asset::FontFace`, glyph lookup, metrics
+and coverage rasterization) is in
 [FreeType Adapter](asset_freetype.md).
 The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
