@@ -1507,7 +1507,7 @@ skips unknown chain entries.
 
 ### Out of scope
 
-Reading font files and rasterizing glyphs (#527), glyph outlines (`GlyphOutline` may be added append-only later),
+Reading font files and rasterizing glyphs (#527), glyph outlines (`GlyphOutline`, added append-only in [Glyph outline contract](#glyph-outline-contract-527)),
 shaping (#301), GPU resources (#344), SDF/MSDF generation (#343). The glyph bitmap and atlas types are part 2 of
 #342 (`glyph_atlas.hpp`, below). Names are not validated beyond what is listed; `family` and `style` may be empty.
 
@@ -1642,3 +1642,84 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 
 The packing algorithm, SDF/MSDF generation (#343), rasterization and font decoding (#527), GPU upload and glyph quads (#344), and shaping (#301). There
 is no atlas index type, no eviction or growth policy, no rotation, and no check that `padding` of entries matches an `AtlasPackPolicy`.
+
+## Glyph outline contract (#527)
+
+`<terreate/asset/glyph_outline.hpp>` is the Asset part of #527: what the vector outline of one glyph looks like in memory. It is the
+append-only addition that the font contracts announced. Like `font.hpp` it is CPU-only (no Vulkan, Graphics or third-party
+include), tested with hand-built outlines, and reports failures as `FontError` (category `terreate.asset.font`, two values appended).
+The decoder that fills it (a FreeType adapter) and the generator that consumes it (SDF/MSDF, #343) are separate work; neither the
+header nor its consumers need FreeType.
+
+### Types
+
+| Type | What it is |
+| --- | --- |
+| `OutlinePoint` | `int32_t x, y` in font units of the face, **y DOWN**, the space of `GlyphMetrics`. |
+| `OutlineSegmentKind`, `OutlineSegment` | `line`, `quadratic`, `cubic`; one fixed record `{kind, c1, c2, end}` that starts at the previous `end`. A line uses `end`; a quadratic `c1`, `end`; a cubic `c1`, `c2`, `end`. Unused points must be `{0, 0}`, so each curve has one representation and `==` compares by meaning. |
+| `OutlineContour` | `start`, a non-empty `segments` vector and `closed`. A closed contour ends with an **implicit** straight line from the last `end` back to `start`: it is not stored, and is absent when the last `end` already equals `start`. An open contour encloses nothing (font files produce none). |
+| `OutlineFillRule` | `non_zero` (TrueType, CFF) or `even_odd`. The planned adapter does not produce `even_odd`; the enumerator exists for sources that need it. |
+| `GlyphOutline` | `glyph` (a `GlyphId`), `contours` (may be empty: a glyph with an outline but no ink), `fill_rule`, `custom`. Owning, copyable, `==`. |
+| `OutlineLimits` | `max_contours`, `max_points` (every contour's `start` plus each control and end point: line 1, quadratic 2, cubic 3). No member defaults: a value-initialized `OutlineLimits` is all zero; `defaultOutlineLimits()` returns 1024 contours and 65536 points. |
+| `OutlineBox` | `{x, y, width, height}` in the `GlyphMetrics` layout (top-left corner, y down, size not negative). |
+
+### Coordinates and direction
+
+Coordinates are font units with y down: the baseline is `y = 0` and a point above it is negative, so the top of a glyph box in
+`GlyphMetrics` is `bearing_y = -top` of the font file and a point's `y` is minus its font-file `y`. A font file stores y UP, so an
+adapter negates `y` and keeps the order of points and contours. **The flip reverses the direction of every contour.**
+
+Direction is stated through the signed area `S = sum(x[i] * y[i+1] - x[i+1] * y[i])` of the raw numbers (closing line included).
+`S > 0` is counter-clockwise in a y-up plane, and the opposite in this y-down space.
+
+| Source | In the font file (y up) | In this contract (y down) |
+| --- | --- | --- |
+| TrueType, `non_zero` | outer clockwise (`S < 0`), holes counter-clockwise | outer `S > 0`, holes `S < 0` |
+| CFF / PostScript, `non_zero` | outer counter-clockwise (`S > 0`), holes clockwise | outer `S < 0`, holes `S > 0` |
+
+On a screen whose y axis points down the picture is the same as the font file in a y-up plane: a TrueType outer contour reads clockwise, a CFF outer contour counter-clockwise. `S` is taken over the polygon through `start` and every control and end point (closing line included): exact for lines, a control-polygon estimate for curves whose sign matches the true direction for ordinary glyph contours (flatten first when a guarantee is needed). `validate` does **not** check direction: a
+source may be either, and `even_odd` does not depend on it. A consumer that needs one direction (the MSDF generator needs a
+consistent one) reads `fill_rule` and the signed area and normalizes by reversing contours itself; the contract is what lets it do so
+without knowing which font format the outline came from.
+
+### Validation
+
+`validate(const GlyphOutline &, const OutlineLimits &, const FontFace &)` follows `validate(GlyphMetrics, FontFace)`: the face is
+the one the glyph belongs to (it should itself be valid), the limits are explicit, the first violation is reported with the contour and
+segment index in the message, nothing is repaired. Order: glyph below `glyph_count`; `fill_rule` an enumerator; contour count; then
+each contour in order (at least one segment, `start` and every used point within `outline_coordinate_limit` = 2^29, `kind` an
+enumerator, unused points `{0, 0}`, the running point count); then the custom keys.
+
+| `FontError` (appended: values 24, 25) | Raised for |
+| --- | --- |
+| `glyph_out_of_range` (existing) | `glyph` not below `glyph_count` |
+| `invalid_outline` | an empty contour, an unknown kind or fill rule, a nonzero unused point, a coordinate beyond +-2^29 |
+| `outline_limit_exceeded` | more contours than `max_contours`, or a running point total above `max_points` |
+| `invalid_custom_entry` (existing) | an empty or repeated `custom` key |
+
+The bound 2^29 is the exact range of `fontUnitsToPixels`; it also keeps the difference of two coordinates (a box width) within
+`int32_t` and a sum of two coordinates too, so a consumer's integer arithmetic on a few points cannot overflow. Real fonts use a few
+thousand units. The relation of an outline to its `GlyphMetrics` (box, `has_outline`) is not checked.
+
+`outlineControlBox(outline)` returns the integer box of all start, control and end points. It is **conservative**: a Bezier curve lies
+inside the hull of its control points, so the box contains the whole outline, equals the exact ink box when there are only lines, and is
+larger when a control point lies outside the curve's extent (a rasterizer's exact box lies inside it). It uses no floating point and no
+curve math. It does not validate; an outline without a point is `invalid_outline` and a width or height beyond 32 bits is `size_overflow`.
+
+### Ownership and threading
+
+`GlyphOutline` and its parts are owning, copyable plain data: vectors of values, no pointer, no backend object, no reference to the font
+bytes. Const reads and `validate` are thread-safe; writing needs external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
+
+### How other work plugs in
+
+- **Decoder adapter (#527, a later part)**: FreeType's outline tags (on-curve, conic off-curve, cubic off-curve) become `line`, `quadratic`
+  and `cubic` segments, `y` is negated, `fill_rule` is `non_zero`, and `GlyphMetrics::has_outline` says whether an outline exists. It
+  validates what it builds with `validate`; FreeType stays private to the adapter.
+- **SDF/MSDF generator (#343)**: takes a `GlyphOutline` (validated) and a `GlyphMetrics`, normalizes direction as above and produces a
+  `GlyphBitmap`; it needs no FreeType. Tests of the generator use hand-built outlines.
+
+### Not covered
+
+Font decoding and rasterization, the generator, the direction check or normalization, curve flattening, exact curve extrema, hole detection,
+a relation check against `GlyphMetrics`, hinting, and color or variable-font layers. Adding any of them needs a new, append-only member.

@@ -65,6 +65,10 @@ public:
       return "two atlas entries have the same raster key";
     case FontError::rotation_not_supported:
       return "atlas rotation is not supported";
+    case FontError::invalid_outline:
+      return "the glyph outline breaks a rule";
+    case FontError::outline_limit_exceeded:
+      return "the glyph outline has more contours or points than the limits allow";
     }
     return "unknown font error";
   }

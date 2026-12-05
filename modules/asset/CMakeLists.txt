@@ -20,6 +20,7 @@ add_library(terreate_asset STATIC
   src/decode.cpp
   src/font.cpp
   src/glyph_atlas.cpp
+  src/glyph_outline.cpp
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
@@ -28,6 +29,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/decode.hpp
   include/terreate/asset/font.hpp
   include/terreate/asset/glyph_atlas.hpp
+  include/terreate/asset/glyph_outline.hpp
   include/terreate/asset/image_convert.hpp
   include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp
