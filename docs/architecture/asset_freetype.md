@@ -166,8 +166,9 @@ The same bytes, face index and options give the same `FontFace` (the tests open 
 release. Different FreeType releases may report different names, underline values or coverage for the same font.
 
 Rasterization: FreeType's smooth rasterizer works in **integer** 26.6 / 24.8 arithmetic, so the same FreeType release and build gives the
-same bytes for the same bytes of font, glyph and 26.6 size. The tests compare two rasterizers and two calls byte for byte. **Different
-releases can differ by one or two coverage levels** on diagonal and curved edges (the version is in the face's `freetype.version`, and the
+same bytes for the same bytes of font, glyph and 26.6 size. The tests compare two rasterizers and two calls byte for byte. **Measured: the
+fixture's B, C and D at 16 and 23.7 px/em gave byte-identical bitmaps (same sums and FNV hashes) on FreeType 2.13.3 (Debian) and 2.14.3
+(Nix).** Different releases can still differ by one or two coverage levels (the version is in the face's `freetype.version`, and the
 test log prints it with a sum and a hash of a few bitmaps). Golden policy used by the tests: **exact bytes** only where every edge lies on a
 pixel boundary (the rectangle A at 16 and 32 px/em, the .notdef ring) or where the area is an exact fraction of 1/256 (the rectangle B's
 edges, +-1 for the product corners); **bounds** for the triangle and the curve (bounding box, the total coverage within 0.6% and 1.5% of the analytic
