@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <regex>
 #include <span>
@@ -593,10 +594,16 @@ Raster rasterizeGlyph(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float
 
 // The bitmap of a successful, non-empty result, or nullptr (a failed check is already counted).
 const asset::GlyphBitmap *bitmapOf(const Raster &result, const char *message) {
-  if (!check(result.has_value(), message) || !check(result->has_value(), message)) {
+  if (!result.has_value()) {
+    check(false, message);
     return nullptr;
   }
-  return &**result;
+  const std::optional<asset::GlyphBitmap> &bitmap = *result;
+  if (!bitmap.has_value()) {
+    check(false, message);
+    return nullptr;
+  }
+  return &*bitmap;
 }
 
 bool failedRaster(const Raster &result, std::error_code code, const char *message) {
@@ -658,10 +665,16 @@ bool sameBitmap(const asset::GlyphBitmap &a, const asset::GlyphBitmap &b) {
 }
 
 // Whether every pixel of the box [x0, x1) x [y0, y1) of the bitmap has `value`.
-bool boxIs(const asset::GlyphBitmap &bitmap, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1,
-           std::uint32_t y1, int value) {
-  for (std::uint32_t y = y0; y < y1; ++y) {
-    for (std::uint32_t x = x0; x < x1; ++x) {
+struct PixelRect {
+  std::uint32_t x0;
+  std::uint32_t y0;
+  std::uint32_t x1;
+  std::uint32_t y1;
+};
+
+bool boxIs(const asset::GlyphBitmap &bitmap, const PixelRect &rect, int value) {
+  for (std::uint32_t y = rect.y0; y < rect.y1; ++y) {
+    for (std::uint32_t x = rect.x0; x < rect.x1; ++x) {
       if (pixelAt(bitmap, x, y) != value) {
         return false;
       }
@@ -719,8 +732,9 @@ void testGlyphIndex() {
   const auto none = no_cmap.glyphIndex(U'A');
   check(none.has_value() && none->value == 0, "a face without a character map maps nothing");
 
-  ft::FontRasterizer moved = std::move(rasterizer);
-  failedWithCode(rasterizer.glyphIndex(U'A'),
+  auto holder = std::make_unique<ft::FontRasterizer>(openFixture(font));
+  ft::FontRasterizer moved = std::move(*holder);
+  failedWithCode(holder->glyphIndex(U'A'),
                  ft::make_error_code(ft::FreetypeError::invalid_rasterizer),
                  "glyphIndex on a moved-from rasterizer");
   const auto after = moved.glyphIndex(U'A');
@@ -774,7 +788,8 @@ void testMetrics() {
   }
   // The same values again: loading does not depend on earlier calls (or on any size).
   const auto first = rasterizer.metrics(asset::GlyphId{fx::glyph_d});
-  (void)rasterizer.rasterize(asset::GlyphId{fx::glyph_a}, rasterOptions(37.5F));
+  const auto sized = rasterizer.rasterize(asset::GlyphId{fx::glyph_a}, rasterOptions(37.5F));
+  check(sized.has_value(), "rasterize sets a size");
   const auto second = rasterizer.metrics(asset::GlyphId{fx::glyph_d});
   check(first.has_value() && second.has_value() && first->bearing_x == second->bearing_x &&
             first->width == second->width && first->advance_x == second->advance_x,
@@ -789,8 +804,9 @@ void testMetrics() {
   ft::FontRasterizer long_loca = openFixture(fx::build({.long_loca = true}));
   const auto from_long = long_loca.metrics(asset::GlyphId{fx::glyph_e});
   check(from_long.has_value() && from_long->bearing_y == -fx::e_y_max, "metrics, long loca");
-  ft::FontRasterizer moved = std::move(rasterizer);
-  failedWithCode(rasterizer.metrics(asset::GlyphId{fx::glyph_a}),
+  auto holder = std::make_unique<ft::FontRasterizer>(openFixture(font));
+  ft::FontRasterizer moved = std::move(*holder);
+  failedWithCode(holder->metrics(asset::GlyphId{fx::glyph_a}),
                  ft::make_error_code(ft::FreetypeError::invalid_rasterizer),
                  "metrics on a moved-from rasterizer");
 }
@@ -806,7 +822,7 @@ void testRasterizeGolden() {
   if (a != nullptr) {
     check(widthOf(*a) == 8 && heightOf(*a) == 12, "A is 8 x 12");
     check(a->bearing_x_px == 2 && a->bearing_y_px == -12, "A: bearings (y down)");
-    check(boxIs(*a, 0, 0, 8, 12, 255), "A is exactly 255 everywhere (pixel-aligned edges)");
+    check(boxIs(*a, {0, 0, 8, 12}, 255), "A is exactly 255 everywhere (pixel-aligned edges)");
     check(a->key == asset::GlyphKey{id, asset::GlyphId{fx::glyph_a}}, "A: the key");
     check(a->kind == asset::GlyphRasterKind::coverage &&
               a->image.format == asset::PixelFormat::r8 &&
@@ -836,10 +852,10 @@ void testRasterizeGolden() {
   if (notdef != nullptr) {
     check(widthOf(*notdef) == 12 && heightOf(*notdef) == 12, ".notdef is 12 x 12");
     check(notdef->bearing_x_px == 2 && notdef->bearing_y_px == -12, ".notdef: bearings");
-    check(boxIs(*notdef, 0, 0, 12, 1, 255) && boxIs(*notdef, 0, 11, 12, 12, 255) &&
-              boxIs(*notdef, 0, 1, 1, 11, 255) && boxIs(*notdef, 11, 1, 12, 11, 255),
+    check(boxIs(*notdef, {0, 0, 12, 1}, 255) && boxIs(*notdef, {0, 11, 12, 12}, 255) &&
+              boxIs(*notdef, {0, 1, 1, 11}, 255) && boxIs(*notdef, {11, 1, 12, 11}, 255),
           ".notdef: the ring is 255");
-    check(boxIs(*notdef, 1, 1, 11, 11, 0), ".notdef: the counter is 0 (the hole is not filled)");
+    check(boxIs(*notdef, {1, 1, 11, 11}, 0), ".notdef: the counter is 0 (the hole is not filled)");
   }
 
   // 'B': x 100..613 (1.5625 .. 9.578125 px), y 0..700 (0 .. 10.9375 px): a 9 x 11 box whose edges
@@ -855,10 +871,10 @@ void testRasterizeGolden() {
     const int left_full = 112;  // 0.4375 * 256
     const int right_full = 148; // 0.578125 * 256
     const int top_full = 240;   // 0.9375 * 256
-    check(boxIs(*b, 1, 1, 8, 11, 255), "B: the interior is 255");
-    check(boxIs(*b, 0, 1, 1, 11, left_full), "B: the left edge column");
-    check(boxIs(*b, 8, 1, 9, 11, right_full), "B: the right edge column");
-    check(boxIs(*b, 1, 0, 8, 1, top_full), "B: the top edge row");
+    check(boxIs(*b, {1, 1, 8, 11}, 255), "B: the interior is 255");
+    check(boxIs(*b, {0, 1, 1, 11}, left_full), "B: the left edge column");
+    check(boxIs(*b, {8, 1, 9, 11}, right_full), "B: the right edge column");
+    check(boxIs(*b, {1, 0, 8, 1}, top_full), "B: the top edge row");
     check(absDiff(pixelAt(*b, 0, 0), 105) <= 1, "B: top-left corner (0.4375 * 0.9375 * 256 = 105)");
     check(absDiff(pixelAt(*b, 8, 0), 139) <= 1,
           "B: top-right corner (0.578125 * 0.9375 * 256 = 138.75)");
@@ -902,7 +918,7 @@ void testRasterizeGolden() {
       }
     }
     check(worst <= 2, "D: top-bottom symmetry within 2 levels");
-    check(boxIs(*d, 0, 0, 6, 12, 255), "D: the straight part (x 128..512) is full");
+    check(boxIs(*d, {0, 0, 6, 12}, 255), "D: the straight part (x 128..512) is full");
     check(pixelAt(*d, 9, 0) == 0 && pixelAt(*d, 9, 11) == 0, "D: the round corners are empty");
   }
 
@@ -954,7 +970,7 @@ void testRasterizeGolden() {
   const asset::GlyphBitmap *a32 = bitmapOf(a32_result, "A at 32");
   if (a32 != nullptr) {
     check(widthOf(*a32) == 16 && heightOf(*a32) == 24 && a32->bearing_x_px == 4 &&
-              a32->bearing_y_px == -24 && boxIs(*a32, 0, 0, 16, 24, 255),
+              a32->bearing_y_px == -24 && boxIs(*a32, {0, 0, 16, 24}, 255),
           "A at 32 px/em is the exact 16 x 24 rectangle");
   }
   // Bigger than the glyph: the default limits accept 1024 px/em.
@@ -1157,11 +1173,12 @@ void testRasterizeRejections() {
   const auto after = rasterizeGlyph(rasterizer, fx::glyph_a, 16.0F);
   const asset::GlyphBitmap *after_bitmap = bitmapOf(after, "A after the failures");
   check(after_bitmap != nullptr && widthOf(*after_bitmap) == 8 &&
-            boxIs(*after_bitmap, 0, 0, 8, 12, 255),
+            boxIs(*after_bitmap, {0, 0, 8, 12}, 255),
         "the rasterizer is usable after failed calls");
 
-  ft::FontRasterizer moved = std::move(rasterizer);
-  failedRaster(rasterizeGlyph(rasterizer, fx::glyph_a, 16.0F),
+  auto holder = std::make_unique<ft::FontRasterizer>(openFixture(font));
+  ft::FontRasterizer moved = std::move(*holder);
+  failedRaster(rasterizeGlyph(*holder, fx::glyph_a, 16.0F),
                ft::make_error_code(ft::FreetypeError::invalid_rasterizer),
                "rasterize on a moved-from rasterizer");
 }
@@ -1241,7 +1258,7 @@ void testRasterizeMemoryBudget() {
   // The refusal is not sticky: a small glyph works afterwards, and the failure repeats.
   const auto small = rasterizeGlyph(*opened, fx::glyph_a, 16.0F);
   const asset::GlyphBitmap *small_bitmap = bitmapOf(small, "a small glyph after the refusal");
-  check(small_bitmap != nullptr && boxIs(*small_bitmap, 0, 0, 8, 12, 255),
+  check(small_bitmap != nullptr && boxIs(*small_bitmap, {0, 0, 8, 12}, 255),
         "a refused bitmap does not poison later calls");
   failedRaster(rasterizeGlyph(*opened, fx::glyph_a, 512.0F),
                ft::make_error_code(ft::FreetypeError::out_of_memory), "the refusal repeats");
@@ -1315,7 +1332,7 @@ void testRasterizeHostile() {
   const fx::Bytes original = fx::build();
   ft::RasterLimits limits = ft::defaultRasterLimits();
   limits.max_bitmap_dimension = 512;
-  limits.max_bitmap_pixels = 512 * 512;
+  limits.max_bitmap_pixels = std::uint64_t{512} * 512;
   const auto acceptable = [](const terreate::Error &error) {
     const std::error_category &category = error.code().category();
     return category == ft::freetype_error_category() || category == asset::font_error_category() ||
