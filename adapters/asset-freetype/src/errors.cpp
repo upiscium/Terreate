@@ -53,4 +53,6 @@ auto make_error_code(FreetypeError error) noexcept -> std::error_code {
 
 auto defaultFreetypeLimits() noexcept -> FreetypeLimits { return FreetypeLimits{}; }
 
+auto defaultRasterLimits() noexcept -> RasterLimits { return RasterLimits{}; }
+
 } // namespace terreate::adapter::asset_freetype

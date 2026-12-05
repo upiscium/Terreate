@@ -8,6 +8,21 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **FreeType Adapter, part 2: glyph lookup, metrics and coverage rasterization (#527; refs #203)**: `FontRasterizer` gains
+  `glyphIndex(char32_t)` (Unicode cmap; unmapped is `GlyphId{0}`), `metrics(GlyphId)` (font units, y DOWN, loaded unscaled and
+  unhinted; validated against the face; `glyph_out_of_range` and `size_overflow` are the Asset `FontError`s) and
+  `rasterize(GlyphId, RasterizeOptions)`: an 8-bit `coverage` `GlyphBitmap` (`r8`, linear, bearings in pixels with y DOWN) at the integer
+  origin, or `std::nullopt` for a glyph without ink. `RasterizeOptions` requires the `FontScale`, the `HintingMode` (`none`, or
+  `font_native`, which runs the font's bytecode: larger attack surface, not the default; the automatic hinter is not available) and
+  the `RasterLimits` (`max_em_pixels` 1024, `max_bitmap_dimension` 2048, `max_bitmap_pixels` 4194304; `defaultRasterLimits()`);
+  `FontScale::hinting_hint` is ignored. The size is the 26.6 em of `asset::quantizeEmPixels`, so one `RasterKey` is one bitmap. The
+  bitmap size is computed from the outline's control box and checked (`asset::DecodeError` values, the FreeType memory budget)
+  BEFORE it is rendered. `FreetypeLimits` gains `max_outline_points` (65535) and `max_contours` (4096), checked after the glyph is
+  loaded; `FreetypeError::unsupported_glyph` is used for a non-outline glyph. The effective hinting is recorded as
+  `freetype.hinting`. FreeType's smooth rasterizer is integer arithmetic: the same release gives the same bytes, releases may differ by
+  a level or two (the tests use exact bytes only for pixel-aligned rectangles and bounds elsewhere). Tests: `adapter.asset_freetype`.
+  Not covered: color, variable, bitmap-strike and CFF glyphs, vertical metrics (no fixture), outlines (a later part).
+
 - **FreeType Adapter, part 1: build foundation and open (#527)**: `Terreate::AdapterAssetFreetype` (header
   `<terreate/adapter/asset_freetype/rasterizer.hpp>`, option `TERREATE_BUILD_ADAPTER_ASSET_FREETYPE`) opens one face of an in-memory
   TrueType/OpenType font with FreeType into a validated `asset::FontFace`: `inspectFontContainer` (signature only),

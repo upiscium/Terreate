@@ -1,4 +1,4 @@
-# FreeType Adapter: opening TrueType and OpenType faces from memory (#527, part 1)
+# FreeType Adapter: opening faces, glyph metrics and coverage rasterization (#527, parts 1 and 2)
 
 `Terreate::AdapterAssetFreetype` opens **one face** of an in-memory TrueType or OpenType font with
 [FreeType](https://freetype.org) and describes it as an `asset::FontFace` (metrics, names, Unicode coverage, flags), checked by
@@ -21,8 +21,9 @@ if (opened) {
 }
 ```
 
-This is **part 1 of 4** of the Issue: build foundation and opening. Glyph metrics, rasterization (and the hinting policy, planned
-for part 2), outline access and distance fields are not here; `FontRasterizer` has no member for them yet.
+This is **parts 1 and 2 of 4** of the Issue: build foundation and opening (part 1), glyph lookup, glyph metrics and coverage
+rasterization with the hinting policy (part 2, [below](#glyph-lookup-and-metrics)). Outline access and distance fields are not here;
+`FontRasterizer` has no member for them yet.
 
 ## Responsibility and non-goals
 
@@ -78,13 +79,101 @@ is *added*, before it is removed; removing it stops its use, not that load attem
 `LD_DEBUG=libs`: one failed search per library creation when HarfBuzz is not on the loader path). Which HarfBuzz is loaded then
 depends on the dynamic loader's search path.
 
-The hinting policy (hinted or unhinted outlines, the load flags) is **planned** for part 2 and decided there; opening does
-not load glyphs.
+Opening does not load glyphs. The hinting policy is [below](#hinting).
+
+## Glyph lookup and metrics
+
+```cpp
+auto glyph = rasterizer.glyphIndex(U'A');                      // Result<GlyphId>; unmapped is GlyphId{0} (.notdef)
+auto metrics = rasterizer.metrics(*glyph);                     // Result<GlyphMetrics>, font units, y DOWN
+```
+
+`glyphIndex` uses the Unicode character map only (selected at open); a value above U+10FFFF, a surrogate, a code point the map lacks and
+every code point of a face without a Unicode map give `GlyphId{0}`. It is a `Result` only because a moved-from object reports
+`invalid_rasterizer`.
+
+`metrics` loads the glyph with `FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP`, so the numbers are font units and
+independent of any size set before. `bearing_x` is `horiBearingX`, **`bearing_y = -horiBearingY`** (y down: a glyph above the baseline
+is negative), `width` and `height` are FreeType's, `advance_x` is `horiAdvance`, `advance_y` is `vertAdvance` only when
+`face().flags.vertical` and 0 otherwise, `has_outline` is true when FreeType loaded an outline, `is_color` is always false and `custom` is
+empty. The space has width 0, height 0 and an (empty) outline. The result is checked with `validate(GlyphMetrics, FontFace)`; a glyph
+at or above the glyph count is `asset::FontError::glyph_out_of_range`, a value outside int32 `size_overflow`.
+
+## Rasterization
+
+```cpp
+asset::FontScale scale;
+scale.em_pixels = 16.0F;                                       // required: no default is valid
+auto bitmap = rasterizer.rasterize(*glyph, ft::RasterizeOptions{scale, ft::HintingMode::none, ft::defaultRasterLimits()});
+// Result<std::optional<GlyphBitmap>>: nullopt for a glyph without ink
+```
+
+All three members of `RasterizeOptions` are required (its constructor takes all of them). The result is a `GlyphBitmap` of kind
+`coverage`, `r8`, linear, alpha none, one 2D layer and one mip level with no row padding, key `{face id, glyph}`, accepted by
+`validate(GlyphBitmap)` and by `validate(GlyphAtlas, ...)` once placed in a page (the tests do that). A glyph without ink (the space)
+has **no bitmap**: the result is `std::nullopt`, because a `GlyphBitmap` cannot be empty.
+
+**Conventions.** The pen origin is the integer pixel position: there is **no subpixel offset** (a caller that wants one needs a
+later part). The bitmap is the outline's control box rounded outwards to whole pixels. `bearing_x_px` is FreeType's `bitmap_left`;
+`bearing_y_px` is **`-bitmap_top`**, the y of the bitmap's top edge relative to the baseline, y DOWN, as the `GlyphBitmap` contract
+says (so 'A' at 16 px/em is `-12`). Rendering is `FT_RENDER_MODE_NORMAL` only: no LCD (`FT_Library_SetLcdFilter` is never called), no
+gamma, no stem darkening, no emboldening or slant, no variable instance, no color strike.
+
+**Size.** `em_q6 = asset::quantizeEmPixels(em_pixels)` is the 26.6 value a `RasterKey` carries, and the face is sized with
+`FT_Set_Char_Size(em_q6, em_q6, 72, 72)`, so the ppem is `em_q6 / 64` exactly and **one `RasterKey` is one bitmap** (16.0 and
+16.0039 give the same bytes; the tests check it). `em_pixels` must pass `validate(FontScale)` and the quantization
+(`invalid_scale`, `size_overflow` of Asset).
+
+**Limits** (`RasterLimits`, per call; defaults from `defaultRasterLimits()`): `max_em_pixels` 1024 (compared after quantization, must be
+in (0, 16384] or the call is `invalid_option`; above it is `FreetypeError::limit_exceeded`), `max_bitmap_dimension` 2048 and
+`max_bitmap_pixels` 4194304 (`asset::DecodeError::dimension_exceeded` / `pixel_count_exceeded`, checked with `asset::checkImageSize`).
+The outline's bounds are `FreetypeLimits::max_outline_points` (65535) and `max_contours` (4096), fixed at open and checked on the
+loaded outline (composites included): above them is `limit_exceeded`. The size of the bitmap is computed from `FT_Outline_Get_CBox`
+**before** `FT_Render_Glyph` is called, checked against the limits and against the memory budget that is still free
+(`FreetypeError::out_of_memory`), so a hostile glyph does not make FreeType allocate a huge bitmap. A glyph that FreeType loads
+as something other than an outline is `FreetypeError::unsupported_glyph` (no fixture: not tested). A failed call leaves the object
+usable (a refused allocation is forgotten at the start of the next call).
+
+**Order of the checks:** valid object, scale, limits, glyph range, FreeType load, glyph kind, outline points and contours, bitmap size
+and budget, render.
+
+### Hinting
+
+`RasterizeOptions::hinting` is `HintingMode::none` or `HintingMode::font_native`; there is no default. `FontScale::hinting_hint` is
+**ignored** by this API (it is a hint for backends; `HintingMode` is the explicit control).
+
+| Mode | Load flags | Meaning |
+| --- | --- | --- |
+| `none` | `FT_LOAD_NO_HINTING \| FT_LOAD_NO_AUTOHINT \| FT_LOAD_NO_BITMAP` | the scaled outline is rendered as it is |
+| `font_native` | `FT_LOAD_NO_AUTOHINT \| FT_LOAD_NO_BITMAP` | the font's own hinting runs |
+
+The automatic hinter is **not** a mode: the Adapter removes the module. `font_native` executes the font's bytecode in FreeType's
+interpreter: **a larger attack surface than `none`, and not the default.** Use it only for fonts you trust. A TrueType font with
+`head.flags` bit 3 makes FreeType round the size to a whole ppem in this mode, as the TrueType specification asks (16.4 renders as 16):
+two different `RasterKey`s can then give one bitmap. The effective mode is recorded in the bitmap's `custom` as `freetype.hinting`.
+
+**What the tests show about hinting, honestly:** the fixture has no hinting instructions, so `none` and `font_native` give identical
+pixels. That proves the `font_native` path loads, sizes and renders like `none`; it does **not** prove that real hinting works or
+changes anything.
+
+**R1, head.flags bit 3 (verified by running on FreeType 2.14.3 and 2.13.3):** with `FT_LOAD_NO_HINTING` FreeType uses the unrounded
+scale even for a font with bit 3, so the unflagged and flagged fixtures render identically at 16.4, 16.5, 20.5 and 23.7 px/em. No
+switch to an unscaled load with an own transform was needed, and `none` keeps the `FT_Set_Char_Size` path.
 
 ## Determinism
 
 The same bytes, face index and options give the same `FontFace` (the tests open twice and compare every member), on one FreeType
 release. Different FreeType releases may report different names, underline values or coverage for the same font.
+
+Rasterization: FreeType's smooth rasterizer works in **integer** 26.6 / 24.8 arithmetic, so the same FreeType release and build gives the
+same bytes for the same bytes of font, glyph and 26.6 size. The tests compare two rasterizers and two calls byte for byte. **Measured: the
+fixture's B, C and D at 16 and 23.7 px/em gave byte-identical bitmaps (same sums and FNV hashes) on FreeType 2.13.3 (Debian) and 2.14.3
+(Nix).** Different releases can still differ by one or two coverage levels (the version is in the face's `freetype.version`, and the
+test log prints it with a sum and a hash of a few bitmaps). Golden policy used by the tests: **exact bytes** only where every edge lies on a
+pixel boundary (the rectangle A at 16 and 32 px/em, the .notdef ring) or where the area is an exact fraction of 1/256 (the rectangle B's
+edges, +-1 for the product corners); **bounds** for the triangle and the curve (bounding box, the total coverage within 0.6% and 1.5% of the analytic
+area, which FreeType puts slightly below because a full pixel is 255 and a partial one is rounded down, top-bottom symmetry within 2 levels,
+growth with the size); never a hash of a diagonal or curved glyph.
 
 ## Hostile input
 
@@ -97,7 +186,8 @@ a named error or a face that passes `validate`, with no crash; this is a smoke t
 ## Threading and ownership
 
 `FontRasterizer` is move-only and owns **one** `FT_Library`, **one** `FT_Face` and a private copy of the bytes. One object is for
-one thread at a time: its methods are not safe for concurrent calls, even `const` ones, and there is no internal mutex. Parallel use
+one thread at a time: its methods are not safe for concurrent calls, even `const` ones (and `glyphIndex`, `metrics` and `rasterize` are not
+`const`, because they change FreeType's face state: size and glyph slot), and there is no internal mutex. Parallel use
 is one `FontRasterizer` per thread (FreeType keeps no process-wide state here; the test runs two threads). A moved-from object
 reports `valid() == false`, `check()` fails with `invalid_rasterizer`, and `face()` returns an empty description (id 0).
 
@@ -131,11 +221,13 @@ ships the library together with an application. The FTL text is part of the Free
 ## Errors
 
 `FreetypeError` (category `terreate.adapter.asset_freetype`, values from 1, append-only): `malformed_font`,
-`unsupported_container`, `unsupported_font_kind`, `unsupported_glyph` (reserved for glyph access), `invalid_face_index`,
-`container_mismatch`, `invalid_option`, `out_of_memory`, `limit_exceeded` (face count, coverage ranges), `backend_failure` (the
+`unsupported_container`, `unsupported_font_kind`, `unsupported_glyph` (a glyph that is not an outline), `invalid_face_index`,
+`container_mismatch`, `invalid_option` (also an unusable `RasterLimits::max_em_pixels`), `out_of_memory`, `limit_exceeded` (face count,
+coverage ranges, outline points and contours, `max_em_pixels`), `backend_failure` (the
 FreeType error code is in the message; the raw code is not API), `backend_version_mismatch`, `invalid_rasterizer`. Size failures
-are the shared `asset::DecodeError::input_too_large`; description failures are `asset::FontError` (for example `limit_exceeded`
-for the glyph count, `zero_units_per_em`).
+are the shared `asset::DecodeError::input_too_large` (input) and `dimension_exceeded` / `pixel_count_exceeded` (bitmap); description
+failures are `asset::FontError` (for example `limit_exceeded` for the glyph count, `zero_units_per_em`, and for glyphs
+`glyph_out_of_range`, `size_overflow`, `invalid_scale`).
 
 ## Tests
 
@@ -146,8 +238,20 @@ plus a two-face collection and variants). The builder's tables were checked agai
 builder's own structure (sorted directory, checksums, shared collection tables); every `FontFace` value; optional tables missing; the
 collection faces and the index rules; container detection, mismatch, WOFF, WOFF2, unknown and corrupt OTTO; every limit one at a
 time including a bisected `out_of_memory` threshold; hostile truncations and byte flips; independence from `FREETYPE_PROPERTIES`;
-two threads; the moved-from object; and determinism. The component matrix, the include-boundary check and the installed-package smoke
+two threads; the moved-from object; and determinism. Part 2 adds: `glyphIndex` (mapped, unmapped, .notdef, values beyond the range, no
+cmap, moved-from); `metrics` of every fixture glyph against the builder's numbers (font units, y down), the composite, the space, glyphs out of
+range; golden bitmaps (A and the .notdef ring exact, B's edge columns and rows analytic, C and D by bounding box, area bound,
+symmetry and growth, E equal to A shifted, the space empty); two rasterizers and two calls byte-identical; the 26.6 equivalence of sizes; hinting
+recorded and (for a font without instructions) equal; R1; every rejection (em 0, NaN, infinity, below 1/128, above `max_em_pixels`, unusable
+`max_em_pixels`, bitmap dimension and pixel limits, outline points and contours, the memory budget, out-of-range glyph, moved-from) with
+the object usable afterwards; a rasterized bitmap placed in a hand-built `GlyphAtlas` that `validate` accepts; and a flip-every-byte
+smoke test through `metrics` and `rasterize`. The component matrix, the include-boundary check and the installed-package smoke
 test cover the build rules (default, explicit, without Asset, without FreeType, too old, static-only, isolation).
+
+**Not covered (part 2):** `unsupported_glyph` (no non-outline fixture); color, variable and bitmap-strike glyphs; vertical metrics (the fixture
+has no `vhea`: only `advance_y == 0` is tested); `size_overflow` of a metric (no fixture reaches 2^31); a font whose hinting
+instructions actually change the outline (so `font_native` is exercised only as a code path); subpixel origins, LCD, fake bold or italic
+(not offered); FreeType's time.
 
 **Not covered:** OTF/CFF fonts; WOFF decompression; the version-mismatch path (needs a different library at run time);
 FreeType releases other than 2.13.3 and 2.14.3; Windows and macOS; FreeType's time and its memory outside the allocator.

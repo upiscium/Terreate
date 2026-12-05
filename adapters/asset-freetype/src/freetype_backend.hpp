@@ -8,6 +8,7 @@
 #include <freetype/fterrors.h>
 #include <freetype/ftfntfmt.h>
 #include <freetype/ftmodapi.h>
+#include <freetype/ftoutln.h>
 #include <freetype/ftsystem.h>
 #include <freetype/tttables.h>
 #include <ft2build.h>
@@ -44,6 +45,13 @@ public:
   [[nodiscard]] auto exceeded() const noexcept -> bool { return exceeded_; }
   /// The bytes held right now.
   [[nodiscard]] auto live() const noexcept -> std::uint64_t { return live_; }
+  /// The bytes that may still be allocated before the limit is reached.
+  [[nodiscard]] auto remaining() const noexcept -> std::uint64_t {
+    return live_ < limit_ ? limit_ - live_ : 0;
+  }
+  /// Forgets a refused allocation, so that the next operation reports only its own. A refusal is
+  /// sticky until then: `exceeded()` stays true.
+  void resetExceeded() noexcept { exceeded_ = false; }
 
 private:
   static constexpr std::size_t header_size = 16;
