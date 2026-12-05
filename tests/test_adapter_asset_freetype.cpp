@@ -1348,6 +1348,12 @@ void testRasterizeHostile() {
       const auto metrics = opened->metrics(asset::GlyphId{glyph});
       ok = ok && (metrics.has_value() ? asset::validate(*metrics, opened->face()).has_value()
                                       : acceptable(metrics.error()));
+      const auto outline =
+          opened->outline(asset::GlyphId{glyph}, ft::OutlineOptions(asset::defaultOutlineLimits()));
+      ok = ok && (outline.has_value()
+                      ? asset::validate(*outline, asset::defaultOutlineLimits(), opened->face())
+                            .has_value()
+                      : acceptable(outline.error()));
       for (const ft::HintingMode hinting : {ft::HintingMode::none, ft::HintingMode::font_native}) {
         const auto raster =
             opened->rasterize(asset::GlyphId{glyph}, rasterOptions(48.0F, hinting, limits));
@@ -1367,6 +1373,521 @@ void testRasterizeHostile() {
     }
   }
   check(ok, "every flipped font gives named errors or valid metrics and bitmaps");
+}
+
+// ---- Outlines (#527) ---------------------------------------------------------------------------
+
+using Outline = terreate::Result<asset::GlyphOutline>;
+using Point = asset::OutlinePoint;
+using Kind = asset::OutlineSegmentKind;
+
+Outline outlineOf(ft::FontRasterizer &rasterizer, std::uint32_t glyph,
+                  const asset::OutlineLimits &limits) {
+  return rasterizer.outline(asset::GlyphId{glyph}, ft::OutlineOptions(limits));
+}
+
+Outline outlineOf(ft::FontRasterizer &rasterizer, std::uint32_t glyph) {
+  return outlineOf(rasterizer, glyph, asset::defaultOutlineLimits());
+}
+
+const asset::GlyphOutline *outlineValue(const Outline &result, const char *message) {
+  if (!result.has_value()) {
+    check(false, message);
+    return nullptr;
+  }
+  return &*result;
+}
+
+asset::OutlineSegment lineSegment(const Point &end) {
+  return asset::OutlineSegment{Kind::line, Point{}, Point{}, end};
+}
+
+asset::OutlineSegment quadSegment(const Point &control, const Point &end) {
+  return asset::OutlineSegment{Kind::quadratic, control, Point{}, end};
+}
+
+struct ExpectedContour {
+  Point start;
+  std::vector<asset::OutlineSegment> segments;
+};
+
+// The signed area of the contract: the sum of x[i] * y[i + 1] - x[i + 1] * y[i] over the polygon
+// through the start and every control and end point, the implicit closing line included.
+std::int64_t signedArea(const asset::OutlineContour &contour) {
+  std::vector<Point> points{contour.start};
+  for (const asset::OutlineSegment &segment : contour.segments) {
+    if (segment.kind != Kind::line) {
+      points.push_back(segment.c1);
+    }
+    if (segment.kind == Kind::cubic) {
+      points.push_back(segment.c2);
+    }
+    points.push_back(segment.end);
+  }
+  std::int64_t sum = 0;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const Point &a = points[i];
+    const Point &b = points[(i + 1) % points.size()];
+    sum += static_cast<std::int64_t>(a.x) * b.y - static_cast<std::int64_t>(b.x) * a.y;
+  }
+  return sum;
+}
+
+// Whether the outline has exactly these contours, in order, closed, with a non-zero fill rule, the
+// glyph, and no custom entries.
+bool outlineIs(const asset::GlyphOutline &outline, std::uint32_t glyph,
+               const std::vector<ExpectedContour> &expected) {
+  if (outline.glyph.value != glyph || outline.fill_rule != asset::OutlineFillRule::non_zero ||
+      !outline.custom.empty() || outline.contours.size() != expected.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    const asset::OutlineContour &got = outline.contours[i];
+    if (!got.closed || got.start != expected[i].start || got.segments != expected[i].segments) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// y up font-file numbers to the contract's y down.
+Point down(const Point &up) { return Point{up.x, -up.y}; }
+
+void testOutlineGolden() {
+  const fx::Bytes font = fx::build({.extra_outline_glyphs = true});
+  ft::FontRasterizer rasterizer = openFixture(font);
+  check(rasterizer.face().glyph_count == fx::glyph_count_extended, "the extended fixture");
+
+  // A: the rectangle x 128..640, y 0..768 (y up) is four points: a start and three lines. The
+  // closing line is implicit, not stored. y is negated: the top edge is y = -768.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_a);
+    const asset::GlyphOutline *a = outlineValue(result, "A has an outline");
+    if (a != nullptr) {
+      check(outlineIs(*a, fx::glyph_a,
+                      {{down({128, 0}),
+                        {lineSegment(down({128, 768})), lineSegment(down({640, 768})),
+                         lineSegment(down({640, 0}))}}}),
+            "A: the rectangle, y flipped, no stored closing line");
+      check(a->contours.size() == 1 && signedArea(a->contours.front()) == std::int64_t{786'432},
+            "A: an outer TrueType contour has S > 0 in the contract's y down coordinates");
+      check(asset::validate(*a, asset::defaultOutlineLimits(), rasterizer.face()).has_value(),
+            "A validates");
+    }
+  }
+  // B, C.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_b);
+    const asset::GlyphOutline *b = outlineValue(result, "B has an outline");
+    if (b != nullptr) {
+      check(outlineIs(*b, fx::glyph_b,
+                      {{down({100, 0}),
+                        {lineSegment(down({100, 700})), lineSegment(down({613, 700})),
+                         lineSegment(down({613, 0}))}}}),
+            "B: the rectangle");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_c);
+    const asset::GlyphOutline *c = outlineValue(result, "C has an outline");
+    if (c != nullptr) {
+      check(outlineIs(
+                *c, fx::glyph_c,
+                {{down({128, 0}), {lineSegment(down({128, 768})), lineSegment(down({768, 0}))}}}),
+            "C: the triangle is a start and two lines (the third edge is the implicit closing)");
+      check(c->contours.size() == 1 && signedArea(c->contours.front()) == std::int64_t{491'520},
+            "C: S > 0");
+    }
+  }
+  // D: quadratic segments with the exact control points; the closing line is implicit.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_d);
+    const asset::GlyphOutline *d = outlineValue(result, "D has an outline");
+    if (d != nullptr) {
+      check(outlineIs(*d, fx::glyph_d,
+                      {{down({128, 0}),
+                        {lineSegment(down({128, 768})), lineSegment(down({512, 768})),
+                         quadSegment(down({768, 768}), down({768, 384})),
+                         quadSegment(down({768, 0}), down({512, 0}))}}}),
+            "D: lines and quadratic segments with their control points");
+      check(d->contours.size() == 1 && signedArea(d->contours.front()) > 0, "D: S > 0");
+    }
+  }
+  // E: the composite is A translated by (128, 64) y up, that is (128, -64) y down.
+  {
+    const auto a_result = outlineOf(rasterizer, fx::glyph_a);
+    const auto e_result = outlineOf(rasterizer, fx::glyph_e);
+    const asset::GlyphOutline *e = outlineValue(e_result, "E has an outline");
+    if (e != nullptr) {
+      check(outlineIs(*e, fx::glyph_e,
+                      {{down({256, 64}),
+                        {lineSegment(down({256, 832})), lineSegment(down({768, 832})),
+                         lineSegment(down({768, 64}))}}}),
+            "E: the composite resolved");
+      if (a_result.has_value()) {
+        asset::GlyphOutline moved = *a_result;
+        moved.glyph = asset::GlyphId{fx::glyph_e};
+        for (asset::OutlineContour &contour : moved.contours) {
+          contour.start = Point{contour.start.x + fx::e_dx, contour.start.y - fx::e_dy};
+          for (asset::OutlineSegment &segment : contour.segments) {
+            segment.end = Point{segment.end.x + fx::e_dx, segment.end.y - fx::e_dy};
+          }
+        }
+        check(moved == *e, "E equals A translated by (e_dx, -e_dy)");
+      }
+    }
+  }
+  // .notdef: two contours in the file's order. The outer one is S > 0 and the hole S < 0 (in
+  // TrueType the outer contour is clockwise in the file's y up plane, the hole counter-clockwise;
+  // negating y reverses both).
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_notdef);
+    const asset::GlyphOutline *n = outlineValue(result, ".notdef has an outline");
+    if (n != nullptr) {
+      check(outlineIs(*n, fx::glyph_notdef,
+                      {{down({128, 0}),
+                        {lineSegment(down({128, 768})), lineSegment(down({896, 768})),
+                         lineSegment(down({896, 0}))}},
+                       {down({192, 64}),
+                        {lineSegment(down({832, 64})), lineSegment(down({832, 704})),
+                         lineSegment(down({192, 704}))}}}),
+            ".notdef: the outer contour and the hole, in order");
+      check(n->contours.size() == 2 && signedArea(n->contours[0]) == std::int64_t{1'179'648} &&
+                signedArea(n->contours[1]) == std::int64_t{-819'200},
+            ".notdef: outer S > 0, hole S < 0");
+    }
+  }
+  // The space has an outline without contours.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_space);
+    const asset::GlyphOutline *space = outlineValue(result, "the space has an outline");
+    if (space != nullptr) {
+      check(outlineIs(*space, fx::glyph_space, {}), "the space: zero contours");
+      check(!asset::outlineControlBox(*space).has_value(), "no points, no control box");
+    }
+  }
+}
+
+void testOutlineContourRules() {
+  const fx::Bytes font = fx::build({.extra_outline_glyphs = true});
+  ft::FontRasterizer rasterizer = openFixture(font);
+  // F: the consecutive off-curve points (384,768) and (640,768) imply the on-curve point (512,768)
+  // between them: two quadratic segments, the first ending at the midpoint.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_f);
+    const asset::GlyphOutline *f = outlineValue(result, "F has an outline");
+    if (f != nullptr) {
+      check(outlineIs(
+                *f, fx::glyph_f,
+                {{down({128, 0}),
+                  {lineSegment(down({128, 768})), quadSegment(down({384, 768}), down({512, 768})),
+                   quadSegment(down({640, 768}), down({640, 0}))}}}),
+            "F: the implied midpoint between two off-curve points");
+    }
+  }
+  // G: the contour starts with an off-curve point and ends on-curve: it starts at the last point
+  // (128, 384); that point is not repeated as a segment end except through the implicit closing.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_g);
+    const asset::GlyphOutline *g = outlineValue(result, "G has an outline");
+    if (g != nullptr) {
+      check(outlineIs(*g, fx::glyph_g,
+                      {{down({128, 384}),
+                        {quadSegment(down({128, 768}), down({640, 768})),
+                         lineSegment(down({640, 0})), lineSegment(down({128, 0}))}}}),
+            "G: a contour starting off-curve starts at its last (on-curve) point");
+    }
+  }
+  // H: the first and the last point are off-curve: the contour starts at their midpoint, (128, y)
+  // with y = (0 + -767) / 2 truncated toward zero = -383 in the file's numbers, +383 y down. The
+  // last segment is the quadratic back to that start.
+  {
+    const auto result = outlineOf(rasterizer, fx::glyph_h);
+    const asset::GlyphOutline *h = outlineValue(result, "H has an outline");
+    if (h != nullptr) {
+      check(
+          outlineIs(*h, fx::glyph_h,
+                    {{down({128, -383}),
+                      {quadSegment(down({128, 0}), down({640, 0})), lineSegment(down({640, -768})),
+                       quadSegment(down({128, -767}), down({128, -383}))}}}),
+          "H: both ends off-curve start at the midpoint (rounded toward zero, y up)");
+    }
+  }
+  // The conservative control box of each non-empty glyph equals the metrics' box for the glyphs
+  // whose curve extrema are on-curve (all fixture glyphs but the extras, whose control points lie
+  // outside the curve).
+  for (std::uint16_t glyph = 0; glyph < fx::glyph_count; ++glyph) {
+    if (glyph == fx::glyph_space) {
+      continue;
+    }
+    const auto result = outlineOf(rasterizer, glyph);
+    const auto metrics = rasterizer.metrics(asset::GlyphId{glyph});
+    if (!check(result.has_value() && metrics.has_value(), "outline and metrics of a glyph")) {
+      continue;
+    }
+    const auto box = asset::outlineControlBox(*result);
+    check(box.has_value() && box->x == metrics->bearing_x && box->y == metrics->bearing_y &&
+              box->width == metrics->width && box->height == metrics->height,
+          "the control box of the outline is the metrics' box (same y down convention)");
+  }
+}
+
+void testOutlineConsistency() {
+  const fx::Bytes font = fx::build({.extra_outline_glyphs = true});
+  ft::FontRasterizer rasterizer = openFixture(font);
+  const asset::OutlineLimits limits = asset::defaultOutlineLimits();
+  for (std::uint16_t glyph = 0; glyph < fx::glyph_count_extended; ++glyph) {
+    const auto result = outlineOf(rasterizer, glyph);
+    const auto metrics = rasterizer.metrics(asset::GlyphId{glyph});
+    if (!check(result.has_value() && metrics.has_value(), "every fixture glyph has an outline")) {
+      continue;
+    }
+    check(metrics->has_outline, "metrics say has_outline");
+    check(asset::validate(*result, limits, rasterizer.face()).has_value(),
+          "the outline of every fixture glyph passes validate");
+    check(std::ranges::all_of(result->contours,
+                              [](const asset::OutlineContour &contour) {
+                                return contour.closed && !contour.segments.empty();
+                              }),
+          "every contour is closed and has segments");
+  }
+
+  // Determinism: a second rasterizer on the same bytes, and repeated calls, give equal values; a
+  // size set by rasterize in between changes nothing.
+  ft::FontRasterizer other = openFixture(font);
+  for (std::uint16_t glyph = 0; glyph < fx::glyph_count_extended; ++glyph) {
+    const auto first = outlineOf(rasterizer, glyph);
+    const auto sized = rasterizer.rasterize(asset::GlyphId{fx::glyph_a}, rasterOptions(37.5F));
+    check(sized.has_value(), "rasterize between outline calls");
+    const auto again = outlineOf(rasterizer, glyph);
+    const auto from_other = outlineOf(other, glyph);
+    check(first.has_value() && again.has_value() && from_other.has_value() && *first == *again &&
+              *first == *from_other,
+          "outline is deterministic across calls and rasterizers");
+  }
+  // And outline does not disturb rasterize.
+  const auto before = rasterizeGlyph(other, fx::glyph_a, 16.0F);
+  const auto between = outlineOf(other, fx::glyph_d);
+  const auto after = rasterizeGlyph(other, fx::glyph_a, 16.0F);
+  check(between.has_value() && before.has_value() && after.has_value() && before->has_value() &&
+            after->has_value() && sameBitmap(**before, **after),
+        "outline does not change what rasterize returns");
+
+  // Variant: long loca.
+  ft::FontRasterizer long_loca = openFixture(fx::build({.long_loca = true}));
+  const auto a_long = outlineOf(long_loca, fx::glyph_a);
+  const auto a_short = outlineOf(other, fx::glyph_a);
+  check(a_long.has_value() && a_short.has_value() && *a_long == *a_short,
+        "long loca, same outline");
+}
+
+void testOutlineRejections() {
+  const fx::Bytes font = fx::build();
+  ft::FontRasterizer rasterizer = openFixture(font);
+  for (const std::uint32_t glyph : {std::uint32_t{fx::glyph_count}, std::uint32_t{0xFFFFFFFFU}}) {
+    failedWithCode(outlineOf(rasterizer, glyph),
+                   asset::make_error_code(asset::FontError::glyph_out_of_range),
+                   "a glyph that is not below the glyph count");
+  }
+  check(outlineOf(rasterizer, fx::glyph_a).has_value(), "usable after the failed calls");
+
+  auto holder = std::make_unique<ft::FontRasterizer>(openFixture(font));
+  ft::FontRasterizer moved = std::move(*holder);
+  failedWithCode(outlineOf(*holder, fx::glyph_a),
+                 ft::make_error_code(ft::FreetypeError::invalid_rasterizer),
+                 "outline on a moved-from rasterizer");
+  check(outlineOf(moved, fx::glyph_a).has_value(), "the moved-to rasterizer works");
+}
+
+void testOutlineLimitChecks() {
+  const fx::Bytes font = fx::build({.extra_outline_glyphs = true});
+  const auto freetype_limit = ft::make_error_code(ft::FreetypeError::limit_exceeded);
+  const auto outline_limit = asset::make_error_code(asset::FontError::outline_limit_exceeded);
+  // FreetypeLimits, checked on the loaded FreeType outline (A: 4 points, .notdef: 8 points and 2
+  // contours).
+  {
+    auto options = optionsFor();
+    options.ft_limits.max_outline_points = 3;
+    ft::FontRasterizer rasterizer = openFixture(font, options);
+    failedWithCode(outlineOf(rasterizer, fx::glyph_a), freetype_limit,
+                   "4 points with FreetypeLimits::max_outline_points 3");
+    check(outlineOf(rasterizer, fx::glyph_space).has_value(), "the space has no points to refuse");
+    // FreetypeLimits is checked first: it wins over an OutlineLimits that also fails.
+    failedWithCode(outlineOf(rasterizer, fx::glyph_a, asset::OutlineLimits{0, 0}), freetype_limit,
+                   "FreetypeLimits wins when both limits are exceeded");
+    options.ft_limits.max_outline_points = 4;
+    ft::FontRasterizer exact = openFixture(font, options);
+    check(outlineOf(exact, fx::glyph_a).has_value(), "exactly max_outline_points");
+    {
+      auto both = optionsFor();
+      both.ft_limits.max_contours = 1;
+      ft::FontRasterizer contours = openFixture(font, both);
+      failedWithCode(outlineOf(contours, fx::glyph_notdef, asset::OutlineLimits{0, 1024}),
+                     freetype_limit, "FreetypeLimits contours win over OutlineLimits contours");
+    }
+    failedWithCode(outlineOf(exact, fx::glyph_notdef), freetype_limit, "8 points with 4 allowed");
+    check(outlineOf(exact, fx::glyph_e).has_value(), "the composite counts its loaded points");
+  }
+  {
+    auto options = optionsFor();
+    options.ft_limits.max_contours = 1;
+    ft::FontRasterizer rasterizer = openFixture(font, options);
+    failedWithCode(outlineOf(rasterizer, fx::glyph_notdef), freetype_limit,
+                   "2 contours with FreetypeLimits::max_contours 1");
+    check(outlineOf(rasterizer, fx::glyph_a).has_value(), "exactly max_contours");
+  }
+  // OutlineLimits, one member at a time. The default FreetypeLimits are far above these.
+  ft::FontRasterizer rasterizer = openFixture(font);
+  failedWithCode(outlineOf(rasterizer, fx::glyph_notdef, asset::OutlineLimits{1, 1024}),
+                 outline_limit, ".notdef: 2 contours with OutlineLimits::max_contours 1");
+  check(outlineOf(rasterizer, fx::glyph_notdef, asset::OutlineLimits{2, 1024}).has_value(),
+        ".notdef: exactly max_contours 2");
+  failedWithCode(outlineOf(rasterizer, fx::glyph_a, asset::OutlineLimits{1024, 3}), outline_limit,
+                 "A: 4 points with OutlineLimits::max_points 3");
+  check(outlineOf(rasterizer, fx::glyph_a, asset::OutlineLimits{1024, 4}).has_value(),
+        "A: exactly max_points 4");
+  failedWithCode(outlineOf(rasterizer, fx::glyph_notdef, asset::OutlineLimits{1024, 7}),
+                 outline_limit, ".notdef: 8 points with max_points 7");
+  check(outlineOf(rasterizer, fx::glyph_notdef, asset::OutlineLimits{1024, 8}).has_value(),
+        ".notdef: exactly max_points 8");
+  // The points are counted as the contract counts them (a quadratic is 2): D is 1 + 1 + 1 + 2 + 2
+  // = 7 and F, with its implied midpoint, is 1 + 1 + 2 + 2 = 6 although the font has 5.
+  failedWithCode(outlineOf(rasterizer, fx::glyph_d, asset::OutlineLimits{1024, 6}), outline_limit,
+                 "D: 7 points with max_points 6");
+  check(outlineOf(rasterizer, fx::glyph_d, asset::OutlineLimits{1024, 7}).has_value(),
+        "D: exactly max_points 7");
+  failedWithCode(outlineOf(rasterizer, fx::glyph_f, asset::OutlineLimits{1024, 5}), outline_limit,
+                 "F: the implied midpoint counts (6 points)");
+  check(outlineOf(rasterizer, fx::glyph_f, asset::OutlineLimits{1024, 6}).has_value(),
+        "F: exactly max_points 6");
+  // A value-initialized OutlineLimits accepts only outlines without contours.
+  check(outlineOf(rasterizer, fx::glyph_space, asset::OutlineLimits{}).has_value(),
+        "zero limits accept the space");
+  failedWithCode(outlineOf(rasterizer, fx::glyph_a, asset::OutlineLimits{}), outline_limit,
+                 "zero limits refuse a glyph with a contour");
+  check(outlineOf(rasterizer, fx::glyph_a).has_value(), "usable after limit failures");
+}
+
+// An exact non-zero fill by point sampling at the pixel centers, for outlines made of lines only:
+// the winding number of the contours around the center of every pixel of the box. For geometry
+// whose edges lie on pixel boundaries a pixel is covered entirely or not at all, so the sample is
+// exact. Coordinates are font units (y down); a pixel is `units_per_pixel` units wide. Returns the
+// coverage of the box [origin_x, origin_x + width) x [origin_y, origin_y + height) in pixels
+// (origin = the pixel of the top-left corner relative to the pen origin), 255 or 0 per pixel.
+struct PixelBoxSpec {
+  std::int32_t origin_x;
+  std::int32_t origin_y;
+  std::uint32_t width;
+  std::uint32_t height;
+};
+
+int windingAt(const asset::GlyphOutline &outline, std::int64_t sample_x, std::int64_t sample_y) {
+  int winding = 0;
+  for (const asset::OutlineContour &contour : outline.contours) {
+    Point from = contour.start;
+    std::vector<Point> ends;
+    ends.reserve(contour.segments.size() + 1);
+    for (const asset::OutlineSegment &segment : contour.segments) {
+      ends.push_back(segment.end);
+    }
+    ends.push_back(contour.start); // the implicit closing line
+    for (const Point &to : ends) {
+      const bool from_below = from.y <= sample_y;
+      const bool to_below = to.y <= sample_y;
+      if (from_below != to_below) {
+        const std::int64_t dy = static_cast<std::int64_t>(to.y) - from.y;
+        // The edge's x at the sample row minus the sample x, times dy (to keep it integer).
+        const std::int64_t offset = (static_cast<std::int64_t>(from.x) - sample_x) * dy +
+                                    (sample_y - static_cast<std::int64_t>(from.y)) *
+                                        (static_cast<std::int64_t>(to.x) - from.x);
+        if ((offset > 0) == (dy > 0) && offset != 0) {
+          winding += dy > 0 ? 1 : -1;
+        }
+      }
+      from = to;
+    }
+  }
+  return winding;
+}
+
+void expectOutlineMatchesBitmap(const asset::GlyphOutline &outline,
+                                const asset::GlyphBitmap &bitmap, std::int64_t units_per_pixel,
+                                const char *message) {
+  bool all_equal = true;
+  std::size_t covered = 0;
+  for (std::uint32_t y = 0; y < heightOf(bitmap); ++y) {
+    for (std::uint32_t x = 0; x < widthOf(bitmap); ++x) {
+      const std::int64_t sample_x =
+          (static_cast<std::int64_t>(bitmap.bearing_x_px) + x) * units_per_pixel +
+          units_per_pixel / 2;
+      const std::int64_t sample_y =
+          (static_cast<std::int64_t>(bitmap.bearing_y_px) + y) * units_per_pixel +
+          units_per_pixel / 2;
+      const int mine = windingAt(outline, sample_x, sample_y) != 0 ? 255 : 0;
+      covered += mine != 0 ? 1U : 0U;
+      all_equal = all_equal && mine == pixelAt(bitmap, x, y);
+    }
+  }
+  check(all_equal && covered > 0, message);
+}
+
+// The end-to-end check of the conventions: the pixels a trivial exact filler draws from the
+// OUTLINE (font units scaled by em / units, y down) are the pixels FreeType rendered for the same
+// glyph. A wrong y flip, scale or direction would change them.
+void testOutlineMatchesRasterization() {
+  const fx::Bytes font = fx::build();
+  ft::FontRasterizer rasterizer = openFixture(font);
+  const std::int64_t units_per_pixel = rasterizer.face().units.units_per_em / 16;
+  check(units_per_pixel * 16 == rasterizer.face().units.units_per_em && units_per_pixel == 64,
+        "the fixture is pixel aligned at 16 px/em: 64 units per pixel");
+  for (const std::uint16_t glyph : {fx::glyph_a, fx::glyph_notdef}) {
+    const auto outline = outlineOf(rasterizer, glyph);
+    const auto bitmap = rasterizeGlyph(rasterizer, glyph, em16);
+    const asset::GlyphBitmap *raster = bitmapOf(bitmap, "the glyph rasterizes");
+    if (!check(outline.has_value(), "the glyph has an outline") || raster == nullptr) {
+      continue;
+    }
+    expectOutlineMatchesBitmap(*outline, *raster, units_per_pixel,
+                               glyph == fx::glyph_a
+                                   ? "A: the outline filled by the test equals FreeType's bitmap"
+                                   : ".notdef: the outline (hole included) filled by the test "
+                                     "equals FreeType's bitmap");
+    // The box in pixels: the outline's control box scaled is the bitmap's box.
+    const auto box = asset::outlineControlBox(*outline);
+    if (box.has_value()) {
+      check(box->x == raster->bearing_x_px * units_per_pixel &&
+                box->y == raster->bearing_y_px * units_per_pixel &&
+                box->width == static_cast<std::int64_t>(widthOf(*raster)) * units_per_pixel &&
+                box->height == static_cast<std::int64_t>(heightOf(*raster)) * units_per_pixel,
+            "the outline's control box scaled to pixels is the bitmap's box");
+    }
+  }
+  // The filler is a real test: with y NOT flipped, A would fall outside the bitmap's rows.
+  const auto a = outlineOf(rasterizer, fx::glyph_a);
+  const auto a_bitmap = rasterizeGlyph(rasterizer, fx::glyph_a, em16);
+  const asset::GlyphBitmap *raster = bitmapOf(a_bitmap, "A rasterizes again");
+  if (a.has_value() && raster != nullptr) {
+    asset::GlyphOutline mirrored = *a;
+    for (asset::OutlineContour &contour : mirrored.contours) {
+      contour.start.y = -contour.start.y;
+      for (asset::OutlineSegment &segment : contour.segments) {
+        segment.end.y = -segment.end.y;
+      }
+    }
+    std::size_t covered = 0;
+    for (std::uint32_t y = 0; y < heightOf(*raster); ++y) {
+      for (std::uint32_t x = 0; x < widthOf(*raster); ++x) {
+        covered +=
+            windingAt(mirrored,
+                      (static_cast<std::int64_t>(raster->bearing_x_px) + x) * units_per_pixel + 32,
+                      (static_cast<std::int64_t>(raster->bearing_y_px) + y) * units_per_pixel +
+                          32) != 0
+                ? 1U
+                : 0U;
+      }
+    }
+    check(covered == 0, "a mirrored A would not cover the bitmap (the check can fail)");
+  }
 }
 
 // The release and a few pixel checksums, so a log of this test says which FreeType produced which
@@ -1412,6 +1933,12 @@ int main(int argc, char **) {
     testRasterizeMemoryBudget();
     testRasterizeAtlasContract();
     testRasterizeHostile();
+    testOutlineGolden();
+    testOutlineContourRules();
+    testOutlineConsistency();
+    testOutlineRejections();
+    testOutlineLimitChecks();
+    testOutlineMatchesRasterization();
     logRasterEvidence();
   } catch (const std::exception &error) {
     std::fprintf(stderr, "%s: assertion=FAIL: unexpected exception: %s\n", test_name, error.what());

@@ -669,6 +669,208 @@ auto FontRasterizer::rasterize(asset::GlyphId glyph, const RasterizeOptions &opt
   }
 }
 
+namespace {
+
+// Receives FreeType's decomposition of an outline (FT_Outline_Decompose, shift 0, delta 0, so the
+// numbers are the font units) and writes the Asset contours: y is negated, the order is kept. The
+// callbacks are called from C code and must not throw: a failure is recorded and a nonzero value
+// stops the decomposition.
+class OutlineBuilder {
+public:
+  [[nodiscard]] auto overflowed() const noexcept -> bool { return overflow_; }
+  [[nodiscard]] auto outOfMemory() const noexcept -> bool { return out_of_memory_; }
+
+  // The decomposition ended: the last contour's closing line is dropped.
+  void finish() noexcept { dropClosingLine(); }
+
+  [[nodiscard]] auto take() noexcept -> std::vector<asset::OutlineContour> {
+    return std::move(contours_);
+  }
+
+  static auto moveTo(const FT_Vector *to, void *user) noexcept -> int {
+    return self(user).begin(*to);
+  }
+
+  static auto lineTo(const FT_Vector *to, void *user) noexcept -> int {
+    return self(user).add(asset::OutlineSegmentKind::line, {nullptr, nullptr}, *to);
+  }
+
+  // FreeType fixes these signatures (adjacent pointers of one type); distinct template parameters
+  // keep the points from being swappable by mistake.
+  template <typename Control = FT_Vector, typename To = FT_Vector>
+  static auto conicTo(const Control *control, const To *to, void *user) noexcept -> int {
+    return self(user).add(asset::OutlineSegmentKind::quadratic, {control, nullptr}, *to);
+  }
+
+  template <typename First = FT_Vector, typename Second = FT_Vector, typename To = FT_Vector>
+  static auto cubicTo(const First *first, const Second *second, const To *to, void *user) noexcept
+      -> int {
+    return self(user).add(asset::OutlineSegmentKind::cubic, {first, second}, *to);
+  }
+
+private:
+  static auto self(void *user) noexcept -> OutlineBuilder & {
+    return *static_cast<OutlineBuilder *>(user);
+  }
+
+  // y is negated; both coordinates must fit int32 (the range check of the contract itself,
+  // asset::outline_coordinate_limit, is validate's).
+  auto convert(const FT_Vector &vector, asset::OutlinePoint &out) noexcept -> bool {
+    const auto x = static_cast<std::int64_t>(vector.x);
+    const auto y = -static_cast<std::int64_t>(vector.y);
+    constexpr std::int64_t lowest = std::numeric_limits<std::int32_t>::min();
+    constexpr std::int64_t highest = std::numeric_limits<std::int32_t>::max();
+    if (x < lowest || x > highest || y < lowest || y > highest) {
+      overflow_ = true;
+      return false;
+    }
+    out.x = static_cast<std::int32_t>(x);
+    out.y = static_cast<std::int32_t>(y);
+    return true;
+  }
+
+  // FreeType ends every contour that does not end in a curve with a line to the start point. The
+  // contract closes a contour implicitly, so that line is not stored; a contour never loses its
+  // only segment.
+  void dropClosingLine() noexcept {
+    if (contours_.empty()) {
+      return;
+    }
+    auto &segments = contours_.back().segments;
+    if (segments.size() > 1 && segments.back().kind == asset::OutlineSegmentKind::line &&
+        segments.back().end == contours_.back().start) {
+      segments.pop_back();
+    }
+  }
+
+  auto begin(const FT_Vector &to) noexcept -> int {
+    dropClosingLine();
+    try {
+      asset::OutlineContour contour;
+      if (!convert(to, contour.start)) {
+        return 1;
+      }
+      contour.closed = true;
+      contours_.push_back(std::move(contour));
+      return 0;
+    } catch (...) { // nothing may escape into C code
+      out_of_memory_ = true;
+      return 1;
+    }
+  }
+
+  // `controls` are the control points the kind uses (null for the unused ones).
+  auto add(asset::OutlineSegmentKind kind, const std::array<const FT_Vector *, 2> &controls,
+           const FT_Vector &to) noexcept -> int {
+    asset::OutlineSegment segment;
+    segment.kind = kind;
+    if ((controls[0] != nullptr && !convert(*controls[0], segment.c1)) ||
+        (controls[1] != nullptr && !convert(*controls[1], segment.c2)) ||
+        !convert(to, segment.end)) {
+      return 1;
+    }
+    try {
+      contours_.back().segments.push_back(segment);
+      return 0;
+    } catch (...) { // bad_alloc, or length_error: nothing may escape into C code
+      out_of_memory_ = true;
+      return 1;
+    }
+  }
+
+  std::vector<asset::OutlineContour> contours_;
+  bool overflow_ = false;
+  bool out_of_memory_ = false;
+};
+
+} // namespace
+
+auto FontRasterizer::outline(asset::GlyphId glyph, const OutlineOptions &options)
+    -> terreate::Result<asset::GlyphOutline> {
+  constexpr const char *operation = "FontRasterizer::outline";
+  try {
+    if (impl_ == nullptr) {
+      return std::unexpected(invalidRasterizerError(operation));
+    }
+    if (auto range = checkGlyphRange(glyph, impl_->description, operation); !range) {
+      return std::unexpected(range.error());
+    }
+    ft::MemoryBudget &budget = impl_->budget;
+    budget.resetExceeded();
+    FT_Face face = impl_->face.get();
+    if (const FT_Error code = FT_Load_Glyph(
+            face, glyph.value, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
+        code != 0) {
+      return std::unexpected(mapFtError(code, budget, operation));
+    }
+    if (budget.exceeded()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "the memory budget was exceeded loading the glyph"));
+    }
+    FT_GlyphSlot slot = face->glyph;
+    if (slot->format != FT_GLYPH_FORMAT_OUTLINE) {
+      return std::unexpected(makeError(FreetypeError::unsupported_glyph, operation,
+                                       "the glyph is not an outline glyph"));
+    }
+    FT_Outline &raw = slot->outline;
+    if (raw.n_points < 0 || raw.n_contours < 0) {
+      return std::unexpected(makeError(FreetypeError::malformed_font, operation,
+                                       "FreeType reported a negative point or contour count"));
+    }
+    if (static_cast<std::uint64_t>(raw.n_points) > impl_->ft_limits.max_outline_points) {
+      return std::unexpected(
+          makeError(FreetypeError::limit_exceeded, operation,
+                    "the outline has " + std::to_string(raw.n_points) +
+                        " points, more than FreetypeLimits::max_outline_points"));
+    }
+    if (static_cast<std::uint64_t>(raw.n_contours) > impl_->ft_limits.max_contours) {
+      return std::unexpected(makeError(FreetypeError::limit_exceeded, operation,
+                                       "the outline has " + std::to_string(raw.n_contours) +
+                                           " contours, more than FreetypeLimits::max_contours"));
+    }
+    if (static_cast<std::uint64_t>(raw.n_contours) > options.limits.max_contours) {
+      return std::unexpected(makeFontError(asset::FontError::outline_limit_exceeded, operation,
+                                           "the outline has " + std::to_string(raw.n_contours) +
+                                               " contours, more than OutlineLimits::max_contours " +
+                                               std::to_string(options.limits.max_contours)));
+    }
+
+    OutlineBuilder builder;
+    FT_Outline_Funcs funcs{};
+    funcs.move_to = &OutlineBuilder::moveTo;
+    funcs.line_to = &OutlineBuilder::lineTo;
+    funcs.conic_to = &OutlineBuilder::conicTo<>;
+    funcs.cubic_to = &OutlineBuilder::cubicTo<>;
+    funcs.shift = 0;
+    funcs.delta = 0;
+    const FT_Error code =
+        raw.n_contours == 0 ? FT_Error{0} : FT_Outline_Decompose(&raw, &funcs, &builder);
+    builder.finish();
+    if (builder.overflowed()) {
+      return std::unexpected(makeFontError(asset::FontError::size_overflow, operation,
+                                           "an outline coordinate does not fit a 32-bit integer"));
+    }
+    if (builder.outOfMemory() || budget.exceeded()) {
+      return std::unexpected(makeError(FreetypeError::out_of_memory, operation,
+                                       "memory ran out converting the outline"));
+    }
+    if (code != 0) {
+      return std::unexpected(mapFtError(code, budget, operation));
+    }
+
+    asset::GlyphOutline out;
+    out.glyph = glyph;
+    out.contours = builder.take();
+    out.fill_rule = asset::OutlineFillRule::non_zero;
+    if (auto valid = asset::validate(out, options.limits, impl_->description); !valid) {
+      return std::unexpected(valid.error());
+    }
+    return out;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(terreate::Error{make_error_code(FreetypeError::out_of_memory)});
+  }
+}
+
 auto FontRasterizer::open(const asset::FontSource &source, const FontOpenOptions &options)
     -> terreate::Result<FontRasterizer> {
   constexpr const char *operation = "FontRasterizer::open";

@@ -186,6 +186,26 @@ inline constexpr std::int16_t e_x_max = a_x_max + e_dx; // 768
 inline constexpr std::int16_t e_y_min = a_y_min + e_dy; // 64
 inline constexpr std::int16_t e_y_max = a_y_max + e_dy; // 832
 
+// Extra outline glyphs, present only with Options::extra_outline_glyphs (glyph ids 7..9, not mapped
+// by the cmap, advance 1024, lsb == xMin == 128). They exercise the contour rules of an outline
+// decoder. Coordinates are font units, y up, TrueType winding.
+inline constexpr std::uint16_t glyph_count_extended = 10;
+inline constexpr std::uint16_t glyph_f = 7;
+inline constexpr std::uint16_t glyph_g = 8;
+inline constexpr std::uint16_t glyph_h = 9;
+// 'F': two CONSECUTIVE off-curve points (384,768) and (640,768): the implied on-curve point is
+// their midpoint (512,768). The contour starts on-curve.
+inline constexpr std::array<Point, 5> f_contour{
+    {{128, 0, true}, {128, 768, true}, {384, 768, false}, {640, 768, false}, {640, 0, true}}};
+// 'G': the FIRST point is off-curve and the LAST is on-curve: the contour starts at the last point
+// (128,384).
+inline constexpr std::array<Point, 5> g_contour{
+    {{128, 768, false}, {640, 768, true}, {640, 0, true}, {128, 0, true}, {128, 384, true}}};
+// 'H': the first AND the last point are off-curve: the contour starts at their midpoint. The y
+// values are negative and their sum is odd, so the midpoint (128, -767 / 2) shows the rounding.
+inline constexpr std::array<Point, 4> h_contour{
+    {{128, 0, false}, {640, 0, true}, {640, -768, true}, {128, -767, false}}};
+
 // Left side bearings (== xMin; 0 for the empty space glyph).
 inline constexpr std::array<std::int16_t, glyph_count> glyph_left_side_bearings{
     notdef_outer_x_min, 0, a_x_min, b_x_min, c_x_min, d_x_min, e_x_min};
@@ -204,6 +224,9 @@ inline constexpr std::uint16_t head_flags_integer_ppem = 0x000B; // + bit 3 (for
 struct Options {
   std::uint16_t head_flags = head_flags_default;
   bool long_loca = false; // false: short loca (offset/2, indexToLocFormat 0)
+  // Append the glyphs 'F', 'G' and 'H' (ids 7..9, glyph_count_extended glyphs in all). Off by
+  // default, so the standard font keeps its 7 glyphs. hhea's extents ignore them.
+  bool extra_outline_glyphs = false;
   // Four-character tags to leave out, e.g. {"name", "post", "OS/2"}. Omitted tables are
   // absent from the directory (numTables shrinks). Ignored tags are simply not matched.
   std::vector<std::string_view> omit_tables{};
@@ -391,7 +414,11 @@ struct DirEntry {
   return out;
 }
 
-[[nodiscard]] inline std::vector<Bytes> buildGlyphs() {
+[[nodiscard]] inline std::size_t glyphCountOf(const Options &options) noexcept {
+  return options.extra_outline_glyphs ? glyph_count_extended : glyph_count;
+}
+
+[[nodiscard]] inline std::vector<Bytes> buildGlyphs(const Options &options) {
   std::vector<Bytes> glyphs;
   glyphs.push_back(encodeSimpleGlyph({toVector(notdef_outer), toVector(notdef_inner)}));
   glyphs.emplace_back(); // space: no outline
@@ -400,6 +427,11 @@ struct DirEntry {
   glyphs.push_back(encodeSimpleGlyph({toVector(c_contour)}));
   glyphs.push_back(encodeSimpleGlyph({toVector(d_contour)}));
   glyphs.push_back(encodeCompositeE());
+  if (options.extra_outline_glyphs) {
+    glyphs.push_back(encodeSimpleGlyph({toVector(f_contour)}));
+    glyphs.push_back(encodeSimpleGlyph({toVector(g_contour)}));
+    glyphs.push_back(encodeSimpleGlyph({toVector(h_contour)}));
+  }
   return glyphs;
 }
 
@@ -428,7 +460,7 @@ struct DirEntry {
   return t;
 }
 
-[[nodiscard]] inline Bytes buildHhea() {
+[[nodiscard]] inline Bytes buildHhea(const Options &options) {
   int min_lsb = 32767;
   int min_rsb = 32767;
   int x_max_extent = -32768;
@@ -464,15 +496,15 @@ struct DirEntry {
   for (int i = 0; i < 4; ++i) {
     put16s(t, 0); // reserved
   }
-  put16s(t, 0);          // metricDataFormat
-  put16(t, glyph_count); // numberOfHMetrics
+  put16s(t, 0);                                                // metricDataFormat
+  put16(t, static_cast<std::uint32_t>(glyphCountOf(options))); // numberOfHMetrics
   return t;
 }
 
-[[nodiscard]] inline Bytes buildMaxp() {
+[[nodiscard]] inline Bytes buildMaxp(const Options &options) {
   Bytes t;
   put32(t, 0x00010000U);
-  put16(t, glyph_count);
+  put16(t, static_cast<std::uint32_t>(glyphCountOf(options)));
   put16(t, static_cast<std::uint32_t>(d_contour.size())); // maxPoints (largest simple glyph)
   put16(t, 2);                                            // maxContours
   put16(t, 4);                                            // maxCompositePoints
@@ -489,11 +521,15 @@ struct DirEntry {
   return t;
 }
 
-[[nodiscard]] inline Bytes buildHmtx() {
+[[nodiscard]] inline Bytes buildHmtx(const Options &options) {
   Bytes t;
   for (std::size_t i = 0; i < glyph_count; ++i) {
     put16(t, glyph_advance_widths[i]);
     put16s(t, glyph_left_side_bearings[i]);
+  }
+  for (std::size_t i = glyph_count; i < glyphCountOf(options); ++i) {
+    put16(t, advance_letter);
+    put16s(t, 128); // xMin of the extra glyphs
   }
   return t;
 }
@@ -665,12 +701,12 @@ inline void putUtf16be(Bytes &out, std::string_view s) {
 
 // All tables except 'name' (shared between faces in a collection).
 [[nodiscard]] inline std::vector<Table> buildSharedTables(const Options &options) {
-  const std::vector<Bytes> glyphs = buildGlyphs();
+  const std::vector<Bytes> glyphs = buildGlyphs(options);
   std::vector<Table> tables;
   tables.push_back({"head", buildHead(options)});
-  tables.push_back({"hhea", buildHhea()});
-  tables.push_back({"maxp", buildMaxp()});
-  tables.push_back({"hmtx", buildHmtx()});
+  tables.push_back({"hhea", buildHhea(options)});
+  tables.push_back({"maxp", buildMaxp(options)});
+  tables.push_back({"hmtx", buildHmtx(options)});
   tables.push_back({"cmap", buildCmap()});
   tables.push_back({"loca", buildLoca(glyphs, options.long_loca)});
   tables.push_back({"glyf", buildGlyf(glyphs)});
