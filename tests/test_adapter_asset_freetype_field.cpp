@@ -1,0 +1,216 @@
+// #343 part 1: the end-to-end consistency of the CPU distance field with the FreeType coverage
+// bitmap. The outline of a fixture glyph (FontRasterizer::outline) goes through generateGlyphField
+// (sdf, r32f, edge_value 0.5) and the result is compared with FontRasterizer::rasterize of the same
+// glyph at the same size. CPU-only; the fixture font is built in memory (no FreeType in the
+// builder), and this test, like the adapter's public header, does not include FreeType.
+//
+// What is provable. Coverage is the area of the pixel square under the outline. A pixel centre at
+// distance |s| from the outline has the whole square (every point within sqrt(2) / 2 = 0.7071 of
+// the centre) on one side of the outline when |s| > 0.7071, so its coverage is 0 or 1 and the sign
+// of the field tells which. FreeType rounds the outline to 26.6 (1/64 px) and renders with 256
+// levels, so the test accepts coverage >= 250 and <= 5 and keeps a margin: it checks the pixels
+// with |s| > 0.75. The pixels nearer than that are not asserted (only counted for the report).
+//   * A is a pixel-aligned rectangle at 16 px per em (8 x 12 px at integer positions): every pixel
+//     is entirely inside or outside, so the binarized field equals the binarized coverage at EVERY
+//     pixel, edge pixels included (the test asserts exactly that).
+//   * D has quadratic curves: the pixels with |s| > 0.75 agree, and so does the placement: the
+//   field
+//     bitmap is the coverage bitmap grown by pad_px on every side (same bearings minus the pad).
+#include <terreate/adapter/asset_freetype/rasterizer.hpp>
+#include <terreate/asset/glyph_field.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <string>
+
+#include "font_fixture_builder.hpp"
+
+namespace {
+namespace asset = terreate::asset;
+namespace ft = terreate::adapter::asset_freetype;
+namespace fx = terreate::tests::fontfixture;
+
+const char *test_name = "adapter.asset_freetype_field";
+int failures = 0;
+
+bool check(bool condition, const std::string &message) {
+  if (!condition) {
+    ++failures;
+    std::fprintf(stderr, "%s: assertion=FAIL: %s\n", test_name, message.c_str());
+  }
+  return condition;
+}
+
+struct Pixel {
+  std::int32_t x; // outline pixel coordinates: bearing + column
+  std::int32_t y;
+};
+
+// The coverage of the pixel at `at` (0 outside the coverage bitmap).
+int coverageAt(const asset::GlyphBitmap &coverage, Pixel at) {
+  const std::int64_t col = std::int64_t{at.x} - coverage.bearing_x_px;
+  const std::int64_t row = std::int64_t{at.y} - coverage.bearing_y_px;
+  if (col < 0 || row < 0 || col >= coverage.image.extent.width ||
+      row >= coverage.image.extent.height)
+    return 0;
+  const std::size_t index =
+      static_cast<std::size_t>(row) * coverage.image.extent.width + static_cast<std::size_t>(col);
+  return std::to_integer<int>(coverage.image.data[index]);
+}
+
+float fieldAt(const asset::GlyphBitmap &field, std::uint32_t col, std::uint32_t row) {
+  const std::size_t index = (std::size_t{row} * field.image.extent.width + col) * sizeof(float);
+  float value = 0.0F;
+  std::memcpy(&value, field.image.data.data() + index, sizeof(float));
+  return value;
+}
+
+struct Compared {
+  bool ran = false;
+  std::size_t clear_pixels = 0;
+  std::size_t clear_mismatches = 0;
+  std::size_t band_pixels = 0;
+  std::size_t band_mismatches = 0;
+};
+
+Compared compare(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em, std::uint32_t pad,
+                 const std::string &name) {
+  Compared out;
+  asset::FontScale scale;
+  scale.em_pixels = em;
+  const ft::RasterizeOptions raster_options{scale, ft::HintingMode::none,
+                                            ft::defaultRasterLimits()};
+  const auto raster = rasterizer.rasterize(asset::GlyphId{glyph}, raster_options);
+  const auto outline =
+      rasterizer.outline(asset::GlyphId{glyph}, ft::OutlineOptions(asset::defaultOutlineLimits()));
+  if (!raster.has_value() || !raster->has_value()) {
+    check(false, name + ": the glyph rasterizes");
+    return out;
+  }
+  if (!outline.has_value()) {
+    check(false, name + ": the glyph has an outline");
+    return out;
+  }
+  const asset::GlyphBitmap &coverage = **raster;
+
+  const asset::FieldRequest request{
+      .outline = &*outline,
+      .units = rasterizer.face().units,
+      .key = asset::GlyphKey{rasterizer.face().id, asset::GlyphId{glyph}},
+      .kind = asset::GlyphRasterKind::sdf,
+      .em_pixels = em,
+      .range_px = 4.0F,
+      .pad_px = pad,
+      .edge_value = 0.5F,
+      .is_signed = true,
+      .format = asset::PixelFormat::r32f,
+      .flatten_tolerance_px = 0.005F,
+      .contour_direction = asset::ContourDirection::outer_area_positive,
+      .overlap_policy = asset::OverlapPolicy::reject,
+      .limits = asset::defaultFieldLimits(),
+      .backend_options = {}};
+  const auto result = asset::generateGlyphField(request);
+  if (!result.has_value() || !result->bitmap.has_value()) {
+    check(false, name + ": the field is generated");
+    return out;
+  }
+  const asset::GlyphBitmap &field = *result->bitmap;
+  check(asset::validate(field).has_value(), name + ": the field validates");
+
+  // Placement: the field bitmap is the coverage bitmap grown by the padding on every side.
+  const auto grown = [&](std::int32_t value, std::int32_t sign) {
+    return value + sign * static_cast<std::int32_t>(pad);
+  };
+  check(field.bearing_x_px == grown(coverage.bearing_x_px, -1) &&
+            field.bearing_y_px == grown(coverage.bearing_y_px, -1) &&
+            field.image.extent.width == coverage.image.extent.width + 2 * pad &&
+            field.image.extent.height == coverage.image.extent.height + 2 * pad,
+        name + ": the field has the coverage placement plus the padding");
+
+  out.ran = true;
+  for (std::uint32_t row = 0; row < field.image.extent.height; ++row) {
+    for (std::uint32_t col = 0; col < field.image.extent.width; ++col) {
+      const double s = (static_cast<double>(fieldAt(field, col, row)) - 0.5) * 2.0 * 4.0;
+      const Pixel at{field.bearing_x_px + static_cast<std::int32_t>(col),
+                     field.bearing_y_px + static_cast<std::int32_t>(row)};
+      const int cover = coverageAt(coverage, at);
+      if (std::fabs(s) > 0.75) {
+        ++out.clear_pixels;
+        const bool agree = s > 0.0 ? cover >= 250 : cover <= 5;
+        if (!agree)
+          ++out.clear_mismatches;
+      } else {
+        ++out.band_pixels;
+        // The binarization at the edge: inside when the value is above edge_value and coverage
+        // above one half. Not asserted for curves; counted.
+        if ((s > 0.0) != (cover >= 128))
+          ++out.band_mismatches;
+      }
+    }
+  }
+  return out;
+}
+
+void glyphA(ft::FontRasterizer &rasterizer) {
+  for (const std::uint32_t pad : {0U, 2U}) {
+    const Compared c = compare(rasterizer, fx::glyph_a, 16.0F, pad, "A at 16 px");
+    if (!c.ran)
+      continue;
+    check(c.clear_mismatches == 0, "A: every pixel with |s| > 0.75 agrees with the coverage");
+    // The rectangle is pixel aligned: no pixel centre is within 0.75 of the outline except the
+    // ones 0.5 away, and those are entirely inside or outside, so the binarization is exact.
+    check(
+        c.band_mismatches == 0,
+        "A: pixel-aligned geometry, the binarized field equals the binarized coverage everywhere");
+    check(c.clear_pixels + c.band_pixels > 0 && c.band_pixels > 0,
+          "A: the edge pixels were compared");
+  }
+}
+
+void glyphD(ft::FontRasterizer &rasterizer) {
+  for (const float em : {16.0F, 32.0F, 13.5F}) {
+    const Compared c = compare(rasterizer, fx::glyph_d, em, 2,
+                               "D at " + std::to_string(static_cast<int>(em)) + " px");
+    if (!c.ran)
+      continue;
+    check(c.clear_mismatches == 0,
+          "D: every pixel with |s| > 0.75 agrees with the coverage (curves included)");
+    // Informative: the band pixels are the anti-aliased edge; require that the field and the
+    // coverage rarely disagree on which side of one half they are. The curve's coverage differs
+    // from the centre test by area, so allow a small fraction.
+    check(c.band_mismatches * 10 <= c.band_pixels,
+          "D: at most a tenth of the edge-band pixels binarize differently");
+    std::printf("%s: D %.1f px: %zu clear pixels, %zu band pixels, %zu band mismatches\n",
+                test_name, static_cast<double>(em), c.clear_pixels, c.band_pixels,
+                c.band_mismatches);
+  }
+}
+
+} // namespace
+
+int main() {
+  const fx::Bytes font = fx::build();
+  asset::FontSource source;
+  source.identity = asset::makeSourceIdentity("fixture.ttf");
+  source.bytes = fx::view(font);
+  ft::FontOpenOptions options;
+  options.id = asset::FontId{7};
+  auto opened = ft::FontRasterizer::open(source, options);
+  if (!opened.has_value()) {
+    std::fprintf(stderr, "%s: assertion=FAIL: the fixture does not open\n", test_name);
+    return EXIT_FAILURE;
+  }
+  glyphA(*opened);
+  glyphD(*opened);
+  if (failures != 0) {
+    std::fprintf(stderr, "%s: assertion=FAIL: %d check(s) failed\n", test_name, failures);
+    return EXIT_FAILURE;
+  }
+  std::printf("%s: field=PASS\n", test_name);
+  return EXIT_SUCCESS;
+}
