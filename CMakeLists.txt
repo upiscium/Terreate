@@ -1605,6 +1605,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.glyph_outline: glyph-outline=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.glyph_outline: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_glyph_pack_tests tests/test_asset_glyph_pack.cpp)
+    target_link_libraries(terreate_asset_glyph_pack_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_glyph_pack_tests)
+    add_test(NAME asset.glyph_pack COMMAND terreate_asset_glyph_pack_tests)
+    set_tests_properties(asset.glyph_pack PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.glyph_pack: glyph-pack=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.glyph_pack: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)
