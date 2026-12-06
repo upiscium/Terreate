@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -56,6 +57,13 @@ bool failsWith(const terreate::Result<T> &result, PackError error, const std::st
 
 const DistanceFieldInfo kField{
     .range_px = 4.0F, .em_pixels = 16.0F, .is_signed = true, .edge_value = 0.5F, .pad_px = 1};
+
+// kField with another range_px.
+DistanceFieldInfo withRange(float range_px) {
+  DistanceFieldInfo info = kField;
+  info.range_px = range_px;
+  return info;
+}
 
 struct OptionSpec {
   std::uint32_t padding = 0;
@@ -158,6 +166,7 @@ Glyph makeGlyph(const GlyphSpec &spec) {
 
 std::vector<GlyphBitmap> bitmapsOf(const std::vector<Glyph> &glyphs) {
   std::vector<GlyphBitmap> out;
+  out.reserve(glyphs.size());
   for (const Glyph &glyph : glyphs)
     out.push_back(glyph.bitmap);
   return out;
@@ -165,6 +174,7 @@ std::vector<GlyphBitmap> bitmapsOf(const std::vector<Glyph> &glyphs) {
 
 std::vector<RasterKey> rastersOf(const std::vector<Glyph> &glyphs) {
   std::vector<RasterKey> out;
+  out.reserve(glyphs.size());
   for (const Glyph &glyph : glyphs)
     out.push_back(glyph.raster);
   return out;
@@ -716,12 +726,12 @@ void mixedInputs() {
     std::vector<Glyph> glyphs{
         makeGlyph({.glyph = 1, .width = 4, .height = 4, .kind = GlyphRasterKind::sdf}),
         makeGlyph({.glyph = 2, .width = 4, .height = 4, .kind = GlyphRasterKind::sdf})};
-    glyphs[1].bitmap.df->range_px = 8.0F;
+    glyphs[1].bitmap.df = withRange(8.0F);
     failsWith(packAtlas(bitmapsOf(glyphs), rastersOf(glyphs), options(GlyphRasterKind::sdf)),
               PackError::mixed_distance_field_info, "bitmap 1", "two different dfs are mixed");
     glyphs[1].bitmap.df = kField;
-    glyphs[0].bitmap.df->range_px = 8.0F;
-    glyphs[1].bitmap.df->range_px = 8.0F;
+    glyphs[0].bitmap.df = withRange(8.0F);
+    glyphs[1].bitmap.df = withRange(8.0F);
     failsWith(packAtlas(bitmapsOf(glyphs), rastersOf(glyphs), options(GlyphRasterKind::sdf)),
               PackError::mixed_distance_field_info, "options.df",
               "bitmaps whose df differs from options.df are refused");
@@ -1040,7 +1050,7 @@ void goldenHash() {
 
 } // namespace
 
-int main() {
+static int run() {
   errorValues();
   exactSinglePageLayout();
   permutationInvariance();
@@ -1064,4 +1074,15 @@ int main() {
   }
   std::printf("%s: glyph-pack=PASS\n", test_name);
   return EXIT_SUCCESS;
+}
+
+int main() {
+  try {
+    return run();
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "%s: assertion=FAIL: exception: %s\n", test_name, error.what());
+  } catch (...) {
+    std::fprintf(stderr, "%s: assertion=FAIL: unknown exception\n", test_name);
+  }
+  return EXIT_FAILURE;
 }
