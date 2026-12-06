@@ -93,6 +93,9 @@ Asset values hold no native object, so the table below is about memory, not dest
 | Glyph: `GlyphOutline`, `OutlineContour`, `OutlineSegment`, `OutlinePoint`, `OutlineLimits`, `OutlineBox` | Owning, copyable plain data (`std::vector` of contours and segments, `custom` entries) | Nothing outside the value: no pointer, no backend object, no reference to the font bytes. Const reads (`validate`, `outlineControlBox`, copy) are thread-safe. |
 | Glyph: `FieldRequest`, `FieldLimits`, `FieldBackendOption`, `FieldResult`, `FieldEffective` (`generateGlyphField`) | `FieldRequest` is a borrowed view: a `const GlyphOutline *` and a `span` of `FieldBackendOption` (string views); `FieldResult` and `FieldEffective` are owning plain data | The caller keeps the outline and the option strings alive for the call; nothing is retained after it returns and the generator keeps no state, so concurrent calls are safe. The returned `GlyphBitmap` is an owning value. |
 
+| Glyph: `PackItem`, `PackOptions`, `PackAlgorithm`, `PadFill`, the plans and atlases `planAtlas` / `packAtlas` return | Owning, copyable plain data | Nothing outside the value ([packing](asset.md#glyph-atlas-packing-343)). Functions keep no state; const inputs may be shared between threads. |
+| Glyph: `AtlasPackerView` | Borrowed, non-owning type-erased view of an application packer (like `ResourceResolverView`) | The caller keeps the bound callable alive for as long as the view is used; it is called synchronously, one call at a time. |
+
 ## Move-only RAII is the default
 
 A new owning type is a move-only RAII value whose destructor releases exactly once. The reasons

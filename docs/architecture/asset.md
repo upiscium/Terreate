@@ -1643,7 +1643,128 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 ### Not covered
 
 The packing algorithm, SDF/MSDF generation (#343), rasterization and font decoding (#527), GPU upload and glyph quads (#344), and shaping (#301). There
-is no atlas index type, no eviction or growth policy, no rotation, and no check that `padding` of entries matches an `AtlasPackPolicy`.
+is no atlas index type, no eviction or growth policy, no rotation, and `validate` does not check that the padding of entries matches an `AtlasPackPolicy` (glyph packing, below, does: `checkPackResult`).
+
+## Glyph atlas packing (#343)
+
+`<terreate/asset/glyph_pack.hpp>` is the packing part of #343: it turns glyph sizes (or glyph bitmaps) into a `GlyphAtlas` of the
+contract above. Like the contract it is CPU-only (no Vulkan, Graphics or third-party include), tested with hand-built values, and
+needs only Core and Asset. Distance-field generation is a separate part (`glyph_field.hpp`); this header packs bitmaps of any
+`GlyphRasterKind`. The new error category is `PackError` (`terreate.asset.glyph_pack`, values from 1, append-only); `FontError` is not extended.
+
+### API
+
+| Function | What it does |
+| --- | --- |
+| `makePackItems(bitmaps, rasters)` | Items (`RasterKey` + content size + bearings) of rasterized glyphs. A `GlyphBitmap` has no pixel size, so `rasters[i]` (which carries `em_q6`) names `bitmaps[i]`. |
+| `planAtlas(items, options)` / `planAtlas(items, options, packer)` | A plan: entry positions, `pages` EMPTY (a legal atlas without pixels). Built-in algorithm or an `AtlasPackerView`. |
+| `blitAtlas(plan, bitmaps, rasters, options)` | Writes the pixels of a plan: pages, content, gutter. |
+| `packAtlas(bitmaps, rasters, options[, packer])` | `makePackItems` + `planAtlas` + `blitAtlas`. |
+| `packShelf(items, options)` | The built-in shelf packer alone (no result check; `planAtlas` is the checked entry point). |
+| `checkPackResult(atlas, items, options)` | The conformance check below, usable on its own. |
+
+`PackOptions` is constructed with every value (no default policy, algorithm, fill or kind): `AtlasPackPolicy policy`, `AtlasLimits limits`,
+`PackAlgorithm algorithm` (only `shelf`), `PadFill fill`, `GlyphRasterKind kind`, `std::optional<DistanceFieldInfo> df` (present exactly for
+the distance-field kinds). `allow_rotate` must be false (`FontError::rotation_not_supported`); rotation is not implemented.
+
+### Padding: two different things
+
+- `AtlasPackPolicy::padding_px` is OUTSIDE padding BETWEEN glyphs. An entry's `rect` is its `content` grown by `padding_px` on all four sides:
+  `rect.w = width + 2 * padding_px`, `content = {rect.x + padding_px, rect.y + padding_px, width, height}`. The content lies inside the rect;
+  the ring between them is the gutter.
+- `DistanceFieldInfo::pad_px` is padding INSIDE the bitmap's field: the border of the bitmap that holds field values outside the glyph box.
+  It is part of the bitmap, so it is part of `content` and of `PackItem::width/height`.
+
+They are independent: a distance-field atlas normally has both. Bearings are copied from the item or bitmap to the entry unchanged
+(they are those of the bitmap including its own `pad_px` border).
+
+### Algorithm and determinism
+
+Shelf packing. Items are sorted by (content height descending, content width descending, `RasterKey` ascending). RasterKeys are unique, so
+the order is total and **the atlas does not depend on the order of the input** (a duplicate key is `duplicate_item` before any
+placement). Items are then placed in that order, FIRST FIT by page: for each page from 0, the topmost shelf whose height is at least the
+item's rect height and which has room (items go left to right, so the leftmost free position); otherwise a new shelf below the last one,
+if the page has the height; otherwise the next page. A new page is opened when the item fits no open page, up to `policy.max_pages`.
+A shelf has the height of its first (tallest) item. `GlyphAtlas::entries` are ordered in PLACEMENT order, which is the sort order, not the
+input order.
+
+Failures are whole-call: no partial atlas. An item that cannot fit an empty page, with its padding, is `glyph_too_large` (checked for all
+items, lowest input index first, before any placement); items that need more than `max_pages` pages are `atlas_full`. Both messages name the
+item index in the input.
+
+Complexity: n items, s shelves over all pages: O(n log n) for the sort, the duplicate check and the result check, plus O(n * s) for the
+shelf search (s is bounded by `max_pages * page_height / smallest item rect height`). Nothing is allocated before the options, the entry
+limit and the sizes are checked, all in 64-bit arithmetic.
+
+### Pixels
+
+`blitAtlas` produces one `ImageData` per page index the plan uses (`max(entry.page) + 1`; none for an empty plan), each of exactly
+`policy.page_extent`, one 2D layer, one mip level, tightly packed, with the PixelFormat, interpretation and alpha of the bitmaps. **The last
+page is not trimmed** (the contract says every page matches `page_extent`; a consumer that wants a smaller upload copies a sub-rectangle). The
+background is ZERO (all bytes 0, which is 0.0 for the float formats). Bitmaps are copied row by row through their own subresource layout (a padded
+row pitch is honoured, padding bytes are never copied). All bitmaps must agree in format, interpretation and alpha (`mixed_format`), in
+`df` (`mixed_distance_field_info`, also against `options.df`; a `GlyphAtlas` has exactly one), and in kind with `options.kind` (`kind_mismatch`).
+Memory is `pages * width * height * pixel size` with `pages = max(entry.page) + 1` (pages a custom packer skips are allocated too; an application that cares sets a small `max_pages`), bounded only by the limits (`max_pages`, `max_page_dimension`); allocation failure throws `std::bad_alloc`
+like the rest of Asset, and size products that do not fit `std::size_t` are `size_overflow` before allocation.
+
+`PadFill` is required, no default:
+
+| Fill | Gutter (the ring of `rect` around `content`) |
+| --- | --- |
+| `zero` | stays 0. For an UNSIGNED distance field zero means "on the edge" and for a signed one "far outside", which can leak a halo into a neighbouring glyph with filtering. |
+| `replicate_edge` | gutter pixel `(x, y)` takes the content pixel `(clamp(x, content.x, content.right - 1), clamp(y, content.y, content.bottom - 1))`: a side pixel copies the content pixel of its own row or column at that edge, and a CORNER gutter pixel (diagonal to the content) copies the content corner pixel. Recommended for distance fields. |
+
+Example: content `[[10, 20], [30, 40]]`, padding 1, replicate_edge gives the 4x4 block `10 10 20 20 / 10 10 20 20 / 30 30 40 40 / 30 30 40 40`.
+
+### Injecting a packer
+
+`AtlasPackerView` is a non-owning, synchronous, type-erased view of a callable `Result<GlyphAtlas>(std::span<const PackItem>, const PackOptions &)`,
+modelled on `ResourceResolverView` (bind an object lvalue; the target outlives the view; no allocation). The packer receives items and options that
+already passed the input checks (valid, unique, each fits an empty page) in the caller's order and returns a plan. **Whatever packer produced the
+atlas, `planAtlas` and `packAtlas` run `checkPackResult` before returning**, so an application packer cannot return an atlas that later fails
+or corrupts a blit. The rule, reported as `invalid_pack_result` (the message names the entry or item; the failure of `validate` is wrapped, with its
+FontError text inside the message, the same way `invalid_bitmap` wraps an image error): `kind`, `page_extent` and `df` equal the options'; `pages` empty;
+the entries and items pair one to one by RasterKey; each entry's content size and bearings are the item's; `rect` is `content` grown by `padding_px`
+(the padding conformance check); `page < policy.max_pages`; then `validate(atlas, {limits, check_overlap = true})`. The order of entries and `custom`
+entries are not constrained. An unbound view is `packer_not_bound`; an exception of the packer is `packer_failed` (a `std::bad_alloc` propagates).
+Failures of the delegated validators are the `FontError` they raise, unchanged (`validate(policy)`: `rotation_not_supported`, `invalid_atlas_page`,
+`limit_exceeded`; `validate(DistanceFieldInfo)`; `validate(GlyphBitmap)`).
+
+### PackError
+
+| Value | Raised for |
+| --- | --- |
+| `atlas_full` (1) | more than `policy.max_pages` pages needed |
+| `glyph_too_large` (2) | an item with padding does not fit an empty page |
+| `mixed_format` (3) | bitmaps differ in format, interpretation or alpha |
+| `mixed_distance_field_info` (4) | bitmaps differ in `df`, or from `options.df` |
+| `invalid_option` (5) | an unknown enumerator; `df` missing for a distance-field kind or present for another |
+| `invalid_pack_item` (6) | font 0, `em_q6` 0, a size of 0, a bearing plus size past int32; a bitmap that does not match its plan entry or raster key |
+| `duplicate_item` (7) | two items with one RasterKey (names both indices) |
+| `invalid_pack_result` (8) | a non-conforming atlas from a packer (see above) |
+| `kind_mismatch` (9) | an item or bitmap whose kind differs from `options.kind` or from its raster key |
+| `limit_exceeded` (10) | more items than `limits.max_entries` |
+| `invalid_plan` (11) | a plan given to `blitAtlas` that has pixels, does not conform, or does not pair with the bitmaps |
+| `packer_not_bound` (12), `packer_failed` (13), `size_overflow` (14) | an unbound view; an exception of the packer; a size that does not fit `std::size_t` |
+
+### Ownership and threading
+
+`PackItem`, `PackOptions` and the atlas are owning plain data. `AtlasPackerView` is the only borrowed type: the bound target must outlive it.
+All functions are pure (no global state); const inputs may be shared between threads, one call is single-threaded. See
+[ownership](ownership.md#cpu-only-asset-data).
+
+### How other work plugs in
+
+- **#344 (GPU glyph atlas)** takes a `GlyphAtlas` with pages (`packAtlas`) or builds one from a plan and its own bitmaps (`planAtlas` then `blitAtlas`),
+  uploads each `pages[i]` and samples with `uvFromRect(entry.content, page_extent, inset)`. A page is never trimmed, so its size is `page_extent`.
+- The distance-field generator (`glyph_field.hpp`) produces `GlyphBitmap` values with a `DistanceFieldInfo`; `makePackItems` + `packAtlas` consume them.
+  Use `PadFill::replicate_edge` for distance fields.
+
+### Not covered
+
+Skyline and max-rects packing (a later `PackAlgorithm` value or an `AtlasPackerView`), rotation, incremental packing, glyph eviction or atlas growth (the
+packer is a one-shot function: adding a glyph later means packing again), page trimming, GPU upload, any rasterization or SDF generation, and a
+memory budget beyond the `AtlasLimits` bounds.
 
 ## Glyph outline contract (#527)
 

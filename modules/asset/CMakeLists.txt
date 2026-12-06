@@ -22,6 +22,7 @@ add_library(terreate_asset STATIC
   src/glyph_atlas.cpp
   src/glyph_field.cpp
   src/glyph_outline.cpp
+  src/glyph_pack.cpp
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
@@ -32,6 +33,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/glyph_atlas.hpp
   include/terreate/asset/glyph_field.hpp
   include/terreate/asset/glyph_outline.hpp
+  include/terreate/asset/glyph_pack.hpp
   include/terreate/asset/image_convert.hpp
   include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp
