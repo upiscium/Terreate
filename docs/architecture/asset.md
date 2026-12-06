@@ -1631,7 +1631,7 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 
 ### How other work plugs in
 
-- **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
+- **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values ([generator](#glyph-distance-fields-343): `sdf` today) (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
   an `AtlasPackPolicy` and returns a `GlyphAtlas`; it validates the result with `validate(GlyphAtlas)`. A packer needs no type change: pack
   results are `entries` with `rect`/`content`, backend facts go into `custom`. Rotation needs a new, append-only field later.
 - **#344 (GPU glyph atlas)** uploads each `pages[i]` (an `ImageData`) with the existing Asset-Graphics image upload and samples with
@@ -1721,10 +1721,159 @@ bytes. Const reads and `validate` are thread-safe; writing needs external synchr
   `GlyphMetrics::has_outline` says whether an outline exists (`outline` fails with `unsupported_glyph` otherwise). It validates what it builds with
   `validate` and the caller gives the `OutlineLimits` explicitly; FreeType stays private to the adapter. Measured on its TrueType
   fixture: outer `S > 0`, holes `S < 0`. The cubic/CFF path is **not tested** (no OTF fixture).
-- **SDF/MSDF generator (#343)**: takes a `GlyphOutline` (validated) and a `GlyphMetrics`, normalizes direction as above and produces a
-  `GlyphBitmap`; it needs no FreeType. Tests of the generator use hand-built outlines.
+- **Distance-field generator (#343, [below](#glyph-distance-fields-343))**: `generateGlyphField` takes a `GlyphOutline` and the face's `FontUnits` and produces a
+  `GlyphBitmap` (the true `sdf` kind today; the multi-channel kinds normalize direction as above, in part 3); it needs no FreeType. Its tests use hand-built outlines.
 
 ### Not covered
 
 Font decoding and rasterization, the generator, the direction check or normalization, curve flattening, exact curve extrema, hole detection,
 a relation check against `GlyphMetrics`, hinting, and color or variable-font layers. Adding any of them needs a new, append-only member.
+
+## Glyph distance fields (#343)
+
+`<terreate/asset/glyph_field.hpp>` turns a `GlyphOutline` into a distance-field `GlyphBitmap` on the CPU. It is part 1 of #343: the
+request/result contract, the foundation (flattening, extent, sampling, limits, overlap detection) and the true single-channel
+field (`GlyphRasterKind::sdf`). It is CPU-only and dependency free: no Vulkan, Graphics, FreeType or msdfgen include, and a consumer of
+Asset alone needs nothing else.
+
+### Why this is inside Asset, not an adapter
+
+#343 was written as "an optional SDF/MSDF backend adapter". It is re-scoped: the generator is a stateless function **inside Asset**,
+because the contract (outline in, `GlyphBitmap` out) is already CPU-only data, the arithmetic is small enough to be written once with
+a documented, bit-reproducible evaluation order, and no third-party code is needed to test it. A future msdfgen adapter may reuse the
+same `FieldRequest` and `FieldResult` types (its own `FieldBackendOption` names are the escape hatch). Parts still to come: the
+multi-channel kinds `psdf`, `msdf` and `mtsdf` (part 3; a request for one fails with `FieldError::unsupported_kind` today) and the atlas
+packer (part 2, separate).
+
+### API
+
+`generateGlyphField(const FieldRequest &) -> Result<FieldResult>` is a free function: no state, no allocation outside the call,
+thread-safe. Every policy member of `FieldRequest` is explicit; a value-initialized request is rejected (`invalid_option`) because
+every member has an invalid default where one exists (a null pointer, NaN, 0, an enumerator value 0, zero limits). `is_signed` and
+`pad_px` have no invalid state, so use designated initializers.
+
+| Member | Meaning |
+| --- | --- |
+| `outline` | borrowed `const GlyphOutline *`; not null |
+| `units` | the face's `FontUnits`; only `units_per_em` is used (the box comes from the outline, so no `GlyphMetrics` is needed) |
+| `key` | the `GlyphKey` of the bitmap; font not 0, `glyph` equal to `outline->glyph` |
+| `kind` | `sdf` today; `psdf`/`msdf`/`mtsdf` fail with `unsupported_kind`, other kinds with `invalid_option` |
+| `em_pixels` | quantized with `quantizeEmPixels`; the effective size is `em_q6 / 64` |
+| `range_px`, `edge_value`, `is_signed`, `pad_px` | the `DistanceFieldInfo` of the result |
+| `format` | `r8` or `r32f` (checked with `rasterKindAllows`; else `format_not_allowed`) |
+| `flatten_tolerance_px` | the largest distance between a curve and its polyline, in output pixels |
+| `contour_direction` | `outer_area_positive`, `outer_area_negative` or `from_largest_contour`; the enumerators start at 1 so that an unset value is rejected |
+| `overlap_policy` | `reject` or `accept_artifacts` (also from 1) |
+| `limits` | `FieldLimits`; no member default, `defaultFieldLimits()` is explicit |
+| `backend_options` | `span<const FieldBackendOption>` of name/value pairs. The built-in generator defines none: any entry is `unknown_option` (never ignored) |
+
+`FieldResult::bitmap` is a `std::optional<GlyphBitmap>`: `std::nullopt` for a glyph without ink (no contours, or a control box of zero
+width or height), like `FontRasterizer::rasterize`. The bitmap is a valid `GlyphBitmap` (`validate` succeeds): one layer, one mip level,
+linear, no alpha, `df` filled from the request with `df.em_pixels` the effective size. `FieldResult::effective` reports the backend
+(`"terreate.asset.reference"`, version 1: the version changes when output bytes may change), `em_q6` and the effective em, the
+requested flatten tolerance and the guaranteed `flatten_error_bound_px` with `curves_capped`, the contour direction actually used
+(absent when no contour was examined), `overlap_detected`, `segments_flattened` and `work`.
+
+### Units, extent and placement
+
+A font unit becomes `x * em / units_per_em` pixels (`em = em_q6 / 64`), a multiplication and a division in binary64. The y axis stays
+DOWN. The bitmap covers the control box of the outline in pixels, grown by `pad_px` on all four sides and rounded outward: its left edge is
+`floor(min x) - pad_px`, its top `floor(min y) - pad_px`, its right and bottom `ceil(max) + pad_px`. `bearing_x_px` and `bearing_y_px` are
+exactly the left and top (the `GlyphBitmap` contract: the padded bitmap, y down), which is, up to the 1/64 px rounding FreeType applies before rounding outward, the placement of a FreeType coverage
+bitmap (`bitmap_left`, `-bitmap_top`) grown by the padding; a test compares the two for the fixture glyphs A and D. Pixel `(c, r)` is
+sampled at its centre `(left + c + 0.5, top + r + 0.5)`.
+
+### Value mapping
+
+The reading of `DistanceFieldInfo`, applied exactly:
+
+```
+s = +d inside, -d outside      (is_signed)        s = d   (unsigned)
+v = clamp(edge_value + s / (2 * range_px), 0, 1)
+r8:   floor(v * 255 + 0.5)          r32f:  v rounded once from binary64 to float
+```
+
+`d` is the distance in bitmap pixels from the sample point to the nearest flattened segment. With `edge_value` 0.5 the stored value
+saturates at `s = +-range_px`; for another `edge_value` the value reaches 0 and 1 at `s = -2 * range_px * edge_value` and
+`2 * range_px * (1 - edge_value)`. An unsigned field uses `|d|` with the same formula, so an unsigned field with `edge_value` 0 rises from
+0 at the outline and saturates at `2 * range_px`: that is the contract's formula in `DistanceFieldInfo`, not a choice of the generator.
+
+### Algorithm
+
+1. **Flatten** (binary64, `+ - * / sqrt floor ceil` only, in the written order). Lines stay. A quadratic with control points `P0, P1, P2` gets
+   `n = ceil(sqrt(|P0 - 2 P1 + P2| / (4 tol)))` chords, a cubic `n = ceil(sqrt(3 M / (4 tol)))` with `M` the larger of
+   `|P0 - 2 P1 + P2|` and `|P1 - 2 P2 + P3|` (at least 1, at most `max_segments_per_curve`). The chord error of uniform parameters is at most
+   `h^2 / 8` times the maximum second derivative (`|B''| = 2 |D|` for a quadratic, at most `6 M` for a cubic), so these `n` keep every curve within
+   `tol` of its polyline; the points are the Bernstein polynomial at `t = i / n`. A curve that hits the cap is flattened with the cap and
+   `flatten_error_bound_px` reports the looser bound and `curves_capped` how many curves. The distance function is 1-Lipschitz, so
+   the field differs from the field of the true outline by at most `tol` in distance; the sign can differ only within `tol` of the outline.
+   Closed contours get their implicit closing line. An open contour is `invalid_outline`. Zero-length chords are dropped.
+2. **Distance**: the smallest point-segment distance over all segments, ties broken by (contour index, segment index) (the first wins).
+   Inside a segment's slab the squared distance is `cross^2 / length^2`, so pixel-aligned axis-parallel geometry gives exact values.
+3. **Sign**: the winding number (`non_zero`) or the crossing parity (`even_odd`) of the flattened polygon at the sample point, using the
+   outline's `fill_rule`. It does not depend on the direction of contours: reversing every contour gives the same field. A hole is a contour
+   running against its outer contour under `non_zero`; two contours with the same direction fill the inner area (winding 2).
+4. **Direction**: `contour_direction` is validated and recorded in `FieldEffective`; `from_largest_contour` reads the sign of the signed area of
+   the flattened contour of the largest absolute area (the lowest index on a tie) and fails with `invalid_outline` if no contour has area.
+   The `sdf` kind does not use it; the multi-channel kinds (part 3) will.
+5. **Overlap**: every pair of flattened segments of different contours, and every non-neighbouring pair of one contour (a contour
+   that crosses itself), is tested with a deterministic orientation predicate (bounding box first); touching counts. The first hit sets
+   `overlap_detected`. `reject` fails with `overlap_detected`; `accept_artifacts` continues. **What the field means under overlap**: the sign is
+   right everywhere (the winding number or parity), and the distance outside the union of the shapes is exact, but inside an overlap the
+   distance is to the nearest flattened segment including interior ones, so under `non_zero` the magnitude is an underestimate (under `even_odd` every segment is a true boundary, so it is exact; the sign and the
+   saturated values are right). The overlap test is O(n^2) pair tests bounded by `max_work` (a pair test costs more than a distance evaluation, so the time bound is about twice `max_work` evaluations), and two neighbouring chords that fold back onto each other (a cusp) are not tested. The name `accept_artifacts` is that.
+
+### Determinism
+
+The same request gives the same bytes on every platform and compiler: only `+ - * / sqrt floor ceil` on binary64 are used (no libm
+transcendental function; there is no `sin`, `pow` or `atan2` in the generator), in a fixed order, with no parallelism, and Asset is
+compiled with `-ffp-contract=off` ([Determinism of the CPU baseline](#determinism-of-the-cpu-baseline)). `asset.glyph_field` pins
+FNV-1a hashes of seven whole bitmaps (square, quadratic, cubic, hole at a fractional size, a pentagram under both fill rules, an unsigned
+cubic; r8 and r32f), which must hold on the Nix GCC and on the Debian GCC of the verification container. The same test built `-O2 -mfma
+-ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and, as a control, `-O2 -mfma -ffp-contract=fast` gave the same hashes: the
+last does not prove that contraction is harmless (the quantization to 8 bits or to float hides differences of the last binary64 bit),
+only that these cases are robust; `-ffp-contract=off` stays the rule.
+
+### Limits and errors
+
+Everything is checked before any allocation, with checked integer arithmetic: the request members, then the outline, then the extent
+(`limit_exceeded` for `max_bitmap_dimension` and `max_bitmap_pixels`, `size_overflow` when a bearing does not fit int32), then the work
+(`work_limit_exceeded`: pixels times flattened segments, and separately the number of segment pairs of the overlap check, are each
+at most `max_work`; the segment count is bounded from the curves' chord counts, so nothing is allocated for a request that fails). The
+outline is checked with the rules of `validate(GlyphOutline)` that need no `FontFace` (fill rule and kind enumerators, at least one segment,
+closed, unused points `{0, 0}`, coordinates within +-2^29) as `invalid_outline`, and its contour and point counts (`FieldLimits::outline`,
+`OutlineLimits`) as `limit_exceeded`. `FieldError` (category `terreate.asset.glyph_field`, values from 1, append only; `FontError` is not extended):
+
+| `FieldError` | Raised for |
+| --- | --- |
+| `invalid_option` | a NaN, zero or negative number, a null outline, font id 0, a key whose glyph differs from the outline's, an enumerator that is not set, a kind that is not a distance-field kind, zero limits |
+| `unsupported_kind` | `psdf`, `msdf`, `mtsdf` (part 3) |
+| `invalid_outline` | see above; also `from_largest_contour` without any area |
+| `overlap_detected` | an overlap with `OverlapPolicy::reject` |
+| `work_limit_exceeded` | distance evaluations or overlap pair tests above `max_work` |
+| `unknown_option` | a `backend_options` entry (the built-in generator defines none) |
+| `limit_exceeded` | bitmap dimension or pixel count, outline contours or points |
+| `format_not_allowed` | kind x format not allowed by `rasterKindAllows` |
+| `size_overflow` | a bearing outside int32 |
+| `out_of_memory` | an allocation failed |
+
+### Tests
+
+`asset.glyph_field` uses hand-built outlines and analytic expectations: a pixel-aligned square (exact bytes), a rectangle with
+non-integer edges, triangles (an independent point-segment reference with libm and angle-sum winding), holes in both orientations and with
+the same direction under both fill rules, an L shape (reflex vertex), a quadratic and a cubic against a dense de Casteljau polyline (within
+`tol / range`), the effect of the cap, overlapping rectangles and a pentagram (reject / accept, both rules), no-ink cases, signed and
+unsigned, `r8` and `r32f`, `pad_px` and bearings (y down), `edge_value` positions, em quantization, every option rejection, every limit
+at its boundary, hostile outlines and the golden hashes. `adapter.asset_freetype_field` (built with the FreeType Adapter) runs the fixture
+glyphs A and D through `FontRasterizer::outline` and `generateGlyphField` and compares the result with `FontRasterizer::rasterize`:
+the field bitmap has the coverage bitmap's placement plus the padding; for A (pixel aligned) the binarized field equals the binarized
+coverage at every pixel; for D every pixel whose centre is more than 0.75 px from the outline (the pixel square, whose points lie within
+0.7071 of the centre, then does not meet the outline) agrees, and the edge-band pixels are not asserted exactly (a tenth of them at most may disagree;
+the test measured 0 or 1).
+
+### Not covered
+
+`psdf`, `msdf` and `mtsdf` (part 3: the corner and edge-colouring rules, error correction, the direction normalization they need), distance
+fields from a bitmap (an Euclidean distance transform of a coverage bitmap), the atlas packer (part 2; this generator returns one
+bitmap per call and packs nothing), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. Image-based lighting (IBL) is unrelated. The
+cubic path is tested with hand-built outlines but not with a CFF font (the FreeType fixture is TrueType only).

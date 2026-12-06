@@ -23,7 +23,7 @@ if (opened) {
 
 This page covers the Adapter parts of the Issue: build foundation and opening (part 1), glyph lookup, glyph metrics and coverage
 rasterization with the hinting policy (part 2, [below](#glyph-lookup-and-metrics)), and glyph outlines as the Asset `GlyphOutline`
-(part 4, [below](#outlines)). Distance fields (SDF/MSDF generation) are not here: they are #343 and consume the outline.
+(part 4, [below](#outlines)). Distance fields are not here: the CPU generator is part of Asset ([glyph distance fields, #343](asset.md#glyph-distance-fields-343)) and consumes the outline; this Adapter adds no distance-field type.
 
 ## Responsibility and non-goals
 

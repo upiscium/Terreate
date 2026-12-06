@@ -8,6 +8,25 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph distance fields, part 1: contract and the true SDF (#343; refs #203)**: `<terreate/asset/glyph_field.hpp>` with the stateless,
+  thread-safe `generateGlyphField(FieldRequest) -> Result<FieldResult>` (CPU-only, dependency free; #343 is re-scoped from "optional
+  adapter" to a generator inside Asset, and a later msdfgen adapter may reuse the same request and result types). Every policy member of the
+  request is explicit (`outline`, `FontUnits`, `GlyphKey`, `kind`, `em_pixels`, `range_px`, `pad_px`, `edge_value`, `is_signed`, `format`,
+  `flatten_tolerance_px`, `ContourDirection`, `OverlapPolicy`, `FieldLimits` with a separate `defaultFieldLimits()`, `FieldBackendOption`s:
+  an unknown name is `unknown_option`, never ignored); the result is `std::optional<GlyphBitmap>` (`nullopt` for a glyph without ink) and a
+  `FieldEffective` (backend `terreate.asset.reference` version 1, `em_q6`, the flatten error bound, the direction used, whether contours
+  overlap, segments and work). Only `sdf` (`r8`, `r32f`) is generated: the value is `clamp(edge_value + s / (2 * range_px), 0, 1)` of the
+  signed distance `s` to the flattened outline (positive inside; sign by the winding number or even-odd parity, so it does not depend on
+  contour direction), all in binary64 `+ - * / sqrt floor ceil` in a fixed order. Curves are flattened with a conservative chord count
+  from the control polygon's second differences (`flatten_tolerance_px` in output pixels); limits (dimension, pixels, work = pixels x
+  segments, segments per curve, outline size) are checked with checked arithmetic before anything is allocated. `FieldError` (category
+  `terreate.asset.glyph_field`: `invalid_option`, `unsupported_kind`, `invalid_outline`, `overlap_detected`, `work_limit_exceeded`,
+  `unknown_option`, `limit_exceeded`, `format_not_allowed`, `size_overflow`, `out_of_memory`; `FontError` is unchanged). Inside an overlap
+  the sign is right and the magnitude an underestimate (`OverlapPolicy::accept_artifacts`). Tests: `asset.glyph_field` (analytic and
+  independent-reference cases, golden hashes) and, with the FreeType Adapter, `adapter.asset_freetype_field` (the field against the
+  FreeType coverage bitmap of the fixture glyphs A and D). **Not covered: `psdf`/`msdf`/`mtsdf` (`unsupported_kind` for now), distance
+  fields from a bitmap, the atlas packer, and a correct interior magnitude under overlap.**
+
 - **FreeType Adapter, part 4: glyph outlines (#527; refs #203)**: `FontRasterizer::outline(GlyphId, OutlineOptions)` returns the Asset
   `GlyphOutline` (font units, y DOWN, `non_zero`, every contour closed with the closing line implicit, a space has zero contours).
   `OutlineOptions` requires the Asset `OutlineLimits` (no default). The glyph is loaded unscaled, unhinted and without bitmaps (no font

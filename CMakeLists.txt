@@ -1605,6 +1605,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.glyph_outline: glyph-outline=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.glyph_outline: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_glyph_field_tests tests/test_asset_glyph_field.cpp)
+    target_link_libraries(terreate_asset_glyph_field_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_glyph_field_tests)
+    add_test(NAME asset.glyph_field COMMAND terreate_asset_glyph_field_tests)
+    set_tests_properties(asset.glyph_field PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.glyph_field: glyph-field=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.glyph_field: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)
@@ -2524,6 +2532,17 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(adapter.asset_freetype PROPERTIES
       PASS_REGULAR_EXPRESSION "adapter\\.asset_freetype: cpu=PASS"
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_freetype: (assertion=FAIL|.*BLOCKED)")
+
+    # #343: the CPU distance field against the FreeType coverage bitmap of the same fixture glyph.
+    add_executable(terreate_adapter_asset_freetype_field_tests
+      tests/test_adapter_asset_freetype_field.cpp)
+    target_link_libraries(terreate_adapter_asset_freetype_field_tests PRIVATE
+      Terreate::AdapterAssetFreetype)
+    terreate_configure_target(terreate_adapter_asset_freetype_field_tests)
+    add_test(NAME adapter.asset_freetype_field COMMAND terreate_adapter_asset_freetype_field_tests)
+    set_tests_properties(adapter.asset_freetype_field PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_freetype_field: field=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_freetype_field: (assertion=FAIL|.*BLOCKED)")
   endif()
 
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
