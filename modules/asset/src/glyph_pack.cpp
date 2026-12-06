@@ -384,9 +384,8 @@ auto packShelf(std::span<const PackItem> items, const PackOptions &options)
 
 auto checkPackResult(const GlyphAtlas &atlas, std::span<const PackItem> items,
                      const PackOptions &options) -> terreate::Result<void> {
-  constexpr const char *op = "checkPackResult";
   const auto bad = [](const std::string &detail) {
-    return fail(PackError::invalid_pack_result, op, detail);
+    return fail(PackError::invalid_pack_result, "checkPackResult", detail);
   };
   if (auto valid = checkOptions(options); !valid)
     return valid;
