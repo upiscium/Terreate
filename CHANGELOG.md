@@ -8,6 +8,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU glyph atlas packer (#343, part 2; refs #203)**: `<terreate/asset/glyph_pack.hpp>` adds `planAtlas` (a pack plan: `GlyphAtlas`
+  without pixels), `blitAtlas` (pages, content and padding gutter) and `packAtlas` (both) over the #342 atlas contract, with the explicit
+  `PackOptions` (policy, limits, `PackAlgorithm::shelf`, `PadFill::zero` / `replicate_edge`, kind, `df`; no defaults), `PackItem`,
+  `makePackItems`, the built-in `packShelf` and `checkPackResult`. The shelf packer sorts by (height desc, width desc, `RasterKey`), so the
+  atlas does not depend on the input order; it is first fit by page, topmost shelf, leftmost position; pages are never trimmed. `AtlasPackerView`
+  injects an application packer; whatever packer produced the atlas, the result is checked (`validate` with the overlap check plus the padding
+  conformance of `rect` against `content`) and a non-conforming one is `invalid_pack_result`. New error category `terreate.asset.glyph_pack`
+  (`PackError`, append-only; `FontError` is unchanged). `AtlasPackPolicy::padding_px` is padding OUTSIDE between glyphs, `DistanceFieldInfo::pad_px`
+  is padding INSIDE the bitmap. CPU-only: no Vulkan, Graphics or third-party include. Not covered: skyline/max-rects, rotation, eviction or
+  growth, GPU upload. Tests: `asset.glyph_pack`.
+
 - **FreeType Adapter, part 4: glyph outlines (#527; refs #203)**: `FontRasterizer::outline(GlyphId, OutlineOptions)` returns the Asset
   `GlyphOutline` (font units, y DOWN, `non_zero`, every contour closed with the closing line implicit, a space has zero contours).
   `OutlineOptions` requires the Asset `OutlineLimits` (no default). The glyph is loaded unscaled, unhinted and without bitmaps (no font
