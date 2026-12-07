@@ -16,7 +16,7 @@
 
 // CPU-only, dependency-free glyph distance-field generation (#343): the request/result contract,
 // the true single-channel distance field (GlyphRasterKind::sdf, part 1) and the pseudo-distance and
-// multi-channel kinds (psdf, msdf, mtsdf, part 3a; error correction is a later part). No Vulkan,
+// multi-channel kinds (psdf, msdf, mtsdf, part 3a; error correction, part 3b). No Vulkan,
 // Graphics, FreeType, msdfgen or other third-party include. The generator is a stateless free
 // function.
 
@@ -100,12 +100,21 @@ enum class EdgeColoring : std::uint8_t {
   simple = 1,
 };
 
-/// The correction of artifacts of the multi-channel fields. Values start at 1; 0 means "not
-/// applicable" (the sdf and psdf kinds). Later parts of #343 append enumerators.
+/// The correction of artifacts of the multi-channel fields (msdf and mtsdf). Values start at 1; 0
+/// means "not applicable" (the sdf and psdf kinds). A correction replaces the three colour channels
+/// of a texel by the TRUE signed distance of that texel (never by a median); see
+/// generateGlyphField, ERROR CORRECTION.
 enum class ErrorCorrection : std::uint8_t {
   /// No correction. This is an explicit choice, NOT a quality guarantee: interpolation speckles can
   /// occur.
   none = 1,
+  /// Where the sign of the median of the three channels at a texel centre disagrees with the true
+  /// inside/outside, the texel takes the true value in all three channels.
+  sign_fallback,
+  /// `sign_fallback`, then the two texels of every horizontally or vertically adjacent pair whose
+  /// bilinear interpolation changes the sign of the median more often than allowed (a clash) take
+  /// the true value, except the texels protected at the corners of the outline.
+  interpolation_clash,
 };
 
 /// The bounds a request is checked against BEFORE anything is allocated, so a hostile outline or
@@ -216,7 +225,8 @@ struct FieldRequest {
   /// The seed of the colouring; free (any value) for msdf and mtsdf, 0 for sdf and psdf. The same
   /// seed gives the same colours on every platform (SplitMix64).
   std::uint64_t edge_color_seed = 0;
-  /// The correction of artifacts: `none` for msdf and mtsdf, 0 (not applicable) for sdf and psdf.
+  /// The correction of artifacts: `none`, `sign_fallback` or `interpolation_clash` for msdf and
+  /// mtsdf, 0 (not applicable) for sdf and psdf.
   ErrorCorrection error_correction = ErrorCorrection{};
 };
 
@@ -250,7 +260,8 @@ struct FieldEffective {
   /// The distance evaluations done: pixels times segments times the kind's weight (1 for sdf, 2
   /// for psdf, msdf and mtsdf; the quantity FieldLimits::max_work bounds). The sign probe of the
   /// multi-channel kinds (contours times segments) is not included; it is bounded together with
-  /// the overlap pair tests.
+  /// the overlap pair tests. With a correction other than `none`, `pixels * 4` is added (the
+  /// planes and the pair checks of the correction), and the sum is what max_work bounds.
   std::uint64_t work = 0;
   // The members below were appended in part 3a of #343; all are 0 for the sdf kind.
 
@@ -262,11 +273,15 @@ struct FieldEffective {
   std::uint64_t runs = 0;
   /// The number of contours with exactly one corner (split in three runs).
   std::uint64_t teardrops = 0;
-  /// Texels whose sign was corrected by an error correction (0 until a correction exists).
+  /// Texels whose RGB were replaced by the true value because the sign of their median disagreed
+  /// with the true inside/outside (0 unless a correction other than `none` ran).
   std::uint64_t texels_sign_corrected = 0;
-  /// Texels corrected for an interpolation clash (0 until a correction exists).
+  /// Texels whose RGB were replaced by the true value because they belong to an interpolation clash
+  /// and are not protected (0 unless `interpolation_clash` ran). A texel that already held the true
+  /// value in all three channels is not counted.
   std::uint64_t texels_clash_corrected = 0;
-  /// Texels protected from a correction (0 until a correction exists).
+  /// The number of distinct texels that interpolation_clash protects from its replacement (the 4 x
+  /// 4 texels around every run seam, inside the bitmap; 0 unless `interpolation_clash` ran).
   std::uint64_t texels_protected = 0;
   /// The number of contours whose side could not be read from the fill-rule probe (overlap or a
   /// degenerate contour) and took the declared ContourDirection instead.
@@ -351,16 +366,31 @@ struct FieldResult {
 /// first chord, from the winding number or parity of the OTHER contours there); when the probe
 /// cannot tell (an overlap, a contour without area) the declared ContourDirection decides and
 /// FieldEffective counts it, so the declared direction changes no byte when the probe answers. A
-/// multi-channel field of overlapping contours may show false lines (use OverlapPolicy::reject);
-/// `error_correction` is `none` only for now. msdf and mtsdf values are rounded once to a float
+/// multi-channel field of overlapping contours may show false lines (use OverlapPolicy::reject; a
+/// correction mitigates the texel centres only). msdf and mtsdf values are rounded once to a float
 /// working surface (16 bytes per pixel) and 8-bit formats are quantised from that float, so rgba8
 /// equals the quantised rgba32f (it can differ by one step from the direct r8 path of sdf and psdf
 /// at a rounding boundary).
 ///
+/// ERROR CORRECTION (msdf and mtsdf; `none` leaves every byte as without it). It runs on the float
+/// working surface between the fill and the packing, and the replacement is always the TRUE value
+/// (the mapped true signed distance of the texel centre), never a median. For that the generator
+/// keeps next to the surface, for the correcting modes only, one float and one flag byte per pixel
+/// (5 bytes per pixel, 21 with the surface) and adds `pixels * 4` to the work. sign_fallback: a
+/// texel whose median(RGB) > edge_value disagrees with the true inside (winding number or parity),
+/// and whose replacement would fix that (true value > edge_value exactly when the texel is truly
+/// inside), takes the true value in R, G and B; protection never blocks this. interpolation_clash:
+/// then every horizontally and vertically adjacent pair A -> B is tested exactly (pairs and kinks
+/// of the median; see docs/architecture/asset.md); both texels of a clashing pair that are not
+/// protected take the true value, all at once after detection. The texels around the run seams are
+/// protected from this step so that the sharp corner of the field survives. The alpha of mtsdf is
+/// never changed. Diagonal pairs and 2 x 2 centre checks are not done.
+///
 /// DETERMINISM. Only binary64 + - * / sqrt floor ceil are used (no libm transcendental
 /// function), in a fixed order; Asset is compiled with -ffp-contract=off.
 ///
-/// WORK. pixels * segments (times 2 for psdf, msdf and mtsdf) and the number of segment pairs
+/// WORK. pixels * segments (times 2 for psdf, msdf and mtsdf; plus pixels * 4 when a correction
+/// is enabled, in the same bound) and the number of segment pairs
 /// (plus, for those kinds, the contours times segments of the sign probe) are each at most
 /// FieldLimits::max_work.
 [[nodiscard]] auto generateGlyphField(const FieldRequest &request) -> terreate::Result<FieldResult>;

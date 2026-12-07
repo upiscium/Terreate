@@ -1,4 +1,4 @@
-// #343 parts 1 and 3a: the end-to-end consistency of the CPU distance fields with the FreeType
+// #343 parts 1, 3a and 3b: the end-to-end consistency of the CPU distance fields with the FreeType
 // coverage bitmap. The outline of a fixture glyph (FontRasterizer::outline) goes through
 // generateGlyphField (sdf, r32f, edge_value 0.5) and the result is compared with
 // FontRasterizer::rasterize of the same glyph at the same size. CPU-only; the fixture font is built
@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -215,7 +216,7 @@ float channelAt(const asset::GlyphBitmap &field, std::uint32_t col, std::uint32_
 }
 
 MultiCompared compareMulti(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em,
-                           const std::string &name) {
+                           asset::ErrorCorrection correction, const std::string &name) {
   MultiCompared out;
   asset::FontScale scale;
   scale.em_pixels = em;
@@ -248,7 +249,7 @@ MultiCompared compareMulti(ft::FontRasterizer &rasterizer, std::uint16_t glyph, 
       .corner_turn_rad = 0.1416F, // msdfgen's 3.0 rad interior angle
       .edge_coloring = asset::EdgeColoring::simple,
       .edge_color_seed = 0,
-      .error_correction = asset::ErrorCorrection::none};
+      .error_correction = correction};
   const auto result = asset::generateGlyphField(request);
   if (!result.has_value() || !result->bitmap.has_value()) {
     check(false, name + ": the multi-channel field is generated");
@@ -282,21 +283,37 @@ MultiCompared compareMulti(ft::FontRasterizer &rasterizer, std::uint16_t glyph, 
 }
 
 void multiChannel(ft::FontRasterizer &rasterizer) {
-  for (const std::uint16_t glyph : {fx::glyph_a, fx::glyph_d}) {
-    const std::string letter = glyph == fx::glyph_a ? "A" : "D";
-    for (const float em : {16.0F, 32.0F, 13.5F}) {
-      const std::string name = "msdf " + letter + " at " + std::to_string(static_cast<int>(em)) +
-                               (em != std::floor(em) ? ".5" : "") + " px";
-      const MultiCompared c = compareMulti(rasterizer, glyph, em, name);
-      if (!c.ran)
-        continue;
-      check(c.far_mismatches == 0, name + ": every mismatch is within 1 px of the boundary");
-      check(c.mismatches * 50 <= c.pixels, name + ": at most 2% of the pixels disagree");
-      if (glyph == fx::glyph_a && em == 16.0F)
-        check(c.mismatches == 0,
-              "msdf A is pixel aligned: the binarised median equals the coverage");
-      std::printf("%s: %s: %zu of %zu pixels disagree, farthest %.3f px from the boundary\n",
-                  test_name, name.c_str(), c.mismatches, c.pixels, c.farthest);
+  std::map<std::string, std::size_t> none_mismatches;
+  struct Mode {
+    asset::ErrorCorrection correction;
+    const char *label;
+  };
+  for (const Mode mode :
+       {Mode{asset::ErrorCorrection::none, "none"},
+        Mode{asset::ErrorCorrection::sign_fallback, "sign_fallback"},
+        Mode{asset::ErrorCorrection::interpolation_clash, "interpolation_clash"}}) {
+    for (const std::uint16_t glyph : {fx::glyph_a, fx::glyph_d}) {
+      const std::string letter = glyph == fx::glyph_a ? "A" : "D";
+      for (const float em : {16.0F, 32.0F, 13.5F}) {
+        const std::string name = std::string("msdf ") + mode.label + " " + letter + " at " +
+                                 std::to_string(static_cast<int>(em)) +
+                                 (em != std::floor(em) ? ".5" : "") + " px";
+        const MultiCompared c = compareMulti(rasterizer, glyph, em, mode.correction, name);
+        if (!c.ran)
+          continue;
+        check(c.far_mismatches == 0, name + ": every mismatch is within 1 px of the boundary");
+        check(c.mismatches * 50 <= c.pixels, name + ": at most 2% of the pixels disagree");
+        const std::string key = letter + std::to_string(em);
+        if (mode.correction == asset::ErrorCorrection::none)
+          none_mismatches[key] = c.mismatches;
+        else
+          check(c.mismatches <= none_mismatches[key], name + ": no more mismatches than none");
+        if (glyph == fx::glyph_a && em == 16.0F)
+          check(c.mismatches == 0,
+                name + ": A is pixel aligned: the binarised median equals the coverage");
+        std::printf("%s: %s: %zu of %zu pixels disagree, farthest %.3f px from the boundary\n",
+                    test_name, name.c_str(), c.mismatches, c.pixels, c.farthest);
+      }
     }
   }
 }

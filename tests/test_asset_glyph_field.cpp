@@ -1,8 +1,9 @@
-// #343 parts 1 and 3a: the CPU glyph distance-field generator (generateGlyphField: sdf, psdf, msdf,
-// mtsdf). This test links Terreate::Asset alone; it needs no Vulkan, no Graphics, no FreeType and
-// no font file: every outline is built by hand, and every expectation is either computed by hand
-// from the documented rules (docs/architecture/asset.md "Glyph distance fields (#343)") or taken
-// from an independent reference in this file that uses libm (atan2, hypot) and a dense polyline.
+// #343 parts 1, 3a and 3b: the CPU glyph distance-field generator (generateGlyphField: sdf, psdf,
+// msdf, mtsdf). This test links Terreate::Asset alone; it needs no Vulkan, no Graphics, no FreeType
+// and no font file: every outline is built by hand, and every expectation is either computed by
+// hand from the documented rules (docs/architecture/asset.md "Glyph distance fields (#343)") or
+// taken from an independent reference in this file that uses libm (atan2, hypot) and a dense
+// polyline.
 #include <terreate/asset/glyph_field.hpp>
 
 #include <algorithm>
@@ -1458,7 +1459,7 @@ void validationMatrix() {
       0.0F,  -0.1F, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
       1.58F, 3.2F};
   const EdgeColoring other_coloring = std::bit_cast<EdgeColoring>(std::uint8_t{2});
-  const ErrorCorrection other_correction = std::bit_cast<ErrorCorrection>(std::uint8_t{2});
+  const ErrorCorrection other_correction = std::bit_cast<ErrorCorrection>(std::uint8_t{4});
 
   // sdf: nothing of the new members.
   FieldRequest sdf = baseRequest(outline);
@@ -2793,6 +2794,526 @@ void runDeterminism() {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Error correction (#343 part 3b)
+// ---------------------------------------------------------------------------------------
+
+// A mtsdf rgba32f request of `outline` with `mode` (the alpha is the true value of every pixel).
+FieldRequest correctedRequest(const GlyphOutline &outline, ErrorCorrection mode) {
+  FieldRequest request = runRequest(outline, GlyphRasterKind::mtsdf, PixelFormat::rgba32f);
+  request.error_correction = mode;
+  request.pad_px = 4;
+  return request;
+}
+
+// The pixel index of (col, row).
+std::size_t indexOf(const GlyphBitmap &bitmap, Pixel px) {
+  return std::size_t{px.row} * widthOf(bitmap) + px.col;
+}
+
+// The independent clash test of the documentation: the median of the pair interpolated at t = 0,
+// at the kinks (the t where two channels are equal) and at t = 1; sign changes above the allowance.
+bool refClash(const Rgba &a, const Rgba &b, double edge) {
+  std::vector<double> ts{0.0, 1.0};
+  for (const auto &[i, j] : {std::pair{0, 1}, std::pair{0, 2}, std::pair{1, 2}}) {
+    const auto first = static_cast<std::size_t>(i);
+    const auto second = static_cast<std::size_t>(j);
+    const double den = (a[first] - a[second]) - (b[first] - b[second]);
+    if (den == 0.0)
+      continue;
+    const double t = (a[first] - a[second]) / den;
+    if (t > 0.0 && t < 1.0)
+      ts.push_back(t);
+  }
+  std::ranges::sort(ts);
+  const auto positive = [&](double t) {
+    Rgba x{};
+    for (std::size_t k = 0; k < 3; ++k)
+      x[k] = a[k] + (b[k] - a[k]) * t;
+    return median3(x) - edge > 0.0;
+  };
+  int changes = 0;
+  for (std::size_t k = 1; k < ts.size(); ++k)
+    changes += positive(ts[k]) != positive(ts[k - 1]) ? 1 : 0;
+  const int allowed = positive(0.0) != positive(1.0) ? 1 : 0;
+  return changes > allowed;
+}
+
+// The same by brute force: 4096 equal steps of t (it can miss a dip narrower than a step).
+bool denseClash(const Rgba &a, const Rgba &b, double edge) {
+  constexpr int steps = 4096;
+  const auto positive = [&](int s) {
+    Rgba x{};
+    for (std::size_t k = 0; k < 3; ++k)
+      x[k] = a[k] + (b[k] - a[k]) * (static_cast<double>(s) / steps);
+    return median3(x) - edge > 0.0;
+  };
+  int changes = 0;
+  for (int s = 1; s <= steps; ++s)
+    changes += positive(s) != positive(s - 1) ? 1 : 0;
+  return changes > (positive(0) != positive(steps) ? 1 : 0);
+}
+
+// The texel pairs (as pixel indices) the exact test calls a clash, horizontal and vertical.
+std::vector<std::pair<std::size_t, std::size_t>> clashPairs(const GlyphBitmap &bitmap,
+                                                            double edge) {
+  std::vector<std::pair<std::size_t, std::size_t>> pairs;
+  for (std::uint32_t row = 0; row < heightOf(bitmap); ++row) {
+    for (std::uint32_t col = 0; col < widthOf(bitmap); ++col) {
+      const Rgba here = valuesAt(bitmap, Pixel{col, row});
+      const std::size_t at = indexOf(bitmap, Pixel{col, row});
+      if (col + 1 < widthOf(bitmap) && refClash(here, valuesAt(bitmap, Pixel{col + 1, row}), edge))
+        pairs.emplace_back(at, at + 1);
+      if (row + 1 < heightOf(bitmap) && refClash(here, valuesAt(bitmap, Pixel{col, row + 1}), edge))
+        pairs.emplace_back(at, at + widthOf(bitmap));
+    }
+  }
+  return pairs;
+}
+
+// The texels protected by the documented rule: for every seam (x, y) in outline pixels the 4 x 4
+// texels (l - 1 .. l + 2, t - 1 .. t + 2) with l = floor(x - left - 0.5), t = floor(y - top - 0.5),
+// those inside the bitmap.
+std::set<std::size_t> protectedTexels(const GlyphBitmap &bitmap, const std::vector<P> &seams) {
+  std::set<std::size_t> texels;
+  for (const P &seam : seams) {
+    const double l = std::floor(seam.x - bitmap.bearing_x_px - 0.5);
+    const double t = std::floor(seam.y - bitmap.bearing_y_px - 0.5);
+    for (const double dy : {-1.0, 0.0, 1.0, 2.0}) {
+      for (const double dx : {-1.0, 0.0, 1.0, 2.0}) {
+        const double col = l + dx;
+        const double row = t + dy;
+        if (col >= 0.0 && row >= 0.0 && col < widthOf(bitmap) && row < heightOf(bitmap))
+          texels.insert(indexOf(
+              bitmap, Pixel{static_cast<std::uint32_t>(col), static_cast<std::uint32_t>(row)}));
+      }
+    }
+  }
+  return texels;
+}
+
+std::vector<P> seamsOf(const OutlineContour &contour) {
+  std::vector<P> seams{
+      P{static_cast<double>(contour.start.x), static_cast<double>(contour.start.y)}};
+  for (std::size_t i = 0; i < contour.segments.size(); ++i)
+    seams.push_back(P{static_cast<double>(contour.segments[i].end.x),
+                      static_cast<double>(contour.segments[i].end.y)});
+  return seams;
+}
+
+// Whether the three colour channels of the pixel hold the alpha, the true value (mtsdf).
+bool holdsTruth(const GlyphBitmap &bitmap, Pixel px) {
+  const Rgba v = valuesAt(bitmap, px);
+  return v[0] == v[3] && v[1] == v[3] && v[2] == v[3];
+}
+
+bool sameRgb(const GlyphBitmap &a, const GlyphBitmap &b, Pixel px) {
+  const Rgba x = valuesAt(a, px);
+  const Rgba y = valuesAt(b, px);
+  return x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3];
+}
+
+Pixel pixelAt(const GlyphBitmap &bitmap, std::size_t index) {
+  return Pixel{static_cast<std::uint32_t>(index % widthOf(bitmap)),
+               static_cast<std::uint32_t>(index / widthOf(bitmap))};
+}
+
+// The pixels whose sign (median above the edge) disagrees with the sign of the alpha, the true
+// value.
+std::vector<std::size_t> signDisagreements(const GlyphBitmap &bitmap, double edge) {
+  std::vector<std::size_t> out;
+  for (std::size_t i = 0; i < std::size_t{widthOf(bitmap)} * heightOf(bitmap); ++i) {
+    const Rgba v = valuesAt(bitmap, pixelAt(bitmap, i));
+    if ((median3(v) > edge) != (v[3] > edge))
+      out.push_back(i);
+  }
+  return out;
+}
+
+// The pixels where two bitmaps of the same extent differ.
+std::vector<std::size_t> changedPixels(const GlyphBitmap &a, const GlyphBitmap &b) {
+  std::vector<std::size_t> out;
+  for (std::size_t i = 0; i < std::size_t{widthOf(a)} * heightOf(a); ++i)
+    if (!sameRgb(a, b, pixelAt(a, i)))
+      out.push_back(i);
+  return out;
+}
+
+// The three outputs of one outline and what they say about themselves.
+struct Corrected {
+  GlyphBitmap none;
+  GlyphBitmap sign;
+  GlyphBitmap clash;
+  FieldEffective none_effective;
+  FieldEffective sign_effective;
+  FieldEffective clash_effective;
+  std::set<std::size_t> protected_texels;
+};
+
+std::optional<Corrected> correctedOf(const GlyphOutline &outline, const std::string &name) {
+  std::optional<Corrected> out;
+  const auto none = generateGlyphField(correctedRequest(outline, ErrorCorrection::none));
+  const auto sign = generateGlyphField(correctedRequest(outline, ErrorCorrection::sign_fallback));
+  const auto clash =
+      generateGlyphField(correctedRequest(outline, ErrorCorrection::interpolation_clash));
+  const GlyphBitmap *a = bitmapOf(none, name + " none");
+  const GlyphBitmap *b = bitmapOf(sign, name + " sign_fallback");
+  const GlyphBitmap *c = bitmapOf(clash, name + " interpolation_clash");
+  if (a == nullptr || b == nullptr || c == nullptr)
+    return out;
+  std::vector<P> seams;
+  for (const OutlineContour &contour : outline.contours)
+    for (const P &seam : seamsOf(contour))
+      seams.push_back(seam);
+  out = Corrected{
+      *a, *b, *c, none->effective, sign->effective, clash->effective, protectedTexels(*a, seams)};
+  return out;
+}
+
+// What holds for every outline (all vertices are corners, so every vertex is a seam).
+void checkCorrectionInvariants(const Corrected &r, const std::string &name) {
+  const std::uint64_t pixels = std::uint64_t{widthOf(r.none)} * heightOf(r.none);
+  check(r.none_effective.texels_sign_corrected == 0 &&
+            r.none_effective.texels_clash_corrected == 0 && r.none_effective.texels_protected == 0,
+        name + ": none counts nothing");
+  check(r.sign_effective.texels_clash_corrected == 0 && r.sign_effective.texels_protected == 0,
+        name + ": sign_fallback does no clash step and protects nothing");
+  check(r.sign_effective.work == r.none_effective.work + pixels * 4 &&
+            r.clash_effective.work == r.sign_effective.work,
+        name + ": a correction adds pixels x 4 to the work");
+  check(r.clash_effective.texels_protected == r.protected_texels.size(),
+        name + ": the protected texels are the 4 x 4 around every seam, counted once");
+  check(r.sign_effective.texels_sign_corrected == r.clash_effective.texels_sign_corrected,
+        name + ": the sign step is the same in both modes");
+  const std::vector<std::size_t> sign_changed = changedPixels(r.none, r.sign);
+  const std::vector<std::size_t> clash_changed = changedPixels(r.sign, r.clash);
+  check(sign_changed.size() == r.sign_effective.texels_sign_corrected,
+        name + ": the sign counter is the number of texels the sign step changed");
+  check(clash_changed.size() == r.clash_effective.texels_clash_corrected,
+        name + ": the clash counter is the number of texels the clash step changed");
+  for (const std::size_t i : sign_changed)
+    check(holdsTruth(r.sign, pixelAt(r.sign, i)),
+          name + ": a sign-corrected texel is the true value");
+  for (const std::size_t i : clash_changed) {
+    check(holdsTruth(r.clash, pixelAt(r.clash, i)),
+          name + ": a clash-corrected texel is the true value");
+    check(!r.protected_texels.contains(i), name + ": a protected texel is never clash-replaced");
+  }
+  // The sign step leaves no disagreement, and the clash mode keeps that.
+  check(signDisagreements(r.sign, 0.5).empty() && signDisagreements(r.clash, 0.5).empty(),
+        name + ": after sign_fallback no texel centre has a wrong sign");
+  check(signDisagreements(r.none, 0.5).size() == r.sign_effective.texels_sign_corrected,
+        name + ": the sign counter is the number of wrong signs of none");
+  // The alpha is never touched.
+  bool alpha_same = true;
+  for (std::size_t i = 0; i < pixels; ++i)
+    alpha_same = alpha_same && valuesAt(r.none, pixelAt(r.none, i))[3] ==
+                                   valuesAt(r.clash, pixelAt(r.clash, i))[3];
+  check(alpha_same, name + ": the alpha (the true sdf) is untouched");
+  // The detection of the test and the dense brute force agree (the brute force can only miss).
+  bool dense_inside_exact = true;
+  for (std::uint32_t row = 0; row + 1 < heightOf(r.sign); ++row) {
+    for (std::uint32_t col = 0; col + 1 < widthOf(r.sign); ++col) {
+      const Rgba here = valuesAt(r.sign, Pixel{col, row});
+      for (const Pixel next : {Pixel{col + 1, row}, Pixel{col, row + 1}}) {
+        const Rgba there = valuesAt(r.sign, next);
+        dense_inside_exact =
+            dense_inside_exact && (!denseClash(here, there, 0.5) || refClash(here, there, 0.5));
+      }
+    }
+  }
+  check(dense_inside_exact, name + ": every clash the brute force finds is a clash by the formula");
+  // Detection and replacement: every clashing pair of the sign-corrected field has both texels
+  // either protected (unchanged) or holding the true value after the clash step.
+  for (const auto &[a, b] : clashPairs(r.sign, 0.5)) {
+    for (const std::size_t texel : {a, b}) {
+      const Pixel px = pixelAt(r.clash, texel);
+      if (r.protected_texels.contains(texel))
+        check(sameRgb(r.sign, r.clash, px),
+              name + ": a protected texel of a clash stays as it was");
+      else
+        check(holdsTruth(r.clash, px),
+              name + ": an unprotected texel of a clash is the true value");
+    }
+  }
+}
+
+// A thin acute triangle: the thin tip is where same-coloured runs come within a texel.
+GlyphOutline sliverOutline() { return outlineOf({polygonContour({{4, 4}, {60, 6}, {60, 8}})}); }
+
+GlyphOutline overlappingRectangles() {
+  return outlineOf({rectContour({2, 2, 8, 8}, false), rectContour({6, 5, 8, 8}, false)});
+}
+
+void correctionClash() {
+  const GlyphOutline sliver = sliverOutline();
+  const auto r = correctedOf(sliver, "sliver");
+  if (!r)
+    return;
+  checkCorrectionInvariants(*r, "sliver");
+  const auto before = clashPairs(r->none, 0.5);
+  const auto after = clashPairs(r->clash, 0.5);
+  std::printf(
+      "%s: sliver: %zu clashing pairs before, %zu after; %llu texels replaced, %llu protected\n",
+      test_name, before.size(), after.size(),
+      static_cast<unsigned long long>(r->clash_effective.texels_clash_corrected),
+      static_cast<unsigned long long>(r->clash_effective.texels_protected));
+  check(!before.empty(), "sliver: the uncorrected field has an interpolation clash");
+  check(r->sign_effective.texels_sign_corrected == 0 && r->none.image.data == r->sign.image.data,
+        "sliver: no wrong sign, so sign_fallback changes no byte");
+  check(r->clash_effective.texels_clash_corrected > 0, "sliver: the clash step replaced texels");
+  check(after.size() < before.size(), "sliver: fewer clashing pairs after the correction");
+}
+
+void correctionProtection() {
+  // The triangle: the clash at its vertex touches protected texels, which keep their bytes.
+  const GlyphOutline tri = outlineOf({polygonContour({{10, 30}, {62, 34}, {30, 5}})});
+  const auto r = correctedOf(tri, "triangle");
+  if (r) {
+    checkCorrectionInvariants(*r, "triangle");
+    std::size_t touching = 0;
+    for (const auto &[a, b] : clashPairs(r->sign, 0.5))
+      touching += (r->protected_texels.contains(a) || r->protected_texels.contains(b)) ? 1U : 0U;
+    check(touching > 0, "triangle: a clash involves a protected texel (the test discriminates)");
+    check(r->clash_effective.texels_protected > 0, "triangle: texels are protected");
+    bool kept = true;
+    for (const std::size_t i : r->protected_texels)
+      kept = kept && sameRgb(r->none, r->clash, pixelAt(r->none, i));
+    check(kept, "triangle: every protected texel keeps the bytes of the uncorrected field");
+  }
+  // The sharp corner of 3a: the median at the diagonal pixel of the square is exact with the
+  // clash correction, and the whole field is byte-identical (the square has no clash).
+  const GlyphOutline square = fractionalSquare();
+  for (const std::uint64_t seed : {0ULL, 1ULL, 2ULL, 12345ULL}) {
+    FieldRequest none = fractionalRequest(square, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    none.edge_color_seed = seed;
+    FieldRequest fixed = none;
+    fixed.error_correction = ErrorCorrection::interpolation_clash;
+    const auto a = fieldOf(none, "square none");
+    const auto b = fieldOf(fixed, "square interpolation_clash");
+    const auto e = effectiveOf(fixed, "square interpolation_clash");
+    if (!a || !b || !e)
+      continue;
+    check(median3(valuesAt(*b, Pixel{10, 10})) == 0.5 + (-0.25) / 8.0,
+          "square corner: the median at the diagonal pixel is still edge - 0.25 / 8, exact");
+    check(a->image.data == b->image.data, "square corner: the corrected field is byte-identical");
+    check(e->texels_protected > 0 && e->texels_clash_corrected == 0 &&
+              e->texels_sign_corrected == 0,
+          "square corner: texels are protected and nothing is replaced");
+  }
+}
+
+void correctionOverlap() {
+  const GlyphOutline overlapping = overlappingRectangles();
+  const auto r = correctedOf(overlapping, "overlap");
+  if (!r)
+    return;
+  checkCorrectionInvariants(*r, "overlap");
+  check(!signDisagreements(r->none, 0.5).empty(),
+        "overlap: without correction a texel centre has a false sign (the test discriminates)");
+  check(r->sign_effective.texels_sign_corrected > 0, "overlap: sign_fallback corrected texels");
+  // Protection never blocks the sign step: a protected texel with a false sign is fixed.
+  std::size_t protected_and_wrong = 0;
+  for (const std::size_t i : signDisagreements(r->none, 0.5))
+    if (r->protected_texels.contains(i)) {
+      ++protected_and_wrong;
+      check(holdsTruth(r->clash, pixelAt(r->clash, i)),
+            "overlap: a protected texel with a false sign takes the true value");
+    }
+  std::printf("%s: overlap: %zu of %llu false signs are at protected texels\n", test_name,
+              protected_and_wrong,
+              static_cast<unsigned long long>(r->sign_effective.texels_sign_corrected));
+  // The even-odd pentagram (self-crossing) under both rules.
+  check(protected_and_wrong > 0,
+        "overlap: some false signs are at protected texels (the test discriminates)");
+  for (const OutlineFillRule rule : {OutlineFillRule::non_zero, OutlineFillRule::even_odd}) {
+    const GlyphOutline star = pentagram(rule);
+    const auto s = correctedOf(star, "pentagram");
+    if (s)
+      checkCorrectionInvariants(*s, "pentagram");
+  }
+}
+
+// The reconstruction of a shape at 4x with `none` and `interpolation_clash`.
+struct QualityPair {
+  Reconstruction none;
+  Reconstruction fixed;
+};
+
+std::optional<QualityPair> qualityOf(const GlyphOutline &outline, FieldRequest request,
+                                     double scale, const std::string &name) {
+  request.kind = GlyphRasterKind::msdf;
+  request.format = PixelFormat::rgba32f;
+  request.error_correction = ErrorCorrection::none;
+  const auto none = fieldOf(request, name + " none");
+  request.error_correction = ErrorCorrection::interpolation_clash;
+  const auto fixed = fieldOf(request, name + " interpolation_clash");
+  if (!none || !fixed)
+    return std::nullopt;
+  const std::vector<Poly> polys = densePolys(outline, scale);
+  return QualityPair{reconstruct(*none, polys, true), reconstruct(*fixed, polys, true)};
+}
+
+void correctionQuality() {
+  struct Shape {
+    const char *name;
+    GlyphOutline outline;
+  };
+  const std::array<Shape, 6> shapes{
+      Shape{"square, fractional", outlineOf({rectContour({9, 9, 32, 32}, false)})},
+      Shape{"triangle, fractional", outlineOf({polygonContour({{10, 30}, {62, 34}, {30, 5}})})},
+      Shape{"L shape, fractional",
+            outlineOf({polygonContour({{9, 9}, {57, 9}, {57, 33}, {33, 33}, {33, 57}, {9, 57}})})},
+      Shape{"square, aligned", outlineOf({rectContour({12, 12, 32, 32}, false)})},
+      Shape{"triangle, aligned", outlineOf({polygonContour({{8, 32}, {60, 32}, {32, 4}})})},
+      Shape{"L shape, aligned",
+            outlineOf({polygonContour({{8, 8}, {56, 8}, {56, 32}, {32, 32}, {32, 56}, {8, 56}})})}};
+  for (const Shape &shape : shapes) {
+    FieldRequest request =
+        fractionalRequest(shape.outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    request.pad_px = 4;
+    request.corner_turn_rad = 0.14159F;
+    const auto q = qualityOf(shape.outline, request, 0.25, shape.name);
+    if (!q)
+      continue;
+    std::printf("%s: correction quality, %s: none %zu of %zu differ, farthest %.4f px; "
+                "interpolation_clash %zu differ, farthest %.4f px\n",
+                test_name, shape.name, q->none.mismatches, q->none.samples, q->none.farthest,
+                q->fixed.mismatches, q->fixed.farthest);
+    check(q->fixed.mismatches <= q->none.mismatches,
+          std::string(shape.name) + ": interpolation_clash has no more mismatches than none");
+    check(q->fixed.farthest <= q->none.farthest,
+          std::string(shape.name) + ": interpolation_clash is no farther from the outline");
+  }
+  // A case where the correction wins: two overlapping rectangles (non_zero, accepted artifacts)
+  // have false interior lines that the plain field reconstructs wrongly, far from the outline.
+  const GlyphOutline overlapping = overlappingRectangles();
+  FieldRequest overlap_request =
+      runRequest(overlapping, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+  overlap_request.pad_px = 4;
+  const auto won = qualityOf(overlapping, overlap_request, 1.0, "overlapping rectangles");
+  if (won) {
+    std::printf("%s: correction quality, overlapping rectangles: none %zu of %zu differ, farthest "
+                "%.4f px; interpolation_clash %zu differ, farthest %.4f px\n",
+                test_name, won->none.mismatches, won->none.samples, won->none.farthest,
+                won->fixed.mismatches, won->fixed.farthest);
+    check(
+        won->fixed.mismatches < won->none.mismatches && won->fixed.farthest < won->none.farthest,
+        "overlapping rectangles: interpolation_clash has fewer mismatches and a smaller farthest");
+  }
+  // The cost: a sub-texel feature. The sliver is thin (under one texel over most of its length),
+  // so the plain field reconstructs it well, and a clash found there is no speckle: replacing the
+  // texels by the true value, which cannot hold a feature that thin, loses some of it. The loss is
+  // bounded by half a texel.
+  const GlyphOutline sliver = sliverOutline();
+  FieldRequest sliver_request = runRequest(sliver, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+  sliver_request.pad_px = 4;
+  const auto cost = qualityOf(sliver, sliver_request, 1.0, "sliver");
+  if (cost) {
+    std::printf("%s: correction quality, sliver: none %zu of %zu differ, farthest %.4f px; "
+                "interpolation_clash %zu differ, farthest %.4f px\n",
+                test_name, cost->none.mismatches, cost->none.samples, cost->none.farthest,
+                cost->fixed.mismatches, cost->fixed.farthest);
+    check(cost->fixed.farthest <= 0.5,
+          "sliver: the loss of a sub-texel feature is under half a texel");
+  }
+}
+
+void correctionValidation() {
+  const GlyphOutline outline = squareOutline();
+  check(static_cast<int>(ErrorCorrection::sign_fallback) == 2 &&
+            static_cast<int>(ErrorCorrection::interpolation_clash) == 3,
+        "the correction enumerators are appended after none");
+  for (const GlyphRasterKind kind : {GlyphRasterKind::msdf, GlyphRasterKind::mtsdf}) {
+    const std::string name = kind == GlyphRasterKind::msdf ? "msdf" : "mtsdf";
+    for (const ErrorCorrection mode : {ErrorCorrection::none, ErrorCorrection::sign_fallback,
+                                       ErrorCorrection::interpolation_clash}) {
+      FieldRequest r = runRequest(outline, kind, PixelFormat::rgba8);
+      r.error_correction = mode;
+      succeeds(r, name + " with correction " + std::to_string(static_cast<int>(mode)));
+    }
+    for (const std::uint8_t bad : {std::uint8_t{0}, std::uint8_t{4}, std::uint8_t{255}}) {
+      FieldRequest r = runRequest(outline, kind, PixelFormat::rgba8);
+      r.error_correction = std::bit_cast<ErrorCorrection>(bad);
+      refusedNaming(r, "error_correction",
+                    name + " with error_correction " + std::to_string(static_cast<int>(bad)));
+    }
+  }
+  // sdf and psdf keep requiring 0 (no enumerator, the new ones included).
+  for (const ErrorCorrection mode : {ErrorCorrection::none, ErrorCorrection::sign_fallback,
+                                     ErrorCorrection::interpolation_clash}) {
+    FieldRequest sdf = baseRequest(outline);
+    sdf.error_correction = mode;
+    refusedNaming(sdf, "error_correction", "sdf with a correction");
+    FieldRequest psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+    psdf.error_correction = mode;
+    refusedNaming(psdf, "error_correction", "psdf with a correction");
+  }
+  // The work: pixels x (bound x 2 + 4) with a correction (the 8 x 8 bitmap has 64 pixels, the
+  // bound 4 + 4), exactly as the effective work says: pixels x segments x 2 + pixels x 4.
+  FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+  request.error_correction = ErrorCorrection::sign_fallback;
+  const auto effective = effectiveOf(request, "square sign_fallback");
+  check(effective && effective->work == 64U * 4U * 2U + 64U * 4U,
+        "work with a correction is pixels x segments x 2 + pixels x 4");
+  request.limits.max_work = std::uint64_t{64} * (8 * 2 + 4);
+  check(generateGlyphField(request).has_value(), "work at pixels x (bound x 2 + 4) passes");
+  request.limits.max_work -= 1;
+  failsWith(request, FieldError::work_limit_exceeded, "one below it fails (before any allocation)");
+  request.error_correction = ErrorCorrection::none;
+  check(generateGlyphField(request).has_value(), "the same limit is enough without a correction");
+}
+
+void correctionDeterminism() {
+  const GlyphOutline sliver = sliverOutline();
+  const GlyphOutline overlapping = overlappingRectangles();
+  const GlyphOutline star = pentagram(OutlineFillRule::non_zero);
+  struct Case {
+    const char *name;
+    const GlyphOutline *outline;
+    GlyphRasterKind kind;
+    PixelFormat format;
+    ErrorCorrection mode;
+    std::uint64_t golden;
+  };
+  const std::array<Case, 3> cases{
+      Case{"msdf rgb8 sign_fallback, overlapping rectangles", &overlapping, GlyphRasterKind::msdf,
+           PixelFormat::rgb8, ErrorCorrection::sign_fallback, 0x3b4547eddc890e98ULL},
+      Case{"mtsdf rgba8 interpolation_clash, sliver", &sliver, GlyphRasterKind::mtsdf,
+           PixelFormat::rgba8, ErrorCorrection::interpolation_clash, 0xf6e03610e55348cfULL},
+      Case{"msdf rgba32f interpolation_clash, pentagram", &star, GlyphRasterKind::msdf,
+           PixelFormat::rgba32f, ErrorCorrection::interpolation_clash, 0x453d1a30f1be520bULL}};
+  for (const Case &c : cases) {
+    FieldRequest request = runRequest(*c.outline, c.kind, c.format);
+    request.error_correction = c.mode;
+    request.pad_px = 4;
+    request.edge_color_seed = 3;
+    const auto first = generateGlyphField(request);
+    const auto second = generateGlyphField(request);
+    const GlyphBitmap *a = bitmapOf(first, c.name);
+    const GlyphBitmap *b = bitmapOf(second, c.name);
+    if (a == nullptr || b == nullptr)
+      continue;
+    check(a->image.data == b->image.data &&
+              first->effective.texels_sign_corrected == second->effective.texels_sign_corrected &&
+              first->effective.texels_clash_corrected == second->effective.texels_clash_corrected &&
+              first->effective.texels_protected == second->effective.texels_protected,
+          std::string(c.name) + ": two calls give identical bytes and counters");
+    const std::uint64_t hash = bitmapHash(*a);
+    if (!check(hash == c.golden, std::string(c.name) + ": golden hash"))
+      std::fprintf(stderr, "%s: golden %s actual 0x%016llxULL\n", test_name, c.name,
+                   static_cast<unsigned long long>(hash));
+  }
+  // The uncorrected field of the same request is the field of 3a: the correction is the only
+  // difference (that none is the field of 3a is pinned by the older golden hashes).
+  FieldRequest none = runRequest(sliver, GlyphRasterKind::mtsdf, PixelFormat::rgba8);
+  FieldRequest fixed = none;
+  fixed.error_correction = ErrorCorrection::interpolation_clash;
+  const auto a = fieldOf(none, "sliver none");
+  const auto b = fieldOf(fixed, "sliver clash");
+  check(a && b && a->image.data != b->image.data, "the correction changes the sliver's bytes");
+}
+
 } // namespace
 
 int main() {
@@ -2833,6 +3354,12 @@ int main() {
   runLimits();
   reconstruction();
   runDeterminism();
+  correctionValidation();
+  correctionClash();
+  correctionProtection();
+  correctionOverlap();
+  correctionQuality();
+  correctionDeterminism();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL: %d check(s) failed\n", test_name, failures);
     return EXIT_FAILURE;
