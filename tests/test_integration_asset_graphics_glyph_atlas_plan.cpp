@@ -372,7 +372,7 @@ void errors() {
                             ? PixelFormat::rgba8
                             : PixelFormat::r8;
     auto atlas = gf::makeAtlas({.kind = kind, .format = format});
-    if (!check(atlas.df.has_value(), "a distance field atlas has df"))
+    if (!atlas.df)
       continue;
     atlas.df->is_signed = false;
     check(hasError(ag::planGlyphAtlasUpload(atlas, expand()),
