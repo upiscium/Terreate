@@ -1798,7 +1798,7 @@ Direction is stated through the signed area `S = sum(x[i] * y[i+1] - x[i+1] * y[
 | Source | In the font file (y up) | In this contract (y down) |
 | --- | --- | --- |
 | TrueType, `non_zero` | outer clockwise (`S < 0`), holes counter-clockwise | outer `S > 0`, holes `S < 0` |
-| CFF / PostScript, `non_zero` | outer counter-clockwise (`S > 0`), holes clockwise | outer `S < 0`, holes `S > 0` |
+| CFF / PostScript, `non_zero` | outer counter-clockwise (`S > 0`), holes clockwise | outer `S < 0`, holes `S > 0` (measured, #534: the FreeType Adapter on a programmatic OpenType/CFF font) |
 
 On a screen whose y axis points down the picture is the same as the font file in a y-up plane: a TrueType outer contour reads clockwise, a CFF outer contour counter-clockwise. `S` is taken over the polygon through `start` and every control and end point (closing line included): exact for lines, a control-polygon estimate for curves whose sign matches the true direction for ordinary glyph contours (flatten first when a guarantee is needed). `validate` does **not** check direction: a
 source may be either, and `even_odd` does not depend on it. A consumer that needs one direction (the MSDF generator needs a
@@ -1841,7 +1841,7 @@ bytes. Const reads and `validate` are thread-safe; writing needs external synchr
   (implied midpoints between consecutive off-curve points, FreeType's start-point rule), `y` is negated, `fill_rule` is `non_zero`, and
   `GlyphMetrics::has_outline` says whether an outline exists (`outline` fails with `unsupported_glyph` otherwise). It validates what it builds with
   `validate` and the caller gives the `OutlineLimits` explicitly; FreeType stays private to the adapter. Measured on its TrueType
-  fixture: outer `S > 0`, holes `S < 0`. The cubic/CFF path is **not tested** (no OTF fixture).
+  fixture: outer `S > 0`, holes `S < 0`; on its OpenType/CFF fixture (#534): cubic segments with the exact control points, outer `S < 0`, holes `S > 0`.
 - **Distance-field generator (#343, [below](#glyph-distance-fields-343))**: `generateGlyphField` takes a `GlyphOutline` and the face's `FontUnits` and produces a
   `GlyphBitmap` (`sdf`, `psdf`, `msdf`, `mtsdf`; the pseudo-distance kinds read the direction convention only as a fallback, see below); it needs no FreeType. Its tests use hand-built outlines.
 
@@ -2194,4 +2194,4 @@ ink-trap and distance-based edge colouring, distant same-colour clashes of `simp
 `non_zero`, zero-area contours, a self-crossing contour's sign probe, distance fields from a bitmap (an Euclidean distance transform of a coverage
 bitmap), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. The atlas packer is
 [part 2](#glyph-atlas-packing-343) (this generator returns one bitmap per call and packs nothing). Image-based lighting (IBL) is unrelated. The
-cubic path is tested with hand-built outlines but not with a CFF font (the FreeType fixture is TrueType only).
+cubic path is tested with hand-built outlines and, end to end, with a programmatic OpenType/CFF font through the FreeType Adapter (`adapter.asset_freetype_field`; hinting operators, subroutines, CID-keyed CFF and real fonts are not covered).

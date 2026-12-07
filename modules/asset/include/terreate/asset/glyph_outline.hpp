@@ -106,7 +106,8 @@ struct OutlineContour {
 ///  - TrueType (glyf, fill non_zero): in the font file outer contours are clockwise (S < 0) and
 ///    holes counter-clockwise (S > 0). In this contract: outer contours S > 0, holes S < 0.
 ///  - CFF / PostScript (fill non_zero): in the font file outer contours are counter-clockwise
-///    (S > 0), holes clockwise. In this contract: outer contours S < 0, holes S > 0.
+///    (S > 0), holes clockwise. In this contract: outer contours S < 0, holes S > 0 (measured with
+///    the FreeType Adapter on an OpenType/CFF fixture, #534).
 ///  - Drawn on a screen whose y axis points down (the picture is the same as the font file in a
 ///    y-up plane): a TrueType outer contour reads clockwise, a CFF outer contour counter-clockwise.
 ///  - S is computed here over the polygon through `start` and every segment's control and end

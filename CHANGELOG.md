@@ -222,6 +222,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   `adapter.graphics_shaderc.gpu` (a `ShaderModule` from the results on every usable device), the component matrix, the installed-package
   smoke test and the include-boundary rules.
 
+- **FreeType Adapter verified on OpenType/CFF fonts (#534; refs #203)**: the cubic path of `FontRasterizer::outline` and the `OTTO`
+  container are now tested with a programmatic CFF fixture (`buildCff` in `tests/font_fixture_builder.hpp`: an `OTTO` sfnt with a `CFF `
+  table, Type 2 charstrings, nine glyphs: a rectangle, a triangle, two cubic segments, a box with a hole, an L shape with stems, a bar with
+  16-bit numbers and an oval of four cubics; no external font file). **Measured: a CFF outer contour has `S < 0` and a hole `S > 0` in the
+  contract's y-down coordinates (the opposite of TrueType), as the Asset contract already said; no contract change, only the notes
+  "expected / not measured" became measured.** `outline` returns `cubic` segments with the exact control points, no stored closing line, and
+  no extra line for a contour that ends with a curve to its start. The builder records what FreeType's CFF driver requires (`hhea`, `hmtx`,
+  `CFF `; `head` is not, an OTF without a `cmap` still gets a Unicode map from the glyph names). Tests: `adapter.asset_freetype` (open values
+  and container rules for `OTTO`, metrics, golden bitmaps, outlines, limits, hostile input, and the end-to-end fill of the CFF outline
+  against FreeType's bitmap) and `adapter.asset_freetype_field` (`sdf`/`msdf` of cubic and hole glyphs against FreeType's coverage; the
+  declared contour direction does not change the bytes when the fill-rule probe answers). No adapter code changed. **Not covered:
+  hinting operators, subroutines, `flex`, `hhcurveto`/`vvcurveto`, CID-keyed CFF, CFF2, variable fonts, real fonts.**
+
 ### Changed
 
 - **Shader compiler contract (#261, #521)**: the caller can choose how a **source error** is returned. New

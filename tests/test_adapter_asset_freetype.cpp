@@ -492,7 +492,7 @@ void testHostile() {
   options.font_limits.max_coverage_ranges = 64;
   options.ft_limits.max_memory_bytes = 1U << 20;
 
-  for (const fx::Bytes &original : {fx::build(), fx::buildCollection()}) {
+  for (const fx::Bytes &original : {fx::build(), fx::buildCollection(), fx::buildCff()}) {
     bool truncations_ok = true;
     for (std::size_t length = 0; length < original.size(); ++length) {
       const fx::Bytes cut(original.begin(), original.begin() + static_cast<std::ptrdiff_t>(length));
@@ -1324,15 +1324,16 @@ void testRasterizeAtlasContract() {
 }
 
 // The hostile-input smoke test again, now through the glyph functions.
-void testRasterizeHostile() {
+void rasterizeHostile(const fx::Bytes &original, const char *message) {
   ft::FontOpenOptions options = optionsFor();
   options.limits.max_input_bytes = 1U << 20;
   options.font_limits.max_glyphs_per_face = 1024;
   options.ft_limits.max_memory_bytes = 1U << 20;
-  const fx::Bytes original = fx::build();
   ft::RasterLimits limits = ft::defaultRasterLimits();
   limits.max_bitmap_dimension = 512;
   limits.max_bitmap_pixels = std::uint64_t{512} * 512;
+  check(openBytes(original, options).has_value(),
+        "the unflipped font opens under the hostile test's limits (the flips are not vacuous)");
   const auto acceptable = [](const terreate::Error &error) {
     const std::error_category &category = error.code().category();
     return category == ft::freetype_error_category() || category == asset::font_error_category() ||
@@ -1372,7 +1373,12 @@ void testRasterizeHostile() {
       probe(flipped);
     }
   }
-  check(ok, "every flipped font gives named errors or valid metrics and bitmaps");
+  check(ok, message);
+}
+
+void testRasterizeHostile() {
+  rasterizeHostile(fx::build(),
+                   "every flipped font gives named errors or valid metrics and bitmaps");
 }
 
 // ---- Outlines (#527) ---------------------------------------------------------------------------
@@ -1890,6 +1896,1279 @@ void testOutlineMatchesRasterization() {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// CFF / OpenType ('OTTO') fonts (#534)
+// ---------------------------------------------------------------------------------------
+
+namespace cff = fx::cff;
+
+// A reader for the pieces of the CFF table the tests check (an independent decoder of what the
+// builder encodes: INDEX, DICT and Type 2 charstring numbers).
+struct CffIndex {
+  std::size_t end = 0;
+  std::vector<fx::Bytes> items;
+};
+
+struct Slice {
+  std::size_t at;
+  std::size_t size;
+};
+
+std::size_t beAt(const fx::Bytes &bytes, Slice slice) {
+  std::size_t value = 0;
+  for (std::size_t i = 0; i < slice.size; ++i) {
+    value = (value << 8U) | bytes.at(slice.at + i);
+  }
+  return value;
+}
+
+CffIndex parseIndex(const fx::Bytes &table, std::size_t at) {
+  CffIndex index;
+  const std::size_t count = beAt(table, {at, 2});
+  if (count == 0) {
+    index.end = at + 2;
+    return index;
+  }
+  const std::size_t off_size = table.at(at + 2);
+  const std::size_t offsets = at + 3;
+  const std::size_t data = offsets + (count + 1) * off_size - 1; // offsets are 1-based
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::size_t from = beAt(table, {offsets + i * off_size, off_size});
+    const std::size_t to = beAt(table, {offsets + (i + 1) * off_size, off_size});
+    index.items.emplace_back(table.begin() + static_cast<std::ptrdiff_t>(data + from),
+                             table.begin() + static_cast<std::ptrdiff_t>(data + to));
+  }
+  index.end = data + beAt(table, {offsets + count * off_size, off_size});
+  return index;
+}
+
+// One number of a DICT or a charstring at `at` (advanced past it); false for an operator byte.
+bool readCffNumber(const fx::Bytes &bytes, std::size_t &at, long &value) {
+  const long b0 = bytes.at(at);
+  if (b0 >= 32 && b0 <= 246) {
+    value = b0 - 139;
+    at += 1;
+  } else if (b0 >= 247 && b0 <= 250) {
+    value = (b0 - 247) * 256 + bytes.at(at + 1) + 108;
+    at += 2;
+  } else if (b0 >= 251 && b0 <= 254) {
+    value = -(b0 - 251) * 256 - bytes.at(at + 1) - 108;
+    at += 2;
+  } else if (b0 == 28) {
+    value = static_cast<std::int16_t>((bytes.at(at + 1) << 8U) | bytes.at(at + 2));
+    at += 3;
+  } else if (b0 == 29) {
+    value = static_cast<std::int32_t>(beAt(bytes, {at + 1, 4}));
+    at += 5;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+struct CffOperation {
+  int op = 0;
+  std::vector<long> operands;
+  bool operator==(const CffOperation &) const = default;
+};
+
+// The operations of a DICT or a charstring (an operator ends each operation).
+std::vector<CffOperation> decodeCff(const fx::Bytes &bytes) {
+  std::vector<CffOperation> out;
+  CffOperation current;
+  std::size_t at = 0;
+  while (at < bytes.size()) {
+    long value = 0;
+    if (readCffNumber(bytes, at, value)) {
+      current.operands.push_back(value);
+      continue;
+    }
+    current.op = bytes[at] == 12 ? 1200 + bytes.at(at + 1) : bytes[at];
+    at += bytes[at] == 12 ? 2 : 1;
+    out.push_back(std::move(current));
+    current = CffOperation{};
+  }
+  return out;
+}
+
+const CffOperation *findOperation(const std::vector<CffOperation> &operations, int op) {
+  for (const CffOperation &operation : operations) {
+    if (operation.op == op) {
+      return &operation;
+    }
+  }
+  return nullptr;
+}
+
+// The charstrings of a CFF font built by the builder (empty if the structure is not as built).
+std::vector<fx::Bytes> charStringsOf(const fx::Bytes &font) {
+  const auto tables = fx::parseDirectory(font);
+  const auto *record = fx::findTable(tables, "CFF ");
+  if (record == nullptr) {
+    return {};
+  }
+  const fx::Bytes table(font.begin() + record->offset,
+                        font.begin() + record->offset + record->length);
+  const CffIndex names = parseIndex(table, 4);
+  const CffIndex tops = parseIndex(table, names.end);
+  if (tops.items.empty()) {
+    return {};
+  }
+  const std::vector<CffOperation> top = decodeCff(tops.items[0]);
+  const CffOperation *char_strings = findOperation(top, 17);
+  if (char_strings == nullptr || char_strings->operands.size() != 1) {
+    return {};
+  }
+  return parseIndex(table, static_cast<std::size_t>(char_strings->operands[0])).items;
+}
+
+fx::Bytes encodedNumber(int value) {
+  fx::Bytes out;
+  fx::detail::putCffNumber(out, value);
+  return out;
+}
+
+void testCffNumberEncoding() {
+  struct Case {
+    int value;
+    fx::Bytes bytes;
+  };
+  const std::vector<Case> cases{{0, {139}},
+                                {1, {140}},
+                                {-1, {138}},
+                                {107, {246}},
+                                {-107, {32}},
+                                {108, {247, 0}},
+                                {-108, {251, 0}},
+                                {653, {249, 33}},
+                                {1131, {250, 255}},
+                                {-1131, {254, 255}},
+                                {1132, {28, 0x04, 0x6C}},
+                                {-1132, {28, 0xFB, 0x94}},
+                                {1280, {28, 0x05, 0x00}},
+                                {32767, {28, 0x7F, 0xFF}},
+                                {-32768, {28, 0x80, 0x00}}};
+  bool all = true;
+  for (const Case &item : cases) {
+    all = all && encodedNumber(item.value) == item.bytes;
+    // The reader of this test inverts the encoding.
+    const fx::Bytes bytes = encodedNumber(item.value);
+    std::size_t at = 0;
+    long back = 0;
+    all = all && readCffNumber(bytes, at, back) && back == item.value && at == bytes.size();
+  }
+  check(all, "CFF number encodings (1, 2 and 3 bytes, both signs, the boundaries) are exact");
+}
+
+void testCffBuilderStructure() {
+  const fx::Bytes font = fx::buildCff();
+  check(font.size() > 4 && font[0] == 'O' && font[1] == 'T' && font[2] == 'T' && font[3] == 'O',
+        "the CFF font starts with OTTO");
+  const auto tables = fx::parseDirectory(font);
+  check(tables.size() == 9, "the CFF fixture has 9 tables");
+  check(std::ranges::is_sorted(tables, {}, &fx::TableRecord::tag), "the directory is sorted");
+  for (const char *tag : {"CFF ", "OS/2", "cmap", "head", "hhea", "hmtx", "maxp", "name", "post"}) {
+    check(fx::findTable(tables, tag) != nullptr, "a CFF font table is present");
+  }
+  check(fx::findTable(tables, "glyf") == nullptr && fx::findTable(tables, "loca") == nullptr,
+        "no TrueType outline tables");
+  bool aligned = true;
+  bool inside = true;
+  for (const auto &table : tables) {
+    aligned = aligned && table.offset % 4 == 0;
+    inside = inside && static_cast<std::uint64_t>(table.offset) + table.length <= font.size();
+  }
+  check(aligned && inside, "tables are aligned and inside the file");
+  check(fx::checksum(font) == fx::checksum_adjustment_magic,
+        "the whole-file checksum rule gives 0xB1B0AFBA");
+  check(fx::buildCff() == font, "the CFF builder is deterministic");
+  const auto fewer = fx::parseDirectory(fx::buildCff({.omit_tables = {"name", "post"}}));
+  check(fewer.size() == 7 && fx::findTable(fewer, "name") == nullptr, "omit_tables");
+  check(fx::buildCff({.omit_charset = true}) != font &&
+            fx::buildCff({.omit_private = true}) != font &&
+            fx::buildCff({.omit_stems = true}) != font,
+        "the CFF option variants differ");
+
+  // maxp is version 0.5: 6 bytes.
+  const auto *maxp = fx::findTable(tables, "maxp");
+  check(maxp != nullptr && maxp->length == 6 && font.at(maxp->offset + 1) == 0 &&
+            font.at(maxp->offset + 2) == 0x50 && font.at(maxp->offset + 5) == cff::glyph_count,
+        "maxp version 0.5 and the glyph count");
+
+  // The CFF table, from the header to the Private DICT.
+  const auto *record = fx::findTable(tables, "CFF ");
+  if (record == nullptr) {
+    return;
+  }
+  const fx::Bytes table(font.begin() + record->offset,
+                        font.begin() + record->offset + record->length);
+  check(table.size() > 4 && table[0] == 1 && table[1] == 0 && table[2] == 4 && table[3] == 4,
+        "CFF header: major 1, minor 0, hdrSize 4, offSize 4");
+  const CffIndex names = parseIndex(table, 4);
+  check(names.items.size() == 1 &&
+            std::string(names.items[0].begin(), names.items[0].end()) == cff::postscript_name,
+        "Name INDEX: the font name");
+  const CffIndex tops = parseIndex(table, names.end);
+  check(tops.items.size() == 1, "Top DICT INDEX: one font");
+  const CffIndex strings = parseIndex(table, tops.end);
+  check(strings.items.size() == 1 &&
+            std::string(strings.items[0].begin(), strings.items[0].end()) == cff::notice,
+        "String INDEX: the notice");
+  const CffIndex subrs = parseIndex(table, strings.end);
+  check(subrs.items.empty() && subrs.end == strings.end + 2, "Global Subr INDEX: empty (2 bytes)");
+  if (tops.items.empty()) {
+    return;
+  }
+  const std::vector<CffOperation> top = decodeCff(tops.items[0]);
+  const CffOperation *notice = findOperation(top, 1);
+  const CffOperation *bbox = findOperation(top, 5);
+  const CffOperation *charset = findOperation(top, 15);
+  const CffOperation *char_strings = findOperation(top, 17);
+  const CffOperation *private_dict = findOperation(top, 18);
+  check(notice != nullptr && notice->operands == std::vector<long>{391},
+        "Top DICT: Notice is the first custom string (SID 391)");
+  check(bbox != nullptr && bbox->operands == std::vector<long>{0, 0, 1280, 768},
+        "Top DICT: FontBBox");
+  if (charset == nullptr || char_strings == nullptr || private_dict == nullptr ||
+      charset->operands.size() != 1 || char_strings->operands.size() != 1 ||
+      private_dict->operands.size() != 2) {
+    check(false, "Top DICT: charset, CharStrings and Private are present");
+    return;
+  }
+  const auto charset_at = static_cast<std::size_t>(charset->operands[0]);
+  const auto strings_at = static_cast<std::size_t>(char_strings->operands[0]);
+  const auto private_at = static_cast<std::size_t>(private_dict->operands[1]);
+  check(charset_at == subrs.end && table.at(charset_at) == 0 &&
+            beAt(table, {charset_at + 1, 2}) == 1 && beAt(table, {charset_at + 3, 2}) == 34 &&
+            strings_at == charset_at + 1 + std::size_t{2} * (std::size_t{cff::glyph_count} - 1U),
+        "charset: format 0 after the INDEXes, one SID per glyph after .notdef (space 1, A 34)");
+  const CffIndex glyphs = parseIndex(table, strings_at);
+  check(glyphs.items.size() == cff::glyph_count && glyphs.end == private_at &&
+            private_dict->operands[0] == static_cast<long>(table.size() - private_at),
+        "CharStrings INDEX: one charstring per glyph; the Private DICT follows to the table end");
+  bool ends = true;
+  for (const fx::Bytes &glyph : glyphs.items) {
+    ends = ends && !glyph.empty() && glyph.back() == 14;
+  }
+  check(ends, "every charstring ends with endchar");
+  const std::vector<CffOperation> privates =
+      decodeCff(fx::Bytes(table.begin() + static_cast<std::ptrdiff_t>(private_at), table.end()));
+  check(privates ==
+            std::vector<CffOperation>{{20, {cff::default_width_x}}, {21, {cff::nominal_width_x}}},
+        "Private DICT: defaultWidthX 1024, nominalWidthX 1000");
+  if (glyphs.items.size() != cff::glyph_count) {
+    return;
+  }
+
+  // Exact charstring bytes of the glyphs that use the plain operators.
+  const auto &cs = glyphs.items;
+  // A: 128 hmoveto, 512 768 -512 hlineto, endchar.
+  check(cs[cff::glyph_a] ==
+            fx::Bytes({0xF7, 0x14, 0x16, 0xF8, 0x94, 0xF9, 0x94, 0xFC, 0x94, 0x06, 0x0E}),
+        "A: hmoveto, hlineto (h v h), endchar");
+  // The space: a width operand (512 - 1000 = -488) and endchar.
+  check(cs[cff::glyph_space] == fx::Bytes({0xFC, 0x7C, 0x0E}), "space: width operand, endchar");
+  // F: 408 128 vmoveto (width 1408 - 1000), 1280 256 -1280 hlineto with 16-bit numbers.
+  check(cs[cff::glyph_f] == fx::Bytes({0xF8, 0x2C, 0xF7, 0x14, 0x04, 0x1C, 0x05, 0x00, 0xF7, 0x94,
+                                       0x1C, 0xFB, 0x00, 0x06, 0x0E}),
+        "F: vmoveto with the width, hlineto with 16-bit numbers");
+  // E: hstem, vstem, hmoveto, hlineto of five alternating lines.
+  const std::vector<CffOperation> e_ops = decodeCff(cs[cff::glyph_e]);
+  check(e_ops == std::vector<CffOperation>{{1, {0, 256}},
+                                           {3, {128, 256}},
+                                           {22, {128}},
+                                           {6, {512, 256, -256, 512, -256}},
+                                           {14, {}}},
+        "E: hstem 0 256, vstem 128 256, hmoveto, one hlineto, endchar");
+  const std::vector<fx::Bytes> bare = charStringsOf(fx::buildCff({.omit_stems = true}));
+  check(bare.size() == cff::glyph_count &&
+            decodeCff(bare[cff::glyph_e]) ==
+                std::vector<CffOperation>{{22, {128}}, {6, {512, 256, -256, 512, -256}}, {14, {}}},
+        "omit_stems: the same E without hstem and vstem");
+  // C: rmoveto, rlineto, one rrcurveto with two curves, rlineto, endchar.
+  check(decodeCff(cs[cff::glyph_c]) ==
+            std::vector<CffOperation>{{21, {128, 0}},
+                                      {5, {384, 0}},
+                                      {8, {141, 0, 115, 172, 0, 212, 0, 212, -115, 172, -141, 0}},
+                                      {5, {-384, 0}},
+                                      {14, {}}},
+        "C: rmoveto, rlineto, rrcurveto (two curves), rlineto, endchar");
+  // D: two contours, the second starts with an rmoveto from the last point of the first.
+  check(decodeCff(cs[cff::glyph_d]) == std::vector<CffOperation>{{21, {128, 0}},
+                                                                 {5, {768, 0, 0, 768, -768, 0}},
+                                                                 {21, {64, -704}},
+                                                                 {5, {0, 640, 640, 0, 0, -640}},
+                                                                 {14, {}}},
+        "D: two contours with relative rmovetos");
+  // G: four cubics, the last one ends at the start point.
+  const std::vector<CffOperation> g_ops = decodeCff(cs[cff::glyph_g]);
+  long sum_x = 0;
+  long sum_y = 0;
+  if (g_ops.size() == 3 && g_ops[1].operands.size() == 24) {
+    for (std::size_t i = 0; i < 24; i += 2) {
+      sum_x += g_ops[1].operands[i];
+      sum_y += g_ops[1].operands[i + 1];
+    }
+  }
+  check(g_ops.size() == 3 && g_ops[0].op == 21 && g_ops[1].op == 8 &&
+            g_ops[1].operands.size() == 24 && sum_x == 0 && sum_y == 0,
+        "G: one rrcurveto of four curves that returns to the start point");
+}
+
+void testCffOpenValues() {
+  const fx::Bytes font = fx::buildCff();
+  auto opened = openBytes(font);
+  if (!check(opened.has_value(), "the CFF fixture opens")) {
+    return;
+  }
+  check(opened->valid() && opened->check().has_value(), "an open CFF rasterizer is valid");
+  const asset::FontFace &face = opened->face();
+  check(face.id == asset::FontId{7}, "CFF: the id is the option's");
+  check(face.family == cff::family_name, "CFF: family (from the name table)");
+  check(face.style == fx::style_name, "CFF: style");
+  check(face.units.units_per_em == fx::units_per_em,
+        "CFF: units per em is head.unitsPerEm (the CFF has no FontMatrix)");
+  check(face.metrics.ascender == fx::ascender && face.metrics.descender == fx::descender &&
+            face.metrics.line_gap == fx::line_gap,
+        "CFF: ascender, descender and line gap from hhea");
+  check(face.metrics.cap_height == std::optional<std::int32_t>{fx::cap_height} &&
+            face.metrics.x_height == std::optional<std::int32_t>{fx::x_height},
+        "CFF: cap height and x height from OS/2");
+  check(face.metrics.underline_position == std::optional<std::int32_t>{-125} &&
+            face.metrics.underline_thickness ==
+                std::optional<std::int32_t>{fx::underline_thickness},
+        "CFF: underline from post (position minus half the thickness, as for TrueType)");
+  check(face.glyph_count == cff::glyph_count, "CFF: glyph count");
+  check(face.flags.scalable && !face.flags.color && !face.flags.variable && !face.flags.vertical,
+        "CFF: flags");
+  const std::vector<asset::CodepointRange> expected = {{fx::codepoint_space, fx::codepoint_space},
+                                                       {fx::codepoint_a, cff::codepoint_g}};
+  check(face.coverage.ranges == expected, "CFF: coverage is the space and A..G");
+  check(face.coverage.covers(U'G') && !face.coverage.covers(U'H'), "CFF: covers");
+  check(face.unsupported.empty(), "CFF: nothing unsupported");
+  check(hasCustom(face, "freetype.format", "CFF"), "CFF: freetype.format is CFF");
+  check(hasCustom(face, "freetype.container", "otf"), "CFF: freetype.container is otf");
+  check(hasCustom(face, "freetype.face_index", "0"), "CFF: face index");
+  check(hasCustom(face, "freetype.num_faces", "1"), "CFF: num faces");
+  check(hasCustom(face, "freetype.postscript_name", cff::postscript_name),
+        "CFF: the PostScript name (from the name table)");
+  check(asset::validate(face, asset::defaultFontLimits()).has_value(), "CFF: the face validates");
+
+  const auto info = ft::inspectFontContainer(fx::view(font));
+  check(info.has_value() && info->container == asset::FontContainer::otf && info->face_count == 1,
+        "inspectFontContainer: OTTO is otf, one face");
+  // Deterministic, and the input is copied.
+  auto again = openBytes(font);
+  check(again.has_value() && sameFace(again->face(), face),
+        "CFF: the same bytes give the same face");
+  fx::Bytes scratch = font;
+  auto copy = openBytes(scratch);
+  std::ranges::fill(scratch, std::uint8_t{0});
+  check(copy.has_value() && sameFace(copy->face(), face), "CFF: the input is copied at open");
+  auto integer_ppem = openBytes(fx::buildCff({.head_flags = fx::head_flags_integer_ppem}));
+  check(integer_ppem.has_value() && sameFace(integer_ppem->face(), face),
+        "CFF: head.flags bit 3 does not change the description");
+
+  // The container rules for OTTO.
+  check(openBytes(font, optionsFor(), 0, asset::FontContainer::otf).has_value(),
+        "declared otf for an otf");
+  for (const asset::FontContainer declared :
+       {asset::FontContainer::ttf, asset::FontContainer::ttc, asset::FontContainer::woff,
+        asset::FontContainer::woff2, asset::FontContainer::custom}) {
+    failedWith(openBytes(font, optionsFor(), 0, declared), ft::FreetypeError::container_mismatch,
+               "a container declared other than otf for OTTO bytes");
+  }
+  // Wrong magic for the tables: FreeType refuses a named error, never a face.
+  const auto refused = [&](const fx::Bytes &bytes, const char *message) {
+    const auto result = openBytes(bytes);
+    check(!result.has_value() && result.error().code().category() == ft::freetype_error_category(),
+          message);
+  };
+  fx::Bytes glyf_as_otto = fx::build();
+  glyf_as_otto[0] = 'O';
+  glyf_as_otto[1] = 'T';
+  glyf_as_otto[2] = 'T';
+  glyf_as_otto[3] = 'O';
+  refused(glyf_as_otto, "OTTO magic with glyf tables and no CFF table is refused");
+  fx::Bytes cff_as_truetype = font;
+  cff_as_truetype[0] = 0;
+  cff_as_truetype[1] = 1;
+  cff_as_truetype[2] = 0;
+  cff_as_truetype[3] = 0;
+  refused(cff_as_truetype, "a CFF table under the TrueType signature is refused");
+  failedWith(openBytes(cff_as_truetype, optionsFor(), 0, asset::FontContainer::otf),
+             ft::FreetypeError::container_mismatch, "declared otf for the TrueType signature");
+
+  // Optional pieces (what FreeType's CFF driver does without them, measured).
+  auto no_name = openBytes(fx::buildCff({.omit_tables = {"name"}}));
+  check(no_name.has_value() && no_name->face().family.empty() && no_name->face().style.empty() &&
+            customText(no_name->face(), "freetype.postscript_name") == nullptr,
+        "CFF without name: empty names, no PostScript name (the Name INDEX is not used)");
+  auto no_os2 = openBytes(fx::buildCff({.omit_tables = {"OS/2"}}));
+  check(no_os2.has_value() && !no_os2->face().metrics.cap_height &&
+            !no_os2->face().metrics.x_height,
+        "CFF without OS/2: no cap or x height");
+  auto no_post = openBytes(fx::buildCff({.omit_tables = {"post"}}));
+  check(no_post.has_value() && !no_post->face().metrics.underline_position &&
+            !no_post->face().metrics.underline_thickness,
+        "CFF without post: no underline");
+  // Without cmap FreeType builds a Unicode character map from the glyph names of the charset (the
+  // TrueType font has no such fallback: no cmap, no coverage, `cmap.no_unicode`). The names give
+  // the space, A..G, and FreeType also maps U+00A0 to the glyph named `space`.
+  auto no_cmap = openBytes(fx::buildCff({.omit_tables = {"cmap"}}));
+  const std::vector<asset::CodepointRange> from_names = {{fx::codepoint_space, fx::codepoint_space},
+                                                         {fx::codepoint_a, cff::codepoint_g},
+                                                         {0xA0, 0xA0}};
+  check(no_cmap.has_value() && no_cmap->face().coverage.ranges == from_names &&
+            no_cmap->face().unsupported.empty(),
+        "CFF without cmap: the coverage comes from the charset's glyph names (and U+00A0)");
+  auto no_cmap_no_charset =
+      openBytes(fx::buildCff({.omit_tables = {"cmap"}, .omit_charset = true}));
+  check(no_cmap_no_charset.has_value() && !no_cmap_no_charset->face().coverage.covers(U'A'),
+        "CFF without cmap and charset: the ISOAdobe names do not give A to glyph 2");
+  auto no_maxp = openBytes(fx::buildCff({.omit_tables = {"maxp"}}));
+  check(no_maxp.has_value() && no_maxp->face().glyph_count == cff::glyph_count,
+        "CFF without maxp: the glyph count is the CharStrings INDEX count");
+  auto no_charset = openBytes(fx::buildCff({.omit_charset = true}));
+  check(no_charset.has_value() && sameFace(no_charset->face(), face),
+        "CFF without a charset operator opens (ISOAdobe); cmap still gives the same face");
+  auto no_private = openBytes(fx::buildCff({.omit_private = true}));
+  check(no_private.has_value() && sameFace(no_private->face(), face),
+        "CFF without a Private DICT opens with the same face");
+  auto no_stems = openBytes(fx::buildCff({.omit_stems = true}));
+  check(no_stems.has_value() && sameFace(no_stems->face(), face),
+        "CFF without stem hints opens with the same face");
+  // head is not required to open an OTTO font: FreeType's CFF driver falls back to the CFF's own
+  // values (units_per_em 1000 from the missing FontMatrix, names from the CFF). The adapter gives
+  // whatever FreeType reports, valid or a named error; the values are FreeType's, not a contract.
+  auto no_head = openBytes(fx::buildCff({.omit_tables = {"head"}}));
+  check(no_head.has_value()
+            ? asset::validate(no_head->face(), asset::defaultFontLimits()).has_value()
+            : no_head.error().code().category() == ft::freetype_error_category(),
+        "CFF without head: a valid face or a named error");
+  for (const char *tag : {"hhea", "hmtx", "CFF "}) {
+    failedWith(openBytes(fx::buildCff({.omit_tables = {tag}})), ft::FreetypeError::malformed_font,
+               "a mandatory table of an OTTO font is missing");
+  }
+}
+
+void testCffMetrics() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+  const std::array<ExpectedMetrics, cff::glyph_count> expected{{
+      {cff::glyph_notdef, fx::advance_notdef, 128, -768, 768, 768},
+      {cff::glyph_space, fx::advance_space, 0, 0, 0, 0},
+      {cff::glyph_a, fx::advance_letter, 128, -768, 512, 768},
+      {cff::glyph_b, fx::advance_letter, 128, -768, 640, 768},
+      {cff::glyph_c, fx::advance_letter, 128, -768, 640, 768},
+      {cff::glyph_d, fx::advance_letter, 128, -768, 768, 768},
+      {cff::glyph_e, fx::advance_letter, 128, -768, 512, 768},
+      {cff::glyph_f, cff::advance_f, 0, -384, 1280, 256},
+      {cff::glyph_g, fx::advance_letter, 256, -768, 512, 768},
+  }};
+  for (const ExpectedMetrics &want : expected) {
+    const auto result = rasterizer.metrics(asset::GlyphId{want.glyph});
+    if (!check(result.has_value(), "CFF metrics of a fixture glyph")) {
+      continue;
+    }
+    const asset::GlyphMetrics &got = *result;
+    check(got.glyph.value == want.glyph, "CFF metrics: the glyph");
+    check(got.advance_x == want.advance_x, "CFF metrics: advance_x (from hmtx)");
+    check(got.advance_y == 0, "CFF metrics: advance_y is 0");
+    check(got.bearing_x == want.bearing_x, "CFF metrics: bearing_x (font units)");
+    check(got.bearing_y == want.bearing_y, "CFF metrics: bearing_y (font units, y down)");
+    check(got.width == want.width, "CFF metrics: width");
+    check(got.height == want.height, "CFF metrics: height");
+    check(got.has_outline && !got.is_color && got.custom.empty(), "CFF metrics: flags and custom");
+    check(asset::validate(got, rasterizer.face()).has_value(),
+          "CFF metrics validate against the face");
+  }
+  // The charstring width operand and the hmtx advance agree (F: 1408 - nominal 1000 = 408), so
+  // they cannot be told apart through a face with hmtx; without the Private DICT (no nominal
+  // width) the advance still comes from hmtx.
+  ft::FontRasterizer no_private = openFixture(fx::buildCff({.omit_private = true}));
+  const auto f = no_private.metrics(asset::GlyphId{cff::glyph_f});
+  check(f.has_value() && f->advance_x == cff::advance_f && f->width == 1280,
+        "CFF without Private: F's advance is still hmtx's");
+  failedWithCode(rasterizer.metrics(asset::GlyphId{cff::glyph_count}),
+                 asset::make_error_code(asset::FontError::glyph_out_of_range),
+                 "CFF: a glyph at the glyph count");
+  // The same glyph, the same numbers as the TrueType fixture's rectangle.
+  ft::FontRasterizer truetype = openFixture(fx::build());
+  const auto tt_a = truetype.metrics(asset::GlyphId{fx::glyph_a});
+  const auto cff_a = rasterizer.metrics(asset::GlyphId{cff::glyph_a});
+  check(tt_a.has_value() && cff_a.has_value() && tt_a->advance_x == cff_a->advance_x &&
+            tt_a->bearing_x == cff_a->bearing_x && tt_a->bearing_y == cff_a->bearing_y &&
+            tt_a->width == cff_a->width && tt_a->height == cff_a->height,
+        "the rectangle A has the same metrics in the TrueType and the CFF font");
+}
+
+void testCffGlyphIndex() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+  struct Mapping {
+    char32_t codepoint;
+    std::uint16_t glyph;
+  };
+  for (const Mapping &mapping :
+       {Mapping{U' ', cff::glyph_space}, Mapping{U'A', cff::glyph_a}, Mapping{U'B', cff::glyph_b},
+        Mapping{U'C', cff::glyph_c}, Mapping{U'D', cff::glyph_d}, Mapping{U'E', cff::glyph_e},
+        Mapping{U'F', cff::glyph_f}, Mapping{U'G', cff::glyph_g}}) {
+    const auto index = rasterizer.glyphIndex(mapping.codepoint);
+    check(index.has_value() && index->value == mapping.glyph, "CFF: a mapped code point");
+  }
+  for (const char32_t codepoint : {U'H', U'a', U'\0', char32_t{0x110000}}) {
+    const auto index = rasterizer.glyphIndex(codepoint);
+    check(index.has_value() && index->value == 0, "CFF: an unmapped code point is glyph 0");
+  }
+}
+
+// ---- CFF: rasterization ------------------------------------------------------------------------
+
+struct Pt {
+  double x;
+  double y;
+};
+
+// The contour of the builder's geometry (font units, y up) as a polyline: lines as they are, every
+// cubic sampled at 4096 steps. The closing line is implicit.
+std::vector<Pt> sampledPolygon(std::span<const fx::Point> points) {
+  std::vector<Pt> out{{static_cast<double>(points[0].x), static_cast<double>(points[0].y)}};
+  constexpr int steps = 4096;
+  std::size_t i = 1;
+  while (i < points.size()) {
+    if (points[i].on_curve) {
+      out.push_back({static_cast<double>(points[i].x), static_cast<double>(points[i].y)});
+      ++i;
+      continue;
+    }
+    const Pt p0 = out.back();
+    const Pt p1{static_cast<double>(points[i].x), static_cast<double>(points[i].y)};
+    const Pt p2{static_cast<double>(points[i + 1].x), static_cast<double>(points[i + 1].y)};
+    const Pt p3{static_cast<double>(points[i + 2].x), static_cast<double>(points[i + 2].y)};
+    for (int k = 1; k <= steps; ++k) {
+      const double t = static_cast<double>(k) / steps;
+      const double m = 1.0 - t;
+      const double w0 = m * m * m;
+      const double w1 = 3.0 * m * m * t;
+      const double w2 = 3.0 * m * t * t;
+      const double w3 = t * t * t;
+      out.push_back({w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
+                     w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y});
+    }
+    i += 3;
+  }
+  return out;
+}
+
+// The area of the contour in square font units.
+double areaUnits(std::span<const fx::Point> points) {
+  const std::vector<Pt> polygon = sampledPolygon(points);
+  double twice = 0.0;
+  for (std::size_t i = 0; i < polygon.size(); ++i) {
+    const Pt &a = polygon[i];
+    const Pt &b = polygon[(i + 1) % polygon.size()];
+    twice += a.x * b.y - b.x * a.y;
+  }
+  return std::abs(twice) / 2.0;
+}
+
+// (coverage sum - area at `em`) / area at `em`, the area in 256 levels per pixel. FreeType caps a
+// full pixel at 255 and floors partial ones, so this is a little below 0.
+struct AreaAtSize {
+  double area_units;
+  float em;
+};
+
+double coverageDeviation(const asset::GlyphBitmap &bitmap, const AreaAtSize &shape) {
+  const double scale = static_cast<double>(shape.em) / fx::units_per_em;
+  const double expected = shape.area_units * scale * scale * 256.0;
+  return (static_cast<double>(coverageSum(bitmap)) - expected) / expected;
+}
+
+// The largest difference of a bitmap to its mirror image about the horizontal / vertical axis.
+int mirrorDifference(const asset::GlyphBitmap &bitmap, bool top_bottom) {
+  int worst = 0;
+  for (std::uint32_t y = 0; y < heightOf(bitmap); ++y) {
+    for (std::uint32_t x = 0; x < widthOf(bitmap); ++x) {
+      const std::uint32_t mx = top_bottom ? x : widthOf(bitmap) - 1 - x;
+      const std::uint32_t my = top_bottom ? heightOf(bitmap) - 1 - y : y;
+      worst = std::max(worst, absDiff(pixelAt(bitmap, x, y), pixelAt(bitmap, mx, my)));
+    }
+  }
+  return worst;
+}
+
+// The coverage of a CFF glyph is a little below the exact area (FreeType caps a full pixel at 255,
+// floors the partial ones and flattens a cubic with chords inside the curve). The bound is the
+// measured worst case (8 and 16 px/em, FreeType 2.14.3: triangle 0.49%, C 1.30%, oval G 2.98%, the
+// logged "coverage deviation" lines) plus a margin, per shape.
+double coverageDeviationBound(std::uint16_t glyph) {
+  if (glyph == cff::glyph_b) {
+    return 0.008;
+  }
+  return glyph == cff::glyph_c ? 0.02 : 0.04;
+}
+
+void testCffRasterizeGolden() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+  const asset::FontId id = rasterizer.face().id;
+
+  // A: x 128..640, y 0..768 at 16 px/em (64 units per pixel) is exactly 8 x 12 pixels.
+  const auto a_result = rasterizeGlyph(rasterizer, cff::glyph_a, em16);
+  const asset::GlyphBitmap *a = bitmapOf(a_result, "CFF A rasterizes");
+  if (a != nullptr) {
+    check(widthOf(*a) == 8 && heightOf(*a) == 12, "CFF A is 8 x 12");
+    check(a->bearing_x_px == 2 && a->bearing_y_px == -12, "CFF A: bearings (y down)");
+    check(boxIs(*a, {0, 0, 8, 12}, 255), "CFF A is exactly 255 everywhere");
+    check(a->key == asset::GlyphKey{id, asset::GlyphId{cff::glyph_a}}, "CFF A: the key");
+    check(a->kind == asset::GlyphRasterKind::coverage &&
+              a->image.format == asset::PixelFormat::r8 &&
+              a->image.alpha == asset::AlphaMode::none && !a->df.has_value(),
+          "CFF A: kind and pixel format");
+    check(asset::validate(*a).has_value(), "CFF A validates");
+  }
+  // E: the L shape. The stem x 128..384 (columns 0..3) is full over y 0..768; the bar x 128..640,
+  // y 0..256 (the bottom 4 rows) spans all 8 columns.
+  const auto e_result = rasterizeGlyph(rasterizer, cff::glyph_e, em16);
+  const asset::GlyphBitmap *e = bitmapOf(e_result, "CFF E rasterizes");
+  if (e != nullptr && check(widthOf(*e) == 8 && heightOf(*e) == 12, "CFF E is 8 x 12")) {
+    check(e->bearing_x_px == 2 && e->bearing_y_px == -12, "CFF E: bearings");
+    check(boxIs(*e, {0, 0, 4, 8}, 255) && boxIs(*e, {4, 0, 8, 8}, 0) &&
+              boxIs(*e, {0, 8, 8, 12}, 255),
+          "CFF E: the L is exact (the hstem / vstem hints do not move anything)");
+  }
+  // F: x 0..1280, y 128..384 is 20 x 4 pixels at (0, -6).
+  const auto f_result = rasterizeGlyph(rasterizer, cff::glyph_f, em16);
+  const asset::GlyphBitmap *f = bitmapOf(f_result, "CFF F rasterizes");
+  if (f != nullptr && check(widthOf(*f) == 20 && heightOf(*f) == 4, "CFF F is 20 x 4")) {
+    check(f->bearing_x_px == 0 && f->bearing_y_px == -6 && boxIs(*f, {0, 0, 20, 4}, 255),
+          "CFF F: the bar is exact, at (0, -6)");
+  }
+  // D: the outer box x 128..896 and the hole x 192..832 (clockwise in a counter-clockwise outer):
+  // a ring one pixel wide, the hole empty.
+  const auto d_result = rasterizeGlyph(rasterizer, cff::glyph_d, em16);
+  const asset::GlyphBitmap *d = bitmapOf(d_result, "CFF D rasterizes");
+  if (d != nullptr && check(widthOf(*d) == 12 && heightOf(*d) == 12, "CFF D is 12 x 12")) {
+    check(d->bearing_x_px == 2 && d->bearing_y_px == -12, "CFF D: bearings");
+    check(boxIs(*d, {0, 0, 12, 1}, 255) && boxIs(*d, {0, 11, 12, 12}, 255) &&
+              boxIs(*d, {0, 1, 1, 11}, 255) && boxIs(*d, {11, 1, 12, 11}, 255),
+          "CFF D: the ring is 255");
+    check(boxIs(*d, {1, 1, 11, 11}, 0), "CFF D: the hole is 0 (the clockwise hole is not filled)");
+    check(coverageSum(*d) == std::uint64_t{44} * 255U, "CFF D: 44 ring pixels");
+  }
+  // .notdef: the box without a counter.
+  const auto notdef_result = rasterizeGlyph(rasterizer, cff::glyph_notdef, em16);
+  const asset::GlyphBitmap *notdef = bitmapOf(notdef_result, "CFF .notdef rasterizes");
+  if (notdef != nullptr) {
+    check(widthOf(*notdef) == 12 && heightOf(*notdef) == 12 && notdef->bearing_x_px == 2 &&
+              notdef->bearing_y_px == -12 && boxIs(*notdef, {0, 0, 12, 12}, 255),
+          "CFF .notdef: a full 12 x 12 box");
+  }
+  // B: the triangle (128,0) (768,0) (128,768): 2..12 px by 0..12 px, area 60 px^2, the right angle
+  // at the bottom left.
+  const auto b_result = rasterizeGlyph(rasterizer, cff::glyph_b, em16);
+  const asset::GlyphBitmap *b = bitmapOf(b_result, "CFF B rasterizes");
+  if (b != nullptr && check(widthOf(*b) == 10 && heightOf(*b) == 12, "CFF B is 10 x 12")) {
+    check(b->bearing_x_px == 2 && b->bearing_y_px == -12, "CFF B: bearings");
+    check(absDiff(static_cast<int>(coverageSum(*b)), 60 * 256) <= 100,
+          "CFF B: the total coverage is the area of the triangle (60 px^2) within 100 levels");
+    check(pixelAt(*b, 0, 11) == 255 && pixelAt(*b, 9, 0) == 0, "CFF B: the corner pixels");
+    bool monotonic = true;
+    for (std::uint32_t y = 0; y + 1 < heightOf(*b); ++y) {
+      int upper = 0;
+      int lower = 0;
+      for (std::uint32_t x = 0; x < widthOf(*b); ++x) {
+        upper += pixelAt(*b, x, y);
+        lower += pixelAt(*b, x, y + 1);
+      }
+      monotonic = monotonic && upper <= lower;
+    }
+    check(monotonic, "CFF B: the row sums grow downwards");
+  }
+  // C: lines and two cubics, x 128..768. The straight part x 128..512 (columns 0..5) is full, the
+  // round corners at the right are empty, the shape is symmetric about y = 384 (the bitmap rows).
+  const auto c_result = rasterizeGlyph(rasterizer, cff::glyph_c, em16);
+  const asset::GlyphBitmap *c = bitmapOf(c_result, "CFF C rasterizes");
+  if (c != nullptr && check(widthOf(*c) == 10 && heightOf(*c) == 12, "CFF C is 10 x 12")) {
+    check(c->bearing_x_px == 2 && c->bearing_y_px == -12, "CFF C: bearings");
+    check(boxIs(*c, {0, 0, 6, 12}, 255), "CFF C: the straight part is full");
+    check(pixelAt(*c, 9, 0) == 0 && pixelAt(*c, 9, 11) == 0, "CFF C: the round corners are empty");
+    check(mirrorDifference(*c, true) <= 2, "CFF C: top-bottom symmetry within 2 levels");
+  }
+  // G: the oval x 256..768 (columns 0..7 at 4..12 px), symmetric about both axes.
+  const auto g_result = rasterizeGlyph(rasterizer, cff::glyph_g, em16);
+  const asset::GlyphBitmap *g = bitmapOf(g_result, "CFF G rasterizes");
+  if (g != nullptr && check(widthOf(*g) == 8 && heightOf(*g) == 12, "CFF G is 8 x 12")) {
+    check(g->bearing_x_px == 4 && g->bearing_y_px == -12, "CFF G: bearings");
+    check(mirrorDifference(*g, true) <= 2 && mirrorDifference(*g, false) <= 2,
+          "CFF G: symmetric about both axes within 2 levels");
+    check(pixelAt(*g, 0, 0) == 0 && pixelAt(*g, 7, 0) == 0 && pixelAt(*g, 0, 11) == 0 &&
+              pixelAt(*g, 7, 11) == 0,
+          "CFF G: the four corners are empty");
+    check(pixelAt(*g, 3, 5) == 255 && pixelAt(*g, 4, 6) == 255, "CFF G: the centre is full");
+  }
+  // The coverage is the area of the builder's geometry (cubics sampled finely), scaled by the
+  // square of the size, a little below it (FreeType floors the partial pixels and flattens).
+  const double area_b = areaUnits(cff::b_contour);
+  const double area_c = areaUnits(cff::c_contour);
+  const double area_g = areaUnits(cff::g_contour);
+  bool within = true;
+  for (const float em : {8.0F, 16.0F, 32.0F, 64.0F}) {
+    for (const std::uint16_t glyph : {cff::glyph_b, cff::glyph_c, cff::glyph_g}) {
+      const auto result = rasterizeGlyph(rasterizer, glyph, em);
+      const asset::GlyphBitmap *bitmap = bitmapOf(result, "a scaled CFF glyph");
+      if (bitmap == nullptr) {
+        continue;
+      }
+      const double area =
+          glyph == cff::glyph_b ? area_b : (glyph == cff::glyph_c ? area_c : area_g);
+      const double deviation = coverageDeviation(*bitmap, {area, em});
+      std::printf("%s: CFF glyph=%u em=%.0f coverage deviation %+.4f\n", test_name,
+                  static_cast<unsigned>(glyph), static_cast<double>(em), deviation);
+      within = within && deviation <= 0.0 && deviation >= -coverageDeviationBound(glyph);
+    }
+  }
+  check(within, "the coverage of B, C and G is the area of the geometry within the bound");
+
+  // The space has no ink.
+  const auto space = rasterizeGlyph(rasterizer, cff::glyph_space, em16);
+  check(space.has_value() && !space->has_value(), "the CFF space has no bitmap");
+  const auto a32_result = rasterizeGlyph(rasterizer, cff::glyph_a, 32.0F);
+  const asset::GlyphBitmap *a32 = bitmapOf(a32_result, "CFF A at 32");
+  check(a32 != nullptr && widthOf(*a32) == 16 && heightOf(*a32) == 24 && a32->bearing_x_px == 4 &&
+            a32->bearing_y_px == -24 && boxIs(*a32, {0, 0, 16, 24}, 255),
+        "CFF A at 32 px/em is the exact 16 x 24 rectangle");
+
+  // The TrueType rectangle and the CFF rectangle, drawn in opposite directions, are the same
+  // pixels where the geometry is pixel aligned (and so are the TrueType .notdef and the CFF D, a
+  // box with a hole). Elsewhere FreeType's integer arithmetic depends on the order of the edges and
+  // the bitmaps may differ by a level: reported and bounded, not exact.
+  ft::FontRasterizer truetype = openFixture(fx::build());
+  const auto difference = [&](std::uint16_t tt_glyph, std::uint16_t cff_glyph, float em) {
+    const auto one = rasterizeGlyph(truetype, tt_glyph, em);
+    const auto two = rasterizeGlyph(rasterizer, cff_glyph, em);
+    if (!one.has_value() || !two.has_value() || !one->has_value() || !two->has_value() ||
+        (*one)->bearing_x_px != (*two)->bearing_x_px ||
+        (*one)->bearing_y_px != (*two)->bearing_y_px ||
+        (*one)->image.extent != (*two)->image.extent) {
+      return -1;
+    }
+    int worst = 0;
+    for (std::size_t i = 0; i < (*one)->image.data.size(); ++i) {
+      worst = std::max(worst, absDiff(std::to_integer<int>((*one)->image.data[i]),
+                                      std::to_integer<int>((*two)->image.data[i])));
+    }
+    return worst;
+  };
+  for (const float em : {16.0F, 32.0F}) {
+    check(difference(fx::glyph_a, cff::glyph_a, em) == 0,
+          "the aligned rectangle A: TrueType and CFF, same pixels");
+    check(difference(fx::glyph_notdef, cff::glyph_d, em) == 0,
+          "the aligned box with a hole: TrueType .notdef and CFF D, same pixels");
+  }
+  for (const float em : {16.0F, 32.0F, 23.7F}) {
+    const int triangle = difference(fx::glyph_c, cff::glyph_b, em);
+    const int rectangle = difference(fx::glyph_a, cff::glyph_a, em);
+    std::printf("%s: TrueType vs CFF at %.1f px/em: rectangle max difference %d, triangle %d\n",
+                test_name, static_cast<double>(em), rectangle, triangle);
+    check(triangle >= 0 && triangle <= 2 && rectangle >= 0 && rectangle <= 2,
+          "the same shape, the other direction: same box, bitmaps within 2 levels");
+  }
+}
+
+void testCffRasterizeDeterminism() {
+  const fx::Bytes font = fx::buildCff();
+  ft::FontRasterizer first = openFixture(font);
+  ft::FontRasterizer second = openFixture(font);
+  bool same = true;
+  bool again = true;
+  for (std::uint16_t glyph = 0; glyph < cff::glyph_count; ++glyph) {
+    for (const float em : {9.0F, 16.0F, 23.7F, 100.0F}) {
+      const auto one = rasterizeGlyph(first, glyph, em);
+      const auto two = rasterizeGlyph(second, glyph, em);
+      const auto three = rasterizeGlyph(first, glyph, em);
+      if (!one.has_value() || !two.has_value() || !three.has_value() ||
+          one->has_value() != two->has_value() || one->has_value() != three->has_value()) {
+        same = false;
+        continue;
+      }
+      if (one->has_value()) {
+        same = same && sameBitmap(**one, **two);
+        again = again && sameBitmap(**one, **three);
+      }
+    }
+  }
+  check(same, "CFF: two rasterizers give identical bitmaps");
+  check(again, "CFF: two calls give identical bitmaps");
+}
+
+void testCffHinting() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+  bool valid = true;
+  std::size_t equal = 0;
+  std::size_t total = 0;
+  for (std::uint16_t glyph = 0; glyph < cff::glyph_count; ++glyph) {
+    for (const float em : {9.0F, 16.0F, 16.4F, 23.7F}) {
+      const auto none = rasterizeGlyph(rasterizer, glyph, em, ft::HintingMode::none);
+      const auto native = rasterizeGlyph(rasterizer, glyph, em, ft::HintingMode::font_native);
+      if (!none.has_value() || !native.has_value() || none->has_value() != native->has_value()) {
+        valid = false;
+        continue;
+      }
+      if (none->has_value()) {
+        valid = valid && asset::validate(**native).has_value();
+        ++total;
+        equal += (*none)->image.data == (*native)->image.data ? 1U : 0U;
+      }
+    }
+  }
+  check(valid, "CFF font_native: every glyph is a valid bitmap or none, like `none`");
+  // FreeType's Adobe CFF engine hints with the stems; this fixture has stems only in E and the
+  // outlines are aligned, so the two modes mostly agree. How many do is reported, not asserted:
+  // it depends on the engine, and the fixture cannot show what hinting does to real fonts.
+  std::printf("%s: CFF font_native equals none for %zu of %zu bitmaps\n", test_name, equal, total);
+}
+
+// ---- CFF: outlines
+// -------------------------------------------------------------------------------
+
+Point downOf(const fx::Point &point) { return Point{point.x, -point.y}; }
+
+// A cubic from three consecutive points of the builder's geometry (two controls and the end).
+asset::OutlineSegment cubicAt(std::span<const fx::Point> points, std::size_t first) {
+  return asset::OutlineSegment{Kind::cubic, downOf(points[first]), downOf(points[first + 1]),
+                               downOf(points[first + 2])};
+}
+
+// A contour of lines only: the start, then a line to every further point.
+ExpectedContour polygonContour(std::span<const fx::Point> points) {
+  ExpectedContour out{downOf(points[0]), {}};
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    out.segments.push_back(lineSegment(downOf(points[i])));
+  }
+  return out;
+}
+
+// The same contour traversed backwards from the same start (lines only).
+asset::OutlineContour reversedLines(const asset::OutlineContour &contour) {
+  std::vector<Point> points{contour.start};
+  for (const asset::OutlineSegment &segment : contour.segments) {
+    points.push_back(segment.end);
+  }
+  asset::OutlineContour out;
+  out.start = contour.start;
+  out.closed = contour.closed;
+  for (std::size_t i = points.size() - 1; i >= 1; --i) {
+    out.segments.push_back(lineSegment(points[i]));
+  }
+  return out;
+}
+
+void testCffOutlineGolden() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+
+  // A: the rectangle as four points: a start and three lines; the closing line is implicit. The
+  // CFF outer contour is counter-clockwise in the font's y-up plane: after the y flip S < 0.
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_a);
+    const asset::GlyphOutline *a = outlineValue(result, "CFF A has an outline");
+    if (a != nullptr) {
+      check(outlineIs(*a, cff::glyph_a, {polygonContour(cff::a_contour)}),
+            "CFF A: the rectangle, y flipped, no stored closing line");
+      check(a->contours.size() == 1 && signedArea(a->contours.front()) == std::int64_t{-786'432},
+            "CFF A: an outer CFF contour has S < 0 in the contract's y down coordinates");
+      check(asset::validate(*a, asset::defaultOutlineLimits(), rasterizer.face()).has_value(),
+            "CFF A validates");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_b);
+    const asset::GlyphOutline *b = outlineValue(result, "CFF B has an outline");
+    if (b != nullptr) {
+      check(outlineIs(*b, cff::glyph_b, {polygonContour(cff::b_contour)}),
+            "CFF B: the triangle is a start and two lines");
+      check(b->contours.size() == 1 && signedArea(b->contours.front()) == std::int64_t{-491'520},
+            "CFF B: S < 0");
+    }
+  }
+  // C: line, cubic, cubic, line: the exact control points, y flipped; the closing line to the
+  // start is implicit.
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_c);
+    const asset::GlyphOutline *c = outlineValue(result, "CFF C has an outline");
+    if (c != nullptr) {
+      const std::span<const fx::Point> points = cff::c_contour;
+      check(outlineIs(*c, cff::glyph_c,
+                      {{downOf(points[0]),
+                        {lineSegment(downOf(points[1])), cubicAt(points, 2), cubicAt(points, 5),
+                         lineSegment(downOf(points[8]))}}}),
+            "CFF C: cubic segments with the exact control points (y flipped), lines around them");
+      // The literal numbers, so that a wrong conversion of the builder's table is also caught.
+      check(c->contours.size() == 1 && c->contours[0].start == Point{128, 0} &&
+                c->contours[0].segments.size() == 4 &&
+                c->contours[0].segments[1] == asset::OutlineSegment{Kind::cubic, Point{653, 0},
+                                                                    Point{768, -172},
+                                                                    Point{768, -384}} &&
+                c->contours[0].segments[2] == asset::OutlineSegment{Kind::cubic, Point{768, -596},
+                                                                    Point{653, -768},
+                                                                    Point{512, -768}},
+            "CFF C: the cubics are (653,0) (768,-172) (768,-384) and (768,-596) (653,-768) "
+            "(512,-768)");
+      check(c->contours.size() == 1 && signedArea(c->contours.front()) < 0,
+            "CFF C: S < 0 (the control polygon of a counter-clockwise outer contour)");
+      check(asset::validate(*c, asset::defaultOutlineLimits(), rasterizer.face()).has_value(),
+            "CFF C validates");
+    }
+  }
+  // D: the outer contour and the hole in the font's order; outer S < 0, hole S > 0.
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_d);
+    const asset::GlyphOutline *d = outlineValue(result, "CFF D has an outline");
+    if (d != nullptr) {
+      check(
+          outlineIs(*d, cff::glyph_d, {polygonContour(cff::d_outer), polygonContour(cff::d_hole)}),
+          "CFF D: the outer contour and the hole, in order");
+      check(d->contours.size() == 2 && signedArea(d->contours[0]) == std::int64_t{-1'179'648} &&
+                signedArea(d->contours[1]) == std::int64_t{819'200},
+            "CFF D: outer S < 0, hole S > 0 (the opposite signs of TrueType)");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_e);
+    const asset::GlyphOutline *e = outlineValue(result, "CFF E has an outline");
+    if (e != nullptr) {
+      check(outlineIs(*e, cff::glyph_e, {polygonContour(cff::e_contour)}),
+            "CFF E: the L, five lines (alternating hlineto / vlineto)");
+      check(e->contours.size() == 1 && signedArea(e->contours.front()) == std::int64_t{-524'288},
+            "CFF E: S < 0");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_f);
+    const asset::GlyphOutline *f = outlineValue(result, "CFF F has an outline");
+    if (f != nullptr) {
+      check(outlineIs(*f, cff::glyph_f, {polygonContour(cff::f_contour)}),
+            "CFF F: the bar (vmoveto, width operand, 16-bit numbers)");
+      check(f->contours.size() == 1 && signedArea(f->contours.front()) == std::int64_t{-655'360},
+            "CFF F: S < 0");
+    }
+  }
+  // G: four cubics, the last one ends at the start: no closing line exists to drop and none is
+  // left over.
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_g);
+    const asset::GlyphOutline *g = outlineValue(result, "CFF G has an outline");
+    if (g != nullptr) {
+      const std::span<const fx::Point> points = cff::g_contour;
+      check(outlineIs(*g, cff::glyph_g,
+                      {{downOf(points[0]),
+                        {cubicAt(points, 1), cubicAt(points, 4), cubicAt(points, 7),
+                         cubicAt(points, 10)}}}),
+            "CFF G: four cubic segments, the last one ends at the start point");
+      check(g->contours.size() == 1 && g->contours[0].segments.size() == 4 &&
+                g->contours[0].segments.back().kind == Kind::cubic &&
+                g->contours[0].segments.back().end == g->contours[0].start,
+            "CFF G: a contour that ends with a curve to its start has no closing line");
+      check(g->contours.size() == 1 && signedArea(g->contours.front()) < 0, "CFF G: S < 0");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_notdef);
+    const asset::GlyphOutline *n = outlineValue(result, "CFF .notdef has an outline");
+    if (n != nullptr) {
+      check(outlineIs(*n, cff::glyph_notdef, {polygonContour(cff::notdef_contour)}),
+            "CFF .notdef: the box");
+      check(n->contours.size() == 1 && signedArea(n->contours.front()) == std::int64_t{-1'179'648},
+            "CFF .notdef: S < 0");
+    }
+  }
+  {
+    const auto result = outlineOf(rasterizer, cff::glyph_space);
+    const asset::GlyphOutline *space = outlineValue(result, "the CFF space has an outline");
+    if (space != nullptr) {
+      check(outlineIs(*space, cff::glyph_space, {}), "the CFF space: zero contours");
+    }
+  }
+  // The control box of the outline is the metrics' box (the cubics' extrema are on-curve points).
+  for (std::uint16_t glyph = 0; glyph < cff::glyph_count; ++glyph) {
+    if (glyph == cff::glyph_space) {
+      continue;
+    }
+    const auto result = outlineOf(rasterizer, glyph);
+    const auto metrics = rasterizer.metrics(asset::GlyphId{glyph});
+    if (!check(result.has_value() && metrics.has_value(), "CFF outline and metrics of a glyph")) {
+      continue;
+    }
+    const auto box = asset::outlineControlBox(*result);
+    check(box.has_value() && box->x == metrics->bearing_x && box->y == metrics->bearing_y &&
+              box->width == metrics->width && box->height == metrics->height,
+          "CFF: the control box of the outline is the metrics' box");
+    check(metrics->has_outline, "CFF metrics say has_outline");
+    check(asset::validate(*result, asset::defaultOutlineLimits(), rasterizer.face()).has_value(),
+          "the outline of every CFF glyph passes validate");
+    check(std::ranges::all_of(result->contours,
+                              [](const asset::OutlineContour &contour) {
+                                return contour.closed && !contour.segments.empty();
+                              }),
+          "every CFF contour is closed and has segments");
+  }
+}
+
+void testCffOutlineProperties() {
+  const fx::Bytes font = fx::buildCff();
+  ft::FontRasterizer rasterizer = openFixture(font);
+  ft::FontRasterizer other = openFixture(font);
+  for (std::uint16_t glyph = 0; glyph < cff::glyph_count; ++glyph) {
+    const auto first = outlineOf(rasterizer, glyph);
+    const auto sized = rasterizer.rasterize(asset::GlyphId{cff::glyph_a}, rasterOptions(37.5F));
+    check(sized.has_value(), "rasterize between CFF outline calls");
+    const auto again = outlineOf(rasterizer, glyph);
+    const auto from_other = outlineOf(other, glyph);
+    check(first.has_value() && again.has_value() && from_other.has_value() && *first == *again &&
+              *first == *from_other,
+          "CFF outline is deterministic across calls and rasterizers");
+  }
+  const auto before = rasterizeGlyph(other, cff::glyph_c, 16.0F);
+  const auto between = outlineOf(other, cff::glyph_c);
+  const auto after = rasterizeGlyph(other, cff::glyph_c, 16.0F);
+  check(between.has_value() && before.has_value() && after.has_value() && before->has_value() &&
+            after->has_value() && sameBitmap(**before, **after),
+        "CFF outline does not change what rasterize returns");
+  failedWithCode(outlineOf(rasterizer, cff::glyph_count),
+                 asset::make_error_code(asset::FontError::glyph_out_of_range),
+                 "a CFF glyph at the glyph count");
+
+  // The TrueType rectangle and the CFF rectangle: the same outline up to the direction. The CFF
+  // contour is the TrueType contour read backwards from the same start, and its signed area is the
+  // negative one. The same holds for the triangle and for the box with a hole.
+  ft::FontRasterizer truetype = openFixture(fx::build());
+  const auto reversed_equal = [&](std::uint16_t tt_glyph, std::uint16_t cff_glyph) {
+    const auto tt = outlineOf(truetype, tt_glyph);
+    const auto cf = outlineOf(rasterizer, cff_glyph);
+    if (!tt.has_value() || !cf.has_value() || tt->contours.size() != cf->contours.size()) {
+      return false;
+    }
+    bool equal = true;
+    for (std::size_t i = 0; i < tt->contours.size(); ++i) {
+      const asset::OutlineContour back = reversedLines(tt->contours[i]);
+      equal = equal && back == cf->contours[i] &&
+              signedArea(tt->contours[i]) == -signedArea(cf->contours[i]);
+    }
+    return equal;
+  };
+  check(reversed_equal(fx::glyph_a, cff::glyph_a),
+        "the rectangle A: the CFF outline is the TrueType outline reversed, S negated");
+  check(reversed_equal(fx::glyph_c, cff::glyph_b),
+        "the triangle: the CFF outline is the TrueType outline reversed, S negated");
+  check(reversed_equal(fx::glyph_notdef, cff::glyph_d),
+        "the box with a hole: the CFF outline is the TrueType outline reversed, S negated");
+}
+
+void testCffOutlineLimitChecks() {
+  const fx::Bytes font = fx::buildCff();
+  const auto freetype_limit = ft::make_error_code(ft::FreetypeError::limit_exceeded);
+  const auto outline_limit = asset::make_error_code(asset::FontError::outline_limit_exceeded);
+  // FreetypeLimits count FreeType's points: C has 9, G has 12 (its closing point is not repeated),
+  // D has 8 in 2 contours.
+  {
+    auto options = optionsFor();
+    options.ft_limits.max_outline_points = 8;
+    ft::FontRasterizer rasterizer = openFixture(font, options);
+    failedWithCode(outlineOf(rasterizer, cff::glyph_c), freetype_limit,
+                   "CFF C: 9 points with FreetypeLimits::max_outline_points 8");
+    check(outlineOf(rasterizer, cff::glyph_d).has_value(), "CFF D: exactly 8 points");
+    options.ft_limits.max_outline_points = 9;
+    ft::FontRasterizer exact = openFixture(font, options);
+    check(outlineOf(exact, cff::glyph_c).has_value(), "CFF C: exactly max_outline_points 9");
+    failedWithCode(outlineOf(exact, cff::glyph_g), freetype_limit,
+                   "CFF G: 12 points with 9 allowed");
+    options.ft_limits.max_outline_points = 12;
+    ft::FontRasterizer twelve = openFixture(font, options);
+    check(outlineOf(twelve, cff::glyph_g).has_value(),
+          "CFF G: exactly 12 FreeType points (the repeated start is not a point)");
+  }
+  {
+    auto options = optionsFor();
+    options.ft_limits.max_contours = 1;
+    ft::FontRasterizer rasterizer = openFixture(font, options);
+    failedWithCode(outlineOf(rasterizer, cff::glyph_d), freetype_limit,
+                   "CFF D: 2 contours with FreetypeLimits::max_contours 1");
+    check(outlineOf(rasterizer, cff::glyph_c).has_value(), "CFF C: one contour");
+  }
+  // OutlineLimits count the contract's points: start 1, line 1, cubic 3. C: 1 + 1 + 3 + 3 + 1 = 9;
+  // G: 1 + 4 * 3 = 13 (one more than FreeType's 12: the start is also the last cubic's end).
+  ft::FontRasterizer rasterizer = openFixture(font);
+  failedWithCode(outlineOf(rasterizer, cff::glyph_c, asset::OutlineLimits{1024, 8}), outline_limit,
+                 "CFF C: 9 points with OutlineLimits::max_points 8");
+  check(outlineOf(rasterizer, cff::glyph_c, asset::OutlineLimits{1024, 9}).has_value(),
+        "CFF C: exactly max_points 9");
+  failedWithCode(outlineOf(rasterizer, cff::glyph_g, asset::OutlineLimits{1024, 12}), outline_limit,
+                 "CFF G: 13 contract points with max_points 12");
+  check(outlineOf(rasterizer, cff::glyph_g, asset::OutlineLimits{1024, 13}).has_value(),
+        "CFF G: exactly max_points 13");
+  failedWithCode(outlineOf(rasterizer, cff::glyph_d, asset::OutlineLimits{1, 1024}), outline_limit,
+                 "CFF D: 2 contours with OutlineLimits::max_contours 1");
+  check(outlineOf(rasterizer, cff::glyph_d, asset::OutlineLimits{2, 8}).has_value(),
+        "CFF D: exactly 2 contours and 8 points");
+  check(outlineOf(rasterizer, cff::glyph_space, asset::OutlineLimits{}).has_value(),
+        "zero limits accept the CFF space");
+  failedWithCode(outlineOf(rasterizer, cff::glyph_a, asset::OutlineLimits{}), outline_limit,
+                 "zero limits refuse a CFF glyph with a contour");
+}
+
+// ---- CFF: the outline filled by the test against FreeType's bitmap
+// ---------------------------------
+
+// The outline with every cubic replaced by 64 lines (rounded to font units), so that windingAt,
+// which looks at the segment ends only, can fill it.
+asset::GlyphOutline flattenedCubics(const asset::GlyphOutline &outline) {
+  asset::GlyphOutline out = outline;
+  constexpr int pieces = 64;
+  for (asset::OutlineContour &contour : out.contours) {
+    std::vector<asset::OutlineSegment> segments;
+    Point from = contour.start;
+    for (const asset::OutlineSegment &segment : contour.segments) {
+      if (segment.kind == Kind::cubic) {
+        for (int k = 1; k <= pieces; ++k) {
+          const double t = static_cast<double>(k) / pieces;
+          const double m = 1.0 - t;
+          const double w0 = m * m * m;
+          const double w1 = 3.0 * m * m * t;
+          const double w2 = 3.0 * m * t * t;
+          const double w3 = t * t * t;
+          const auto at = [&](std::int32_t p0, std::int32_t p1, std::int32_t p2, std::int32_t p3) {
+            return static_cast<std::int32_t>(std::llround(w0 * p0 + w1 * p1 + w2 * p2 + w3 * p3));
+          };
+          segments.push_back(
+              lineSegment(Point{at(from.x, segment.c1.x, segment.c2.x, segment.end.x),
+                                at(from.y, segment.c1.y, segment.c2.y, segment.end.y)}));
+        }
+      } else {
+        segments.push_back(segment);
+      }
+      from = segment.end;
+    }
+    contour.segments = std::move(segments);
+  }
+  return out;
+}
+
+struct FillComparison {
+  std::size_t pixels = 0;
+  std::size_t binary_mismatches = 0; // the sample's inside against coverage >= 128
+  std::size_t hard_violations = 0;   // inside with coverage < 64, or outside with coverage > 192
+};
+
+struct PixelOffset {
+  std::int32_t x = 0;
+  std::int32_t y = 0;
+};
+
+// Samples the outline's winding at every pixel centre of the bitmap (shifted by `offset` pixels)
+// and compares it with FreeType's coverage.
+FillComparison compareFill(const asset::GlyphOutline &outline, const asset::GlyphBitmap &bitmap,
+                           std::int64_t units_per_pixel, PixelOffset offset) {
+  const asset::GlyphOutline lines = flattenedCubics(outline);
+  FillComparison out;
+  for (std::uint32_t y = 0; y < heightOf(bitmap); ++y) {
+    for (std::uint32_t x = 0; x < widthOf(bitmap); ++x) {
+      const std::int64_t sample_x =
+          (static_cast<std::int64_t>(bitmap.bearing_x_px) + x + offset.x) * units_per_pixel +
+          units_per_pixel / 2;
+      const std::int64_t sample_y =
+          (static_cast<std::int64_t>(bitmap.bearing_y_px) + y + offset.y) * units_per_pixel +
+          units_per_pixel / 2;
+      const bool inside = windingAt(lines, sample_x, sample_y) != 0;
+      const int coverage = pixelAt(bitmap, x, y);
+      ++out.pixels;
+      out.binary_mismatches += inside != (coverage >= 128) ? 1U : 0U;
+      out.hard_violations += (inside && coverage < 64) || (!inside && coverage > 192) ? 1U : 0U;
+    }
+  }
+  return out;
+}
+
+// The conventions (y flip, scale, direction handling) end to end for the CFF path: filling the
+// outline gives the pixels FreeType rendered. Pixel exact where the geometry is pixel aligned (A,
+// E, F, D with its hole, .notdef: lines only), within the sampling bound for the cubic glyphs.
+void testCffOutlineMatchesRasterization() {
+  ft::FontRasterizer rasterizer = openFixture(fx::buildCff());
+  const std::int64_t upp16 = rasterizer.face().units.units_per_em / 16;
+  check(upp16 == 64, "the CFF fixture is pixel aligned at 16 px/em: 64 units per pixel");
+  struct Target {
+    std::uint16_t glyph;
+    float em;
+  };
+  for (const Target &target :
+       {Target{cff::glyph_a, 16.0F}, Target{cff::glyph_a, 32.0F}, Target{cff::glyph_e, 16.0F},
+        Target{cff::glyph_e, 32.0F}, Target{cff::glyph_f, 16.0F}, Target{cff::glyph_d, 16.0F},
+        Target{cff::glyph_d, 32.0F}, Target{cff::glyph_notdef, 16.0F}}) {
+    const auto outline = outlineOf(rasterizer, target.glyph);
+    const auto bitmap = rasterizeGlyph(rasterizer, target.glyph, target.em);
+    const asset::GlyphBitmap *raster = bitmapOf(bitmap, "the CFF glyph rasterizes");
+    if (!check(outline.has_value(), "the CFF glyph has an outline") || raster == nullptr) {
+      continue;
+    }
+    const std::int64_t upp =
+        rasterizer.face().units.units_per_em / static_cast<std::int64_t>(target.em);
+    const FillComparison fill = compareFill(*outline, *raster, upp, {});
+    check(fill.pixels > 0 && fill.binary_mismatches == 0 && fill.hard_violations == 0,
+          "the CFF outline filled by the test equals FreeType's bitmap pixel for pixel");
+    const auto box = asset::outlineControlBox(*outline);
+    check(box.has_value() && box->x == raster->bearing_x_px * upp &&
+              box->y == raster->bearing_y_px * upp &&
+              box->width == static_cast<std::int64_t>(widthOf(*raster)) * upp &&
+              box->height == static_cast<std::int64_t>(heightOf(*raster)) * upp,
+          "the CFF outline's control box scaled to pixels is the bitmap's box");
+    if (target.glyph == cff::glyph_e || target.glyph == cff::glyph_f) {
+      // The comparison can fail: one pixel to the right is not the bitmap.
+      check(compareFill(*outline, *raster, upp, {1, 0}).binary_mismatches > 0,
+            "a one-pixel shift of the CFF outline is detected");
+    }
+    if (target.glyph == cff::glyph_e) {
+      // ... and neither is the outline with y not flipped (the L would have its bar on top).
+      asset::GlyphOutline mirrored = *outline;
+      for (asset::OutlineContour &contour : mirrored.contours) {
+        contour.start.y = -contour.start.y;
+        for (asset::OutlineSegment &segment : contour.segments) {
+          segment.end.y = -segment.end.y;
+        }
+      }
+      check(compareFill(mirrored, *raster, upp, {}).binary_mismatches > 0,
+            "a mirrored CFF outline is detected");
+    }
+  }
+  // The cubic glyphs: the sample at a pixel centre agrees with FreeType's coverage wherever the
+  // coverage is not in the anti-aliased middle (inside: at least a quarter, outside: at most
+  // three quarters), and the binarised results differ only at a minority of the edge pixels.
+  for (const std::uint16_t glyph : {cff::glyph_c, cff::glyph_g}) {
+    for (const float em : {16.0F, 32.0F}) {
+      const auto outline = outlineOf(rasterizer, glyph);
+      const auto bitmap = rasterizeGlyph(rasterizer, glyph, em);
+      const asset::GlyphBitmap *raster = bitmapOf(bitmap, "the CFF cubic glyph rasterizes");
+      if (!check(outline.has_value(), "the CFF cubic glyph has an outline") || raster == nullptr) {
+        continue;
+      }
+      const std::int64_t upp = rasterizer.face().units.units_per_em / static_cast<std::int64_t>(em);
+      const FillComparison fill = compareFill(*outline, *raster, upp, {});
+      std::printf("%s: CFF fill glyph=%u em=%.1f: %zu pixels, %zu binarised mismatches, %zu hard\n",
+                  test_name, static_cast<unsigned>(glyph), static_cast<double>(em), fill.pixels,
+                  fill.binary_mismatches, fill.hard_violations);
+      check(fill.hard_violations == 0,
+            "the CFF cubic outline filled by the test agrees with FreeType's coverage");
+      check(fill.binary_mismatches * 10 <= fill.pixels,
+            "at most a tenth of the pixels binarise differently (the edge pixels)");
+      check(compareFill(*outline, *raster, upp, {1, 0}).hard_violations > 0,
+            "a one-pixel shift of the cubic outline is detected");
+    }
+  }
+}
+
+void testCffHostile() {
+  // Byte flips through open, metrics, outline and rasterize. The truncations of this font are in
+  // testHostile (open level).
+  rasterizeHostile(fx::buildCff(), "every flipped CFF font gives named errors or valid values");
+}
+
 // The release and a few pixel checksums, so a log of this test says which FreeType produced which
 // bytes (the golden values above are tolerances, not hashes, because releases differ slightly).
 void logRasterEvidence() {
@@ -1901,6 +3180,19 @@ void logRasterEvidence() {
       const auto result = rasterizeGlyph(rasterizer, glyph, em);
       if (result.has_value() && result->has_value()) {
         std::printf("%s: glyph=%u em=%.1f size=%ux%u sum=%llu fnv=%016llx\n", test_name,
+                    static_cast<unsigned>(glyph), static_cast<double>(em), widthOf(**result),
+                    heightOf(**result), static_cast<unsigned long long>(coverageSum(**result)),
+                    static_cast<unsigned long long>(pixelHash(**result)));
+      }
+    }
+  }
+  // The same for the CFF font (cubic glyphs and the hole), to compare releases in the log.
+  ft::FontRasterizer cff_rasterizer = openFixture(fx::buildCff());
+  for (const std::uint16_t glyph : {cff::glyph_b, cff::glyph_c, cff::glyph_d, cff::glyph_g}) {
+    for (const float em : {16.0F, 23.7F}) {
+      const auto result = rasterizeGlyph(cff_rasterizer, glyph, em);
+      if (result.has_value() && result->has_value()) {
+        std::printf("%s: cff glyph=%u em=%.1f size=%ux%u sum=%llu fnv=%016llx\n", test_name,
                     static_cast<unsigned>(glyph), static_cast<double>(em), widthOf(**result),
                     heightOf(**result), static_cast<unsigned long long>(coverageSum(**result)),
                     static_cast<unsigned long long>(pixelHash(**result)));
@@ -1939,6 +3231,19 @@ int main(int argc, char **) {
     testOutlineRejections();
     testOutlineLimitChecks();
     testOutlineMatchesRasterization();
+    testCffNumberEncoding();
+    testCffBuilderStructure();
+    testCffOpenValues();
+    testCffMetrics();
+    testCffGlyphIndex();
+    testCffRasterizeGolden();
+    testCffRasterizeDeterminism();
+    testCffHinting();
+    testCffOutlineGolden();
+    testCffOutlineProperties();
+    testCffOutlineLimitChecks();
+    testCffOutlineMatchesRasterization();
+    testCffHostile();
     logRasterEvidence();
   } catch (const std::exception &error) {
     std::fprintf(stderr, "%s: assertion=FAIL: unexpected exception: %s\n", test_name, error.what());

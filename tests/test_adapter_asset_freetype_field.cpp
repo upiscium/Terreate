@@ -21,6 +21,7 @@
 #include <terreate/asset/glyph_field.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "font_fixture_builder.hpp"
 
@@ -82,7 +84,7 @@ struct Compared {
 };
 
 Compared compare(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em, std::uint32_t pad,
-                 const std::string &name) {
+                 asset::ContourDirection direction, const std::string &name) {
   Compared out;
   asset::FontScale scale;
   scale.em_pixels = em;
@@ -113,7 +115,7 @@ Compared compare(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em, 
       .is_signed = true,
       .format = asset::PixelFormat::r32f,
       .flatten_tolerance_px = 0.005F,
-      .contour_direction = asset::ContourDirection::outer_area_positive,
+      .contour_direction = direction,
       .overlap_policy = asset::OverlapPolicy::reject,
       .limits = asset::defaultFieldLimits(),
       .backend_options = {}};
@@ -161,7 +163,8 @@ Compared compare(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em, 
 
 void glyphA(ft::FontRasterizer &rasterizer) {
   for (const std::uint32_t pad : {0U, 2U}) {
-    const Compared c = compare(rasterizer, fx::glyph_a, 16.0F, pad, "A at 16 px");
+    const Compared c = compare(rasterizer, fx::glyph_a, 16.0F, pad,
+                               asset::ContourDirection::outer_area_positive, "A at 16 px");
     if (!c.ran)
       continue;
     check(c.clear_mismatches == 0, "A: every pixel with |s| > 0.75 agrees with the coverage");
@@ -177,8 +180,9 @@ void glyphA(ft::FontRasterizer &rasterizer) {
 
 void glyphD(ft::FontRasterizer &rasterizer) {
   for (const float em : {16.0F, 32.0F, 13.5F}) {
-    const Compared c = compare(rasterizer, fx::glyph_d, em, 2,
-                               "D at " + std::to_string(static_cast<int>(em)) + " px");
+    const Compared c =
+        compare(rasterizer, fx::glyph_d, em, 2, asset::ContourDirection::outer_area_positive,
+                "D at " + std::to_string(static_cast<int>(em)) + " px");
     if (!c.ran)
       continue;
     check(c.clear_mismatches == 0,
@@ -216,7 +220,8 @@ float channelAt(const asset::GlyphBitmap &field, std::uint32_t col, std::uint32_
 }
 
 MultiCompared compareMulti(ft::FontRasterizer &rasterizer, std::uint16_t glyph, float em,
-                           asset::ErrorCorrection correction, const std::string &name) {
+                           asset::ErrorCorrection correction, asset::ContourDirection direction,
+                           const std::string &name) {
   MultiCompared out;
   asset::FontScale scale;
   scale.em_pixels = em;
@@ -242,7 +247,7 @@ MultiCompared compareMulti(ft::FontRasterizer &rasterizer, std::uint16_t glyph, 
       .is_signed = true,
       .format = asset::PixelFormat::rgba32f,
       .flatten_tolerance_px = 0.005F,
-      .contour_direction = asset::ContourDirection::outer_area_positive,
+      .contour_direction = direction,
       .overlap_policy = asset::OverlapPolicy::reject,
       .limits = asset::defaultFieldLimits(),
       .backend_options = {},
@@ -298,7 +303,8 @@ void multiChannel(ft::FontRasterizer &rasterizer) {
         const std::string name = std::string("msdf ") + mode.label + " " + letter + " at " +
                                  std::to_string(static_cast<int>(em)) +
                                  (em != std::floor(em) ? ".5" : "") + " px";
-        const MultiCompared c = compareMulti(rasterizer, glyph, em, mode.correction, name);
+        const MultiCompared c = compareMulti(rasterizer, glyph, em, mode.correction,
+                                             asset::ContourDirection::outer_area_positive, name);
         if (!c.ran)
           continue;
         check(c.far_mismatches == 0, name + ": every mismatch is within 1 px of the boundary");
@@ -314,6 +320,177 @@ void multiChannel(ft::FontRasterizer &rasterizer) {
         std::printf("%s: %s: %zu of %zu pixels disagree, farthest %.3f px from the boundary\n",
                     test_name, name.c_str(), c.mismatches, c.pixels, c.farthest);
       }
+    }
+  }
+}
+
+// ---- The CFF font (#534)
+// --------------------------------------------------------------------------
+//
+// The same checks on the OpenType/CFF fixture: cubic outlines, a hole, CFF winding (outer
+// contour S < 0 in the contract, so ContourDirection::outer_area_negative).
+
+namespace cff = fx::cff;
+
+constexpr asset::ContourDirection cff_direction = asset::ContourDirection::outer_area_negative;
+
+struct Shape {
+  std::uint16_t glyph;
+  const char *label;
+};
+
+constexpr std::array<Shape, 4> cff_shapes{{{cff::glyph_a, "A"},
+                                           {cff::glyph_c, "C (cubic)"},
+                                           {cff::glyph_d, "D (hole)"},
+                                           {cff::glyph_g, "G (oval)"}}};
+
+void cffSdf(ft::FontRasterizer &rasterizer) {
+  // Pixel aligned glyphs: the binarized field equals the binarized coverage at every pixel.
+  for (const Shape &shape : {Shape{cff::glyph_a, "A"}, Shape{cff::glyph_e, "E (L)"},
+                             Shape{cff::glyph_f, "F (bar)"}, Shape{cff::glyph_d, "D (hole)"}}) {
+    for (const std::uint32_t pad : {0U, 2U}) {
+      const Compared c = compare(rasterizer, shape.glyph, 16.0F, pad, cff_direction,
+                                 std::string("CFF ") + shape.label + " at 16 px");
+      if (!c.ran) {
+        continue;
+      }
+      check(c.clear_mismatches == 0,
+            std::string("CFF ") + shape.label + ": every pixel with |s| > 0.75 agrees");
+      check(c.band_mismatches == 0 && c.band_pixels > 0,
+            std::string("CFF ") + shape.label +
+                ": pixel-aligned geometry, the binarized field equals the binarized coverage");
+    }
+  }
+  // Cubic glyphs: the clear pixels agree, a tenth of the edge band at most does not.
+  for (const Shape &shape : cff_shapes) {
+    if (shape.glyph == cff::glyph_a) {
+      continue;
+    }
+    for (const float em : {16.0F, 32.0F, 13.5F}) {
+      const std::string name = std::string("CFF ") + shape.label + " at " +
+                               std::to_string(static_cast<int>(em)) +
+                               (em != std::floor(em) ? ".5" : "") + " px";
+      const Compared c = compare(rasterizer, shape.glyph, em, 2, cff_direction, name);
+      if (!c.ran) {
+        continue;
+      }
+      check(c.clear_mismatches == 0, name + ": every pixel with |s| > 0.75 agrees");
+      check(c.band_mismatches * 10 <= c.band_pixels,
+            name + ": at most a tenth of the edge-band pixels binarize differently");
+      std::printf("%s: %s: %zu clear pixels, %zu band pixels, %zu band mismatches\n", test_name,
+                  name.c_str(), c.clear_pixels, c.band_pixels, c.band_mismatches);
+    }
+  }
+}
+
+void cffMultiChannel(ft::FontRasterizer &rasterizer) {
+  std::map<std::string, std::size_t> none_mismatches;
+  struct Mode {
+    asset::ErrorCorrection correction;
+    const char *label;
+  };
+  for (const Mode mode :
+       {Mode{asset::ErrorCorrection::none, "none"},
+        Mode{asset::ErrorCorrection::sign_fallback, "sign_fallback"},
+        Mode{asset::ErrorCorrection::interpolation_clash, "interpolation_clash"}}) {
+    for (const Shape &shape : cff_shapes) {
+      for (const float em : {16.0F, 32.0F, 13.5F}) {
+        const std::string name = std::string("CFF msdf ") + mode.label + " " + shape.label +
+                                 " at " + std::to_string(static_cast<int>(em)) +
+                                 (em != std::floor(em) ? ".5" : "") + " px";
+        const MultiCompared c =
+            compareMulti(rasterizer, shape.glyph, em, mode.correction, cff_direction, name);
+        if (!c.ran) {
+          continue;
+        }
+        check(c.far_mismatches == 0, name + ": every mismatch is within 1 px of the boundary");
+        // The oval at 16 px/em has 4 of 192 pixels (2.08%) that differ, all within 0.06 px of the
+        // boundary (centre sampling against area coverage): 4% is the bound.
+        check(c.mismatches * 25 <= c.pixels, name + ": at most 4% of the pixels disagree");
+        const std::string key = std::string(shape.label) + std::to_string(em);
+        if (mode.correction == asset::ErrorCorrection::none) {
+          none_mismatches[key] = c.mismatches;
+        } else {
+          check(c.mismatches <= none_mismatches[key], name + ": no more mismatches than none");
+        }
+        if (shape.glyph == cff::glyph_a && em == 16.0F) {
+          check(c.mismatches == 0,
+                name + ": A is pixel aligned: the binarised median equals the coverage");
+        }
+        std::printf("%s: %s: %zu of %zu pixels disagree, farthest %.3f px from the boundary\n",
+                    test_name, name.c_str(), c.mismatches, c.pixels, c.farthest);
+      }
+    }
+  }
+}
+
+// The pixels of one field of a glyph (empty if no field was generated), for the direction
+// comparison below.
+std::vector<std::byte> fieldPixels(ft::FontRasterizer &rasterizer, std::uint16_t glyph,
+                                   asset::GlyphRasterKind kind, asset::ContourDirection direction,
+                                   std::uint64_t &fallbacks) {
+  const auto outline =
+      rasterizer.outline(asset::GlyphId{glyph}, ft::OutlineOptions(asset::defaultOutlineLimits()));
+  if (!outline.has_value()) {
+    return {};
+  }
+  asset::FieldRequest request;
+  request.outline = &*outline;
+  request.units = rasterizer.face().units;
+  request.key = asset::GlyphKey{rasterizer.face().id, asset::GlyphId{glyph}};
+  request.kind = kind;
+  request.em_pixels = 16.0F;
+  request.range_px = 4.0F;
+  request.pad_px = 2;
+  request.edge_value = 0.5F;
+  request.is_signed = true;
+  request.format = kind == asset::GlyphRasterKind::sdf || kind == asset::GlyphRasterKind::psdf
+                       ? asset::PixelFormat::r32f
+                       : asset::PixelFormat::rgba32f;
+  request.flatten_tolerance_px = 0.005F;
+  request.contour_direction = direction;
+  request.overlap_policy = asset::OverlapPolicy::reject;
+  request.limits = asset::defaultFieldLimits();
+  if (kind != asset::GlyphRasterKind::sdf) {
+    request.corner_turn_rad = 0.1416F;
+  }
+  if (kind == asset::GlyphRasterKind::msdf || kind == asset::GlyphRasterKind::mtsdf) {
+    request.edge_coloring = asset::EdgeColoring::simple;
+    request.error_correction = asset::ErrorCorrection::none;
+  }
+  const auto result = asset::generateGlyphField(request);
+  if (!result.has_value() || !result->bitmap.has_value()) {
+    return {};
+  }
+  fallbacks = result->effective.contour_sign_fallbacks;
+  return result->bitmap->image.data;
+}
+
+// PR #537: when the per-contour fill-rule probe answers, the declared direction does not change a
+// byte. For CFF that means declaring the TrueType direction (the wrong one) gives the same field.
+void cffDirectionInvariance(ft::FontRasterizer &rasterizer) {
+  for (const Shape &shape : cff_shapes) {
+    for (const asset::GlyphRasterKind kind :
+         {asset::GlyphRasterKind::sdf, asset::GlyphRasterKind::psdf, asset::GlyphRasterKind::msdf,
+          asset::GlyphRasterKind::mtsdf}) {
+      std::uint64_t fallbacks_negative = 1;
+      std::uint64_t fallbacks_positive = 1;
+      std::uint64_t fallbacks_largest = 1;
+      const std::vector<std::byte> declared =
+          fieldPixels(rasterizer, shape.glyph, kind, asset::ContourDirection::outer_area_negative,
+                      fallbacks_negative);
+      const std::vector<std::byte> wrong =
+          fieldPixels(rasterizer, shape.glyph, kind, asset::ContourDirection::outer_area_positive,
+                      fallbacks_positive);
+      const std::vector<std::byte> largest =
+          fieldPixels(rasterizer, shape.glyph, kind, asset::ContourDirection::from_largest_contour,
+                      fallbacks_largest);
+      const std::string name =
+          std::string("CFF ") + shape.label + " kind " + std::to_string(static_cast<int>(kind));
+      check(!declared.empty() && declared == wrong && declared == largest,
+            name + ": the declared direction does not change the field bytes");
+      check(fallbacks_negative == 0 && fallbacks_positive == 0 && fallbacks_largest == 0,
+            name + ": the probe answered for every contour (no fallback to the declaration)");
     }
   }
 }
@@ -335,6 +512,18 @@ int main() {
   glyphA(*opened);
   glyphD(*opened);
   multiChannel(*opened);
+
+  const fx::Bytes cff_font = fx::buildCff();
+  source.identity = asset::makeSourceIdentity("fixture.otf");
+  source.bytes = fx::view(cff_font);
+  auto cff_opened = ft::FontRasterizer::open(source, options);
+  if (!cff_opened.has_value()) {
+    std::fprintf(stderr, "%s: assertion=FAIL: the CFF fixture does not open\n", test_name);
+    return EXIT_FAILURE;
+  }
+  cffSdf(*cff_opened);
+  cffMultiChannel(*cff_opened);
+  cffDirectionInvariance(*cff_opened);
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL: %d check(s) failed\n", test_name, failures);
     return EXIT_FAILURE;
