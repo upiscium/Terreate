@@ -12,3 +12,8 @@ The glyph atlas on the GPU (`planGlyphAtlasUpload`, `createGlyphAtlasImage`, `gl
 `glyphAtlasViewDescription`, `glyphAtlasSamplerDescription`, `checkGlyphAtlasSupport`, and the
 `GlyphAtlasGpu` convenience; #344 part 2) is described in
 [The GPU atlas](../architecture/asset_graphics_glyph.md).
+
+The baseline glyph shaders (offline SPIR-V: `glyphShaderSpirv`, `GlyphPushConstants`), the pipeline, descriptor and
+vertex-layout descriptions (`glyphPipelineDescription`, `glyphDescriptorSetLayoutDescription`, `glyphVertexLayout`), the
+descriptor write (`updateGlyphAtlasDescriptor`) and the draw recorder (`recordGlyphDraw`; #344 part 3) are described in
+[Shaders, descriptions and the draw helper](../architecture/asset_graphics_glyph.md).

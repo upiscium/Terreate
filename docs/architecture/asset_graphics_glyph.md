@@ -1,10 +1,11 @@
-# Glyph quads and the glyph atlas: from placed glyphs to the GPU (#344, parts 1 and 2)
+# Glyph quads, the glyph atlas and the glyph renderer: from placed glyphs to pixels (#344, parts 1 to 3)
 
 This page describes the Font Asset to Graphics glyph rendering of #344 (parent #203), in
 `Terreate::IntegrationAssetGraphics`. Part 1 (everything up to "The GPU atlas") is CPU-only: it turns an
 `asset::GlyphAtlas` and a list of already shaped glyph placements into a vector of fixed-layout
 instance records, creates no Vulkan object, records no command and needs no device. Part 2 ("The GPU
-atlas") uploads the atlas as an image.
+atlas") uploads the atlas as an image. Part 3 ("Shaders, descriptions and the draw helper") adds the baseline shaders, the pipeline
+descriptions and one validated draw recorder; the example is part 4.
 
 Part 1 headers (no Vulkan include in either):
 
@@ -29,8 +30,8 @@ ramp on screen.
   decision (pixels, colour) and not a property of a font; Asset stays free of drawing, and the shaper
   stays free of atlases.
 - *UI.* No widget tree, focus, input, clipping or sorting.
-- *Upload and drawing.* The GPU atlas is part 2 (see "The GPU atlas" below); no descriptor, pipeline,
-  shader or draw helper (part 3), no example (part 4). Nothing is uploaded implicitly: building
+- *Upload and drawing.* The GPU atlas is part 2 (see "The GPU atlas" below) and the shaders, pipeline descriptions and draw helper are part 3 (see "Shaders, descriptions and the draw helper"); no
+  example (part 4). Nothing is uploaded implicitly: building
   instances never touches the GPU.
 
 ## Conventions
@@ -271,17 +272,262 @@ reason. The gate is a lavapipe run; real-hardware coverage is tracked in #539.
 
 ### Not covered by part 2
 
-- The shader, descriptor set layout, pipeline and draw helper (part 3), the example (part 4).
+- The shader, descriptor set layout, pipeline and draw helper (part 3, now described below), the example (part 4).
 - Dynamic atlas growth, eviction or page reuse: the image is created once from a finished atlas.
-- The blend state for `premultiplied` colour glyphs (part 3).
+- The blend state for `premultiplied` colour glyphs (part 3: the shaders always output premultiplied colour, see "Blend state").
 - Real-hardware verification of the formats and filters (#539).
+
+
+## Shaders, descriptions and the draw helper (#344, part 3)
+
+Part 3 turns an uploaded atlas and a buffer of `GlyphInstance` records into pixels. It adds two headers (Vulkan
+allowed, the library still creates no pipeline and submits nothing):
+
+- `<terreate/integration/asset_graphics/glyph_shaders.hpp>`: `GlyphShader`, `glyphShaderSpirv`,
+  `glyphFragmentShaderFor`, the `GlyphPushConstants` block and the CPU reference of the shader maths.
+- `<terreate/integration/asset_graphics/glyph_render.hpp>`: the description helpers, the descriptor write,
+  `glyphInstanceBufferDescription` and the draw recorder `recordGlyphDraw`.
+
+What the application does, in order (the library does only the last step for you, and only as one
+recorder):
+
+1. `glyphShaderSpirv(shader)` -> `graphics::SpirvBinary::fromWords` -> `graphics::createShaderModule`: the vertex
+   module and the fragment module of `glyphFragmentShaderFor(atlas kind)`.
+2. `glyphDescriptorSetLayoutDescription()` -> `graphics::createDescriptorSetLayout`;
+   `glyphPipelineLayoutDescription()` -> `graphics::createPipelineLayout` with that set layout.
+3. `glyphPipelineDescription({color_format, depth_format})` (edit it if needed) ->
+   `graphics::createGraphicsPipeline(device, layout, vertex, fragment, description)`.
+4. A descriptor set from the application's pool, written once per atlas by `updateGlyphAtlasDescriptor`.
+5. Per frame, inside the application's own Dynamic Rendering scope with viewport and scissor set:
+   `recordGlyphDraw`.
+
+### The shaders and their kinds
+
+The GLSL is `integrations/asset-graphics/shaders/glyph.vert` and `glyph.frag`. There is one SPIR-V blob per
+variant (not specialization constants: each shader stays free of branches and each pipeline is a plain two-module
+`createGraphicsPipeline`): one vertex blob and five fragment blobs, selected by `glyphShaderSpirv(GlyphShader)`:
+
+| `GlyphShader` | atlas kind | what the fragment shader reads |
+| --- | --- | --- |
+| `fragment_coverage` | `coverage` | opacity = `texture().r` |
+| `fragment_sdf` | `sdf`, `psdf` (a pseudo distance field is read like a distance field) | distance = `.r` |
+| `fragment_msdf` | `msdf` | distance = `median(r, g, b)` |
+| `fragment_mtsdf` | `mtsdf` | the same as `msdf`: the baseline uses `median(r, g, b)` only; the true distance in `.a` (for outline and shadow effects) is a later change |
+| `fragment_color_bgra` | `color_bgra` | the texel's colour; the BGRA order is undone by the view's swizzle |
+
+`glyphFragmentShaderFor(kind)` gives the right one. The vertex shader is the same for every kind. Entry point
+`main` (`glyph_shader_entry_point`).
+
+**Vertex shader.** The instance attributes are `position`, `size`, `uv` (`u0, v0, u1, v1`), `color` (R8G8B8A8_UNORM)
+and `page`. The quad is a 4-vertex triangle strip made from `gl_VertexIndex`: `corner = (i & 1, i >> 1)`, so
+`pixel = position + corner * size` and `uv = mix(uv.xy, uv.zw, corner)`. A pixel becomes NDC by
+`ndc = px * (2 / viewport) - 1`: pixel `(0, 0)` is the top-left corner of the render area, y grows down, which is
+Vulkan's own NDC orientation, so there is no flip. `uv` is interpolated, `page` and `color` are `flat`.
+
+**Fragment shaders.** The atlas is a `sampler2DArray` (set 0, binding 0) read at `(uv, page)`. The OUTPUT IS ALWAYS
+PREMULTIPLIED: `vec4(rgb * a, a)` with `rgb` the instance colour (passed through, no conversion) and
+`a = opacity * colour.a`. For `color_bgra` the texel is premultiplied in the shader when
+`GlyphAtlasParams::premultiplied` is false, then multiplied by the premultiplied instance colour
+(`rgb = texel.rgb * colour.rgb * colour.a`, `a = texel.a * colour.a`): a white opaque instance colour leaves the
+texel unchanged and any other colour tints it. If the atlas image is an sRGB view the sampler decodes to linear and
+the shader does not convert again: choose the render target format accordingly.
+
+### The screen pixel range and the factor 2
+
+A distance field stores `v = clamp(edge_value + d / (2 * range_px), 0, 1)` for a signed distance `d` in bake
+pixels (positive inside), so the 0..1 ramp is `px_range = 2 * range_px` bake pixels wide (`GlyphAtlasParams::px_range`).
+The fragment shader computes, for distance kinds,
+
+```
+unitRange     = px_range / vec2(page_w, page_h)                  (ramp width in uv units)
+screenTexSize = 1.0 / fwidth(uv)                                  (pixels per uv unit)
+screenPxRange = max(0.5 * dot(unitRange, screenTexSize), 1.0)
+opacity       = clamp((sd - edge_value) * screenPxRange + 0.5, 0.0, 1.0)
+```
+
+with `sd = r` (sdf, psdf) or `median(r, g, b)`. For a quad drawn at scale `k` of the bake size, one uv unit spans
+`(page_w * k, page_h * k)` pixels, so `dot(unitRange, screenTexSize) = 2 * px_range * k` (two components) and
+`screenPxRange = px_range * k`: the `0.5` cancels the two components of the dot product, and the factor 2 of
+`px_range = 2 * range_px` is the one of the CPU function `screenPxRange(df, draw_em)` of part 1 (which is not
+clamped; the shader clamps to at least one pixel so the anti-aliasing never gets sharper than that). The test
+`integration.asset_graphics.glyph_shaders` evaluates the shader's formula on the CPU (`glyphScreenPxRange`,
+`glyphFieldOpacity`, `glyphMedian` are public reference functions in the same order of float operations) for
+non-square pages and six scales and compares it with `screenPxRange`.
+
+### Blend state
+
+The shaders output premultiplied colour, so the pipeline blends `src = ONE`, `dst = ONE_MINUS_SRC_ALPHA` for colour
+AND alpha, operation `ADD`, write mask RGBA (`glyphBlendAttachmentState()`, used by `glyphPipelineDescription`). Over
+a cleared transparent target the result is premultiplied; over an opaque background it is the usual "over" blend.
+
+### Push constants
+
+One range, stages vertex and fragment, offset 0, 28 bytes (`glyphPushConstantRanges()`), the C++ struct
+`GlyphPushConstants` (static assertions on every offset and the size), which the vertex and fragment GLSL blocks
+match under the std430-like push-constant rules:
+
+| member | type | offset | meaning |
+| --- | --- | --- | --- |
+| `viewport_px` | 2 x float | 0 | the render area in pixels, the divisor of the NDC mapping |
+| `px_range` | float | 8 | `GlyphAtlasParams::px_range` (`2 * range_px`) |
+| `edge_value` | float | 12 | `GlyphAtlasParams::edge_value` |
+| `page_w` | float | 16 | page width in texels |
+| `page_h` | float | 20 | page height in texels |
+| `premultiplied` | uint32 | 24 | 0 or 1; only `color_bgra` reads it |
+
+The task description listed the first five members; `premultiplied` is added because the colour shader needs to
+know whether the pages are premultiplied (`GlyphAtlasParams::premultiplied`) and a second colour blob per alpha mode
+would double the blobs for one bit. 28 bytes is far below the 128 bytes every device guarantees. The test checks
+that the member offsets decorated in every blob equal `offsetof`.
+
+### The descriptor and the vertex layout
+
+- Descriptor set layout (`glyphDescriptorSetLayoutDescription()`): set 0, binding 0 (`glyph_atlas_descriptor_binding`),
+  `COMBINED_IMAGE_SAMPLER`, count 1, fragment stage. The immutable-sampler option is not used: the layout description
+  has none, and the sampler comes from `GlyphAtlasGpu` (made by `glyphAtlasSamplerDescription`), so one set layout
+  serves every atlas. `glyphAtlasDescriptorWrite(image, view, sampler)` and `updateGlyphAtlasDescriptor(device, layout,
+  set, GlyphAtlasGpu)` write image view, sampler and layout `SHADER_READ_ONLY_OPTIMAL` through
+  `graphics::combinedImageSamplerWrite` and `graphics::updateDescriptorSet`.
+- Vertex layout (`glyphVertexLayout()`, built with `graphics::vertexLayout` and `vertexAttribute<&GlyphInstance::member>`,
+  so the offsets cannot drift from the struct): binding 0, stride 40, `eInstance` rate; location 0 `position`
+  `R32G32_SFLOAT` at 0, 1 `size` `R32G32_SFLOAT` at 8, 2 `uv` `R32G32B32A32_SFLOAT` at 16, 3 `color` `R8G8B8A8_UNORM` at
+  32, 4 `page` `R32_UINT` at 36.
+- `glyphPipelineDescription({color_format, depth_format})` returns a partly filled
+  `graphics::GraphicsPipelineDescription`: entry points `main`, the vertex layout applied, `TRIANGLE_STRIP` without
+  primitive restart, no culling, no depth test or write (`depth_format` only declares the attachment so the pipeline
+  is compatible with a scope that has one), one colour attachment of `color_format` with the blend state above. An
+  undefined `color_format` is `GlyphRenderError::invalid_request`. The shader modules, the pipeline layout and the
+  pipeline cache are not part of `GraphicsPipelineDescription` in this API: they are arguments of
+  `createGraphicsPipeline`. Viewport and scissor are dynamic in every Graphics pipeline.
+
+### The draw helper contract
+
+`recordGlyphDraw(device, command, scope, GlyphDrawParams)` takes a `GlyphDrawParams` (borrowed pointers to the
+pipeline, pipeline layout, descriptor set and instance buffer; `instance_offset`, `instance_count`, the atlas's
+`GlyphAtlasParams`, `viewport_px`) and the application's active `graphics::RenderingScope` (the Graphics draw recorder
+needs one; it is a separate argument rather than a member because it is move-only). It records, in order, and nothing
+else: `recordBindPipeline` (stateful), `recordBindDescriptorSets` (set 0), `recordPushConstants`
+(`GlyphPushConstants`, vertex and fragment), `recordBindVertexBuffers` (binding 0 at `instance_offset`) and
+`recordDraw(4, instance_count, 0, 0)` through the stateful `GraphicsBindingState` (a local value that lives for the
+call), so the bound pipeline's vertex input and the bound buffer are checked against the draw. Before any command
+it runs `validateGlyphDraw`: non-null and valid resources (`null_resource`), a finite positive viewport
+(`invalid_viewport`), usable atlas numbers (`invalid_atlas_params`), `eVertexBuffer` usage
+(`instance_buffer_usage`), an offset multiple of 4 (`misaligned_instance_offset`),
+`offset + instance_count * 40 <= buffer size` without overflow (`instance_range_out_of_bounds`) and the pipeline's
+effective vertex input equal to `glyphVertexLayout()` (`pipeline_vertex_input_mismatch`). An `instance_count` of 0
+records nothing and succeeds. `validateGlyphInstanceRange` is the pure part (usable without a device).
+
+It owns nothing and keeps no state. It never begins or ends rendering, sets no viewport or scissor, records no
+barrier, and never submits or waits: the application calls it inside its own scope after setting the viewport and
+scissor, with the atlas image in `SHADER_READ_ONLY_OPTIMAL` and the instance data visible to the vertex input. The
+state it leaves bound is the application's to account for. A failure of a recorder after validation (inconsistent
+arguments, for example a layout that does not match the pipeline) leaves the earlier commands recorded and the
+command buffer should not be submitted.
+
+### Instance buffers and the dynamic text recipe
+
+`glyphInstanceBufferDescription(count, intent)` gives a `graphics::BufferDescription` of `count * 40` bytes with
+`eVertexBuffer | eTransferDst` usage and the memory of a `graphics::BufferMemoryIntent` (`device_local` for text uploaded
+once, `host_sequential_write` for text rewritten every frame). There is no growth or owner type: for dynamic text use a
+`graphics::TransientBufferPool`, whose lifecycle the application already drives:
+
+1. Once: `createTransientBufferPool(allocator, {})` and the description for the largest frame
+   (`glyphInstanceBufferDescription(max_glyphs, host_sequential_write)`).
+2. Per frame: `lease = pool.acquire(description)`; `buildGlyphInstances(...)` into a vector; map the lease's buffer
+   once (`buffer->map()` when `!buffer->mapped()`), `memcpy` the instances, `flush()`.
+3. Draw: `recordGlyphDraw` with `instance_buffer = lease.buffer()`, `instance_count = instances.size()`.
+4. Submit with a fence (`graphics::submitFenced`), keep the fence alive as long as its receipt is polled, then
+   `pool.release(lease, {receipt})` and, a frame or more later, `pool.collect(generation)`: the buffer becomes free
+   when the receipt has completed and the next `acquire` serves it again.
+
+The test `integration.asset_graphics.glyph_render` runs exactly this for three frames (one buffer created, reused
+for the other two).
+
+### SPIR-V, regeneration and the drift check
+
+The SPIR-V is made offline and embedded in the private source `integrations/asset-graphics/src/glyph_spirv.cpp`
+(the large arrays are not in a public header). Regenerate with
+
+```
+nix develop --command integrations/asset-graphics/shaders/make_glyph_spirv.sh
+```
+
+which runs `glslangValidator -V -g0 --target-env vulkan1.3` once per variant (`-S vert`, and `-S frag -DGLYPH_COVERAGE` /
+`GLYPH_SDF` / `GLYPH_MSDF` / `GLYPH_MTSDF` / `GLYPH_COLOR_BGRA`), validates every blob with
+`spirv-val --target-env vulkan1.3` and writes the file with the tool versions and the SHA-256 of `glyph.vert` and
+`glyph.frag` in its header comment (this repository's blobs: glslang 16.3.0, SPIRV-Tools v2026.2). A different glslang
+version may give different words for the same GLSL; the golden hashes of `glyph_shaders` then change with it. The CTest
+`integration.asset_graphics.glyph_shader_drift` (a CMake script, no shader compiler needed) compares the recorded
+SHA-256 with the two GLSL files and fails when a GLSL file changed without regeneration. The CPU test
+`integration.asset_graphics.glyph_shaders` validates every blob (magic number, instruction stream, only the `Shader`
+capability, exactly one entry point `main` of the right stage, the push-constant member offsets) and pins the words
+with a golden FNV-1a hash.
+
+The GLSL files are NOT installed: the installed library carries the SPIR-V, and a consumer that wants its own shader
+takes the GLSL from the source tree as a starting point (the vertex layout, descriptor set, push-constant block and
+blend state above are the contract), compiles it with its own tools and builds the pipeline from
+`glyphPipelineDescription` (edit the entry points or the description as needed), or replaces only the fragment shader.
+`GlyphPushConstants`, `glyphScreenPxRange`, `glyphFieldOpacity` and `glyphMedian` are public so that a custom shader can
+be checked against the baseline.
+
+### Errors
+
+`GlyphRenderError` (category `terreate.integration.asset_graphics.glyph_render`): `invalid_request` (an undefined
+colour format, a zero count for a buffer description), `null_resource`, `invalid_viewport`, `invalid_atlas_params`,
+`instance_range_out_of_bounds`, `instance_buffer_usage`, `misaligned_instance_offset`, `pipeline_vertex_input_mismatch`,
+`size_overflow`. The errors of the Graphics recorders are returned unchanged.
+
+### Verification of part 3
+
+- `integration.asset_graphics.glyph_shaders` (CPU): the blobs, the description helpers (bindings, ranges, attributes and
+  offsets against `offsetof`, the blend state, the Graphics validation of the pipeline description), the formula agreement
+  and the argument checks that need no device.
+- `integration.asset_graphics.glyph_shader_drift` (CMake script): the GLSL against the recorded SHA-256.
+- `integration.asset_graphics.glyph_render` (GPU, every usable device, validation layer silent, SKIP with the reason
+  without dynamic rendering): hand-built atlases (an analytic disc on page 0 and rounded square on page 1, packed by hand,
+  uploaded with part 2's path) for coverage (1:1), sdf, msdf (three different channel fields, so the median is the
+  middle one), mtsdf (a different alpha field the shader must not read), `color_bgra` straight and premultiplied (R and B
+  differ, so the swizzle is visible) at draw scales 0.5, 1 and 2, each compared with a CPU reference of the same maths
+  (bilinear fetch, `screenPxRange`, the ramp, premultiplied output, the blend equation, 8-bit quantization) into a 64 x 64
+  `R8G8B8A8_UNORM` target, with structural checks (an interior pixel has exactly the instance colour, an exterior pixel is
+  untouched), a negative control (the reference with the quads moved one pixel must differ far above the tolerance), a blend
+  over an opaque background, `recordGlyphDraw` with refused arguments and an accepted zero count, and the dynamic text
+  recipe over three frames.
+- `integration.asset_graphics.glyph_render_freetype` (GPU, with the FreeType Adapter): the fixture glyph A as coverage (1:1)
+  and as a generated r8 field (k = 1 and 2).
+
+**Measured differences from the CPU reference, in 1/255 (PROVISIONAL, the thresholds keep a margin; real hardware is
+#539).** Per case the test prints `measure device=... case=... max=... mean=...`:
+
+| device | coverage 1:1 | sdf, msdf, mtsdf k=0.5 / 1 / 2 | colour k=0.5 / 1 / 2 | blend | dynamic text | FreeType A (cov / sdf k=1 / sdf k=2) |
+| --- | --- | --- | --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4080 (max) | 0 | 1 / 1 / 1 | 1 / 1 / 1 | 1 | 1 | 0 / 1 / 1 |
+| lavapipe (LLVM 21.1.8, max) | 0 | 3 / 1 / 8 | 1 / 0 / 1 | 1 | 3 | 0 / 0 / 4 |
+
+The means are at most 0.11 in every case (NVIDIA at most 0.04). Thresholds: 1:1 coverage max 1, colour glyphs max 3,
+everything drawn through the distance ramp max 12, mean 0.25. The distance ramp multiplies a one-LSB texture
+filtering difference by `screenPxRange` (4, 8 and 16 at k = 0.5, 1 and 2), which is why the difference of lavapipe, which
+appears to filter 8-bit texels at low precision, grows with the draw scale and the threshold for fields is wider
+than for colour. Only two devices were measured (lavapipe and one NVIDIA GPU).
+
+### Not covered by part 3
+
+- The example (part 4: `examples/text`, the release-verification additions).
+- Outline, shadow and glow effects from the true distance in the alpha of an `mtsdf` atlas (a later change; the baseline
+  reads `median(r, g, b)` only).
+- 3D or world-space transforms, text on curves, rotation of the quads (the quads are axis-aligned pixel rectangles, y down).
+- Subpixel (LCD) rendering, gamma-correct blending of coverage glyphs and sRGB target handling beyond what the format
+  of the target does.
+- Sorting, batching, clipping, atlases that grow or evict, and any frame loop: the application owns them.
+- Hardware verification on real devices other than the two measured, and conformance of `fwidth` derivatives across
+  vendors (#539).
 
 ## What is not covered
 
-- The descriptor, pipeline, shader and draw helper (part 3) and the
-  example (part 4) are later parts of #344; see "The GPU atlas" for what part 2 leaves out.
+- The example and the release-verification additions (part 4) are a later part of #344. What parts 2 and 3 leave out is listed in
+  "Not covered by part 2" and "Not covered by part 3".
 - Shaping, bidirectional text, line layout and font fallback (#301 and the application).
 - Colour handling: the instance colour is not converted; `color_bgra` glyphs are indexed and placed like
-  coverage glyphs, their pixel interpretation belongs to the upload and shader parts.
+  coverage glyphs, their pixel interpretation is the upload (part 2) and the shaders (part 3).
 - `GlyphInstanceError` has no `kind_mismatch`: the kind of every glyph is that of the atlas, and
   `asset::validate(GlyphAtlas)` already refuses an entry of another kind.

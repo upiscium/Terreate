@@ -2648,6 +2648,23 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       set_tests_properties(integration.asset_graphics.glyph_freetype PROPERTIES
         PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.glyph_freetype: glyph_freetype=PASS"
         FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+      # #344 part 3: the same fixture glyph drawn on a GPU (needs the FreeType Adapter and, like
+      # glyph_render, the validation layer and a device; SKIP, never PASS, without dynamic rendering).
+      add_executable(terreate_integration_asset_graphics_glyph_render_freetype_tests
+        tests/test_integration_asset_graphics_glyph_render_freetype.cpp)
+      target_link_libraries(terreate_integration_asset_graphics_glyph_render_freetype_tests PRIVATE
+        Terreate::IntegrationAssetGraphics Terreate::AdapterAssetFreetype)
+      terreate_configure_target(terreate_integration_asset_graphics_glyph_render_freetype_tests)
+      add_test(NAME integration.asset_graphics.glyph_render_freetype
+        COMMAND terreate_integration_asset_graphics_glyph_render_freetype_tests)
+      set_tests_properties(integration.asset_graphics.glyph_render_freetype PROPERTIES
+        PASS_REGULAR_EXPRESSION
+          "integration\\.asset_graphics\\.glyph_render_freetype: glyph_render_freetype=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION
+          "integration\\.asset_graphics\\.glyph_render_freetype: glyph_render_freetype=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
     endif()
 
     # #344 part 2: the glyph atlas becomes ONE array image. The plan test is CPU only (every
@@ -2679,6 +2696,46 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=PASS validation-layer=PASS"
       SKIP_REGULAR_EXPRESSION
         "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #344 part 3: the baseline glyph shaders (offline SPIR-V) and the description and draw helpers.
+    # The shaders test is CPU only (every blob validated and pinned by a golden hash, the
+    # description helpers, the shader formulas against the CPU function, the draw arguments that
+    # need no device); the drift test compares the GLSL SHA-256 recorded in src/glyph_spirv.cpp
+    # with the GLSL files and needs no shader compiler; the GPU tests draw offscreen and read back.
+    add_executable(terreate_integration_asset_graphics_glyph_shaders_tests
+      tests/test_integration_asset_graphics_glyph_shaders.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_glyph_shaders_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_glyph_shaders_tests)
+    add_test(NAME integration.asset_graphics.glyph_shaders
+      COMMAND terreate_integration_asset_graphics_glyph_shaders_tests)
+    set_tests_properties(integration.asset_graphics.glyph_shaders PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_shaders: glyph_shaders=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    add_test(NAME integration.asset_graphics.glyph_shader_drift
+      COMMAND ${CMAKE_COMMAND}
+        -DTERREATE_GLYPH_ASSET_GRAPHICS_DIR=${PROJECT_SOURCE_DIR}/integrations/asset-graphics
+        -P ${PROJECT_SOURCE_DIR}/integrations/asset-graphics/shaders/check_glyph_spirv.cmake)
+    set_tests_properties(integration.asset_graphics.glyph_shader_drift PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_shader_drift: glyph_shader_drift=PASS")
+
+    add_executable(terreate_integration_asset_graphics_glyph_render_tests
+      tests/test_integration_asset_graphics_glyph_render.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_glyph_render_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_glyph_render_tests)
+    add_test(NAME integration.asset_graphics.glyph_render
+      COMMAND terreate_integration_asset_graphics_glyph_render_tests)
+    set_tests_properties(integration.asset_graphics.glyph_render PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_render: glyph_render=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_render: glyph_render=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
