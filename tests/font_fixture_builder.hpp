@@ -38,6 +38,47 @@
 //   All off-curve points of 'D' lie such that the curve extrema coincide with on-curve points, so
 //   the control-point bbox equals the true bbox.
 //
+// ---- The OpenType/CFF font (buildCff, #534)
+// --------------------------------------------------------- A second font, 'OTTO', nine glyphs with
+// cubic outlines (see namespace cff for the geometry). Tables: head, hhea, maxp (version 0.5),
+// hmtx, cmap (format 4), name, post (format 3), OS/2 (version 4) and 'CFF ' = Header, Name INDEX,
+// Top DICT INDEX (Notice, FontBBox, charset, CharStrings, Private), String INDEX, Global Subr INDEX
+// (empty), charset (format 0), CharStrings INDEX, Private DICT (defaultWidthX, nominalWidthX). Type
+// 2 operators used: hstem, vstem, rmoveto, hmoveto, vmoveto, rlineto, hlineto, rrcurveto,
+// endchar; numbers in all four encodings
+// (-107..107, 108..1131, -1131..-108, 16-bit). No hintmask, no subroutine, no flex, no
+// hhcurveto/vvcurveto.
+// What FreeType's CFF driver REQUIRES (probe as for TrueType: FT_New_Memory_Face, FT_Load_Glyph
+// with NO_SCALE|NO_HINTING, one table or CFF piece dropped at a time; FreeType 2.14.3):
+//   Mandatory: hhea (open fails, error 143), hmtx (147), 'CFF ' (142, Table_Missing). Inside the
+//   CFF table: the Top DICT's CharStrings offset. TrueType tables under the 'OTTO' signature fail
+//   (142, no 'CFF '), and a CFF table under the 0x00010000 signature fails (error 2).
+//   NOT required: head (!), maxp, cmap, name, post, OS/2, the Top DICT's charset and Private, any
+//   hstem / vstem. What each missing piece changes:
+//     head  : the face still opens, as a bare CFF: units_per_EM 1000 (no FontMatrix), ascender 768
+//             and descender 0 (the CFF FontBBox), the family from the CFF Name INDEX, no PostScript
+//             name. An OTF without head is not a font anyone should ship.
+//     maxp  : the glyph count is the CharStrings INDEX count.
+//     cmap  : FreeType builds a Unicode character map from the charset's glyph names (space,
+//             A..G here, and U+00A0 for the glyph named `space`); a TrueType font without cmap has
+//             no map. Without both cmap and charset (ISOAdobe: glyph i is SID i) A is not mapped.
+//     name  : no family, style or PostScript name (the Name INDEX is not used for an sfnt OTF).
+//     post  : underline position and thickness 0. OS/2: no cap height or x height.
+//     charset operator absent: the predefined ISOAdobe charset. Private absent: no default or
+//             nominal width; the advances come from hmtx, so nothing observable changes.
+//   Not probed: the four INDEXes after the header are read in sequence, so none can be left out.
+// Reported for this fixture: units_per_EM 1024, ascender 880, descender -240, height 1210,
+//   underline_position -125 (post -100 minus thickness/2), underline_thickness 50, num_glyphs 9,
+//   num_faces 1, face_flags 0x219 (scalable, sfnt, horizontal, glyph names; no HINTER flag, which
+//   the TrueType face has: 0x819), FT_Get_Font_Format "CFF", two character maps (the cmap and an
+//   Adobe custom one). Every FreeType outline of the CFF font has FT_OUTLINE_REVERSE_FILL and
+//   HIGH_PRECISION (flags 0x104); the TrueType outlines have none.
+//   Glyph points: all points of a contour are on-curve or cubic controls; a contour that ends at
+//   its start (the oval 'G') loses the repeated point: 12 FreeType points for 13 contract points.
+// FreeType 2.14.3 against 2.13.3 (Debian 13): no difference found; the CFF bitmaps (hashes logged
+// by the test) and every assertion are the same on both. The probes above were run on 2.14.3 and
+// are asserted by the tests on both releases.
+//
 // Checksums: every table checksum is the sum of its big-endian uint32 words (zero padded);
 // head.checkSumAdjustment = 0xB1B0AFBA - checksum(whole file) computed with the adjustment
 // field set to 0 (head's directory checksum is also computed with it set to 0).
@@ -51,6 +92,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace terreate::tests::fontfixture {
@@ -436,28 +478,39 @@ struct DirEntry {
 }
 
 // ---- individual tables ------------------------------------------------------------------------
-[[nodiscard]] inline Bytes buildHead(const Options &options) {
+// The head table; the font box and the loca format differ between the TrueType and the CFF font.
+struct HeadParams {
+  std::uint16_t flags;
+  bool long_loca;
+  std::array<std::int16_t, 4> box; // xMin, yMin, xMax, yMax
+};
+
+[[nodiscard]] inline Bytes buildHeadOf(const HeadParams &params) {
   Bytes t;
   put32(t, 0x00010000U); // version
   put32(t, 0x00010000U); // fontRevision 1.0
   put32(t, 0);           // checkSumAdjustment (patched later)
   put32(t, 0x5F0F3CF5U); // magicNumber
-  put16(t, options.head_flags);
+  put16(t, params.flags);
   put16(t, units_per_em);
   put32(t, 0); // created (high)
   put32(t, 0); // created (low)
   put32(t, 0); // modified (high)
   put32(t, 0); // modified (low)
-  put16s(t, font_x_min);
-  put16s(t, font_y_min);
-  put16s(t, font_x_max);
-  put16s(t, font_y_max);
+  for (const std::int16_t value : params.box) {
+    put16s(t, value);
+  }
   put16(t, 0);  // macStyle
   put16(t, 8);  // lowestRecPPEM
   put16s(t, 2); // fontDirectionHint
-  put16(t, options.long_loca ? 1U : 0U);
+  put16(t, params.long_loca ? 1U : 0U);
   put16(t, 0); // glyphDataFormat
   return t;
+}
+
+[[nodiscard]] inline Bytes buildHead(const Options &options) {
+  return buildHeadOf(
+      {options.head_flags, options.long_loca, {font_x_min, font_y_min, font_x_max, font_y_max}});
 }
 
 [[nodiscard]] inline Bytes buildHhea(const Options &options) {
@@ -534,8 +587,8 @@ struct DirEntry {
   return t;
 }
 
-// Format 4, platform 3 / encoding 1: U+0020 -> 1, U+0041..U+0045 -> 2..6.
-[[nodiscard]] inline Bytes buildCmap() {
+// Format 4, platform 3 / encoding 1: U+0020 -> 1, U+0041..`last_codepoint` -> 2.. (three segments).
+[[nodiscard]] inline Bytes buildCmap(std::uint32_t last_codepoint = codepoint_e) {
   Bytes t;
   put16(t, 0);  // version
   put16(t, 1);  // numTables
@@ -551,7 +604,7 @@ struct DirEntry {
   put16(t, 1);                  // entrySelector
   put16(t, 2);                  // rangeShift = segCountX2 - searchRange
   put16(t, codepoint_space);    // endCode
-  put16(t, codepoint_e);
+  put16(t, last_codepoint);
   put16(t, 0xFFFFU);
   put16(t, 0);               // reservedPad
   put16(t, codepoint_space); // startCode
@@ -654,11 +707,15 @@ inline void putUtf16be(Bytes &out, std::string_view s) {
   return t;
 }
 
-[[nodiscard]] inline Bytes buildOs2() {
-  constexpr int avg_width = (6 * advance_letter + advance_space) / 7;
+struct Os2Params {
+  std::uint32_t last_codepoint = codepoint_e;
+  int avg_width = (6 * advance_letter + advance_space) / 7;
+};
+
+[[nodiscard]] inline Bytes buildOs2(const Os2Params &params = {}) {
   Bytes t;
   put16(t, 4); // version
-  put16s(t, avg_width);
+  put16s(t, params.avg_width);
   put16(t, 400);  // usWeightClass
   put16(t, 5);    // usWidthClass
   put16(t, 0);    // fsType
@@ -683,7 +740,7 @@ inline void putUtf16be(Bytes &out, std::string_view s) {
   putTag(t, "TRRT");                                // achVendID
   put16(t, 0x0040U);                                // fsSelection: REGULAR
   put16(t, codepoint_space);                        // usFirstCharIndex
-  put16(t, codepoint_e);                            // usLastCharIndex
+  put16(t, params.last_codepoint);                  // usLastCharIndex
   put16s(t, ascender);                              // sTypoAscender
   put16s(t, descender);                             // sTypoDescender
   put16s(t, line_gap);                              // sTypoLineGap
@@ -725,12 +782,16 @@ inline void putUtf16be(Bytes &out, std::string_view s) {
 }
 
 // sfnt header + sorted table directory.
-inline void writeDirectory(Bytes &out, std::vector<DirEntry> entries) {
+inline constexpr std::uint32_t sfnt_version_truetype = 0x00010000U;
+inline constexpr std::uint32_t sfnt_version_cff = 0x4F54544FU; // 'OTTO'
+
+inline void writeDirectory(Bytes &out, std::vector<DirEntry> entries,
+                           std::uint32_t sfnt_version = sfnt_version_truetype) {
   std::ranges::sort(entries, {}, &DirEntry::tag);
   const auto n = static_cast<std::uint32_t>(entries.size());
   const std::uint32_t entry_selector = n == 0 ? 0U : floorLog2(n);
   const std::uint32_t search_range = n == 0 ? 0U : 16U << entry_selector;
-  put32(out, 0x00010000U);
+  put32(out, sfnt_version);
   put16(out, n);
   put16(out, search_range);
   put16(out, entry_selector);
@@ -767,7 +828,505 @@ inline void patchChecksumAdjustment(Bytes &file, const std::vector<DirEntry> &en
 
 } // namespace detail
 
+// ---- The CFF (OpenType, 'OTTO') font: geometry and options
+// ----------------------------------------
+//
+// A second, independent font: nine glyphs with cubic outlines in Type 2 charstrings. The font units
+// are the same 1024 as the TrueType font (head.unitsPerEm; the CFF has no FontMatrix, so FreeType
+// takes the head value), so 64 font units are one pixel at 16 px/em and the rectangle 'A' has the
+// geometry of the TrueType 'A'. Coordinates are font units, y up. CFF winding: an OUTER contour is
+// counter-clockwise (S > 0 in this y-up plane), a hole clockwise (the TrueType font is the other
+// way). A point with on_curve == false is a cubic control point (always two in a row).
+namespace cff {
+
+inline constexpr std::uint16_t glyph_count = 9;
+inline constexpr std::uint16_t glyph_notdef = 0;
+inline constexpr std::uint16_t glyph_space = 1;
+inline constexpr std::uint16_t glyph_a = 2; // rectangle, hmoveto + hlineto/vlineto
+inline constexpr std::uint16_t glyph_b = 3; // triangle, rmoveto + rlineto
+inline constexpr std::uint16_t glyph_c = 4; // two cubic segments (rrcurveto) and two lines
+inline constexpr std::uint16_t glyph_d = 5; // outer box and a hole
+inline constexpr std::uint16_t glyph_e = 6; // L shape with hstem / vstem, alternating h/vlineto
+inline constexpr std::uint16_t glyph_f = 7; // vmoveto with a width, 16-bit numbers
+inline constexpr std::uint16_t glyph_g = 8; // an oval of four cubics that ends at its start
+
+inline constexpr std::uint32_t codepoint_f = 0x46;
+inline constexpr std::uint32_t codepoint_g = 0x47;
+
+inline constexpr std::uint16_t advance_f = 1408;
+inline constexpr std::array<std::uint16_t, glyph_count> glyph_advance_widths{
+    advance_notdef, advance_space,  advance_letter, advance_letter, advance_letter,
+    advance_letter, advance_letter, advance_f,      advance_letter};
+// Private DICT: a glyph whose advance is the default has no width operand in its charstring; any
+// other advance is written as (advance - nominal) in front of its first stack-clearing operator.
+inline constexpr int default_width_x = 1024;
+inline constexpr int nominal_width_x = 1000;
+
+// .notdef: one box (no counter), x 128..896, y 0..768.
+inline constexpr std::array<Point, 4> notdef_contour{
+    {{128, 0, true}, {896, 0, true}, {896, 768, true}, {128, 768, true}}};
+// 'A': x 128..640, y 0..768 (8 x 12 px at 16 px/em). The TrueType 'A' read backwards from its
+// start.
+inline constexpr std::array<Point, 4> a_contour{
+    {{128, 0, true}, {640, 0, true}, {640, 768, true}, {128, 768, true}}};
+// 'B': a triangle (128,0) (768,0) (128,768), the TrueType triangle mirrored in direction.
+inline constexpr std::array<Point, 3> b_contour{{{128, 0, true}, {768, 0, true}, {128, 768, true}}};
+// 'C': (128,0) line (512,0), cubic [(653,0) (768,172)] to (768,384), cubic [(768,596) (653,768)] to
+// (512,768), line (128,768), implicit closing line to (128,0). The curve is a quarter-ellipse pair
+// (radius 256 in x, 384 in y, control offsets 141 and 212 = 0.5523 of the radii), so the extrema
+// are the on-curve points and the control-point box is the true box.
+inline constexpr std::array<Point, 9> c_contour{{{128, 0, true},
+                                                 {512, 0, true},
+                                                 {653, 0, false},
+                                                 {768, 172, false},
+                                                 {768, 384, true},
+                                                 {768, 596, false},
+                                                 {653, 768, false},
+                                                 {512, 768, true},
+                                                 {128, 768, true}}};
+// 'D': an outer box x 128..896, y 0..768 (counter-clockwise) and a hole x 192..832, y 64..704
+// (clockwise).
+inline constexpr std::array<Point, 4> d_outer{
+    {{128, 0, true}, {896, 0, true}, {896, 768, true}, {128, 768, true}}};
+inline constexpr std::array<Point, 4> d_hole{
+    {{192, 64, true}, {192, 704, true}, {832, 704, true}, {832, 64, true}}};
+// 'E': an L shape: (128,0) (640,0) (640,256) (384,256) (384,768) (128,768); stems y 0..256 and
+// x 128..384.
+inline constexpr std::array<Point, 6> e_contour{{{128, 0, true},
+                                                 {640, 0, true},
+                                                 {640, 256, true},
+                                                 {384, 256, true},
+                                                 {384, 768, true},
+                                                 {128, 768, true}}};
+// 'F': a wide bar x 0..1280, y 128..384, advance 1408 (an explicit width operand; 1280 needs the
+// 16-bit number encoding). 1280 / 64 = 20 px and 256 / 64 = 4 px at 16 px/em.
+inline constexpr std::array<Point, 4> f_contour{
+    {{0, 128, true}, {1280, 128, true}, {1280, 384, true}, {0, 384, true}}};
+// 'G': an oval, four cubics; the last one ends at the first point. x 256..768, y 0..768.
+inline constexpr std::array<Point, 13> g_contour{{{768, 384, true},
+                                                  {768, 596, false},
+                                                  {653, 768, false},
+                                                  {512, 768, true},
+                                                  {371, 768, false},
+                                                  {256, 596, false},
+                                                  {256, 384, true},
+                                                  {256, 172, false},
+                                                  {371, 0, false},
+                                                  {512, 0, true},
+                                                  {653, 0, false},
+                                                  {768, 172, false},
+                                                  {768, 384, true}}};
+
+// Glyph boxes (xMin, xMax; every glyph but F and the space has y 0..768), indexed by glyph id.
+inline constexpr std::array<std::int16_t, glyph_count> glyph_x_min{128, 0,   128, 128, 128,
+                                                                   128, 128, 0,   256};
+inline constexpr std::array<std::int16_t, glyph_count> glyph_x_max{896, 0,   640,  768, 768,
+                                                                   896, 640, 1280, 768};
+inline constexpr std::int16_t font_x_min = 0;
+inline constexpr std::int16_t font_x_max = 1280;
+inline constexpr std::int16_t font_y_min = 0;
+inline constexpr std::int16_t font_y_max = 768;
+
+inline constexpr std::string_view family_name = "Terreate Fixture CFF";
+inline constexpr std::string_view full_name = "Terreate Fixture CFF Regular";
+inline constexpr std::string_view postscript_name = "TerreateFixtureCff-Regular";
+// The Top DICT's Notice string (SID 391, the first string after the 391 standard strings).
+inline constexpr std::string_view notice = "Terreate CFF fixture";
+
+} // namespace cff
+
+struct CffOptions {
+  std::uint16_t head_flags = head_flags_default;
+  // Four-character sfnt tags to leave out, e.g. {"name", "OS/2"}; "CFF " is the outline table.
+  std::vector<std::string_view> omit_tables{};
+  // No charset operator in the Top DICT: the predefined ISOAdobe charset (offset 0).
+  bool omit_charset = false;
+  // No Private operator in the Top DICT: no Private DICT (and no default / nominal width).
+  bool omit_private = false;
+  // 'E' without its hstem / vstem declarations (otherwise the same outline).
+  bool omit_stems = false;
+};
+
+namespace detail {
+
+// ---- CFF: numbers, INDEX, DICT, charstrings ---------------------------------------------------
+inline constexpr std::uint8_t cs_hstem = 1;
+inline constexpr std::uint8_t cs_vstem = 3;
+inline constexpr std::uint8_t cs_vmoveto = 4;
+inline constexpr std::uint8_t cs_rlineto = 5;
+inline constexpr std::uint8_t cs_hlineto = 6;
+inline constexpr std::uint8_t cs_rrcurveto = 8;
+inline constexpr std::uint8_t cs_endchar = 14;
+inline constexpr std::uint8_t cs_rmoveto = 21;
+inline constexpr std::uint8_t cs_hmoveto = 22;
+
+// A Type 2 charstring / CFF DICT integer: one byte for -107..107, two for 108..1131 and
+// -1131..-108, otherwise 28 and a 16-bit value (the operand must fit 16 bits).
+inline void putCffNumber(Bytes &out, int value) {
+  if (value >= -107 && value <= 107) {
+    put8(out, static_cast<std::uint32_t>(value + 139));
+  } else if (value >= 108 && value <= 1131) {
+    const int rest = value - 108;
+    put8(out, static_cast<std::uint32_t>(247 + (rest >> 8)));
+    put8(out, static_cast<std::uint32_t>(rest & 0xFF));
+  } else if (value >= -1131 && value <= -108) {
+    const int rest = -value - 108;
+    put8(out, static_cast<std::uint32_t>(251 + (rest >> 8)));
+    put8(out, static_cast<std::uint32_t>(rest & 0xFF));
+  } else {
+    put8(out, 28);
+    put16s(out, value);
+  }
+}
+
+// A DICT offset: operator 29 and a 32-bit value, so the Top DICT's size does not depend on it.
+inline void putDictOffset(Bytes &out, std::uint32_t value) {
+  put8(out, 29);
+  put32(out, value);
+}
+
+// An INDEX: count (u16), offSize, offsets (1-based), data. An empty INDEX is the count only.
+[[nodiscard]] inline Bytes buildIndex(const std::vector<Bytes> &items) {
+  Bytes out;
+  put16(out, static_cast<std::uint32_t>(items.size()));
+  if (items.empty()) {
+    return out;
+  }
+  std::size_t total = 0;
+  for (const Bytes &item : items) {
+    total += item.size();
+  }
+  const std::uint32_t off_size = total + 1 <= 0xFFU ? 1U : (total + 1 <= 0xFFFFU ? 2U : 3U);
+  const auto put_offset = [&](std::size_t value) {
+    for (std::uint32_t k = off_size; k > 0; --k) {
+      put8(out, static_cast<std::uint32_t>(value >> (8U * (k - 1U))));
+    }
+  };
+  put8(out, off_size);
+  std::size_t offset = 1;
+  put_offset(offset);
+  for (const Bytes &item : items) {
+    offset += item.size();
+    put_offset(offset);
+  }
+  for (const Bytes &item : items) {
+    out.insert(out.end(), item.begin(), item.end());
+  }
+  return out;
+}
+
+[[nodiscard]] inline Bytes bytesOf(std::string_view text) {
+  Bytes out;
+  putTag(out, text);
+  return out;
+}
+
+// operands, then the operator
+inline void csOp(Bytes &cs, const std::vector<int> &operands, std::uint8_t op) {
+  for (const int operand : operands) {
+    putCffNumber(cs, operand);
+  }
+  put8(cs, op);
+}
+
+// The width operand of a glyph with an advance other than the default (empty otherwise).
+[[nodiscard]] inline std::vector<int> widthOperand(std::uint16_t advance) {
+  if (advance == cff::default_width_x) {
+    return {};
+  }
+  return {static_cast<int>(advance) - cff::nominal_width_x};
+}
+
+// The generic encoder: every contour starts with an rmoveto from the current point (the last point
+// of the previous contour), on-curve points are rlineto, two off-curve points and an on-curve point
+// are an rrcurveto; consecutive runs of one kind share an operator. The closing line is implicit.
+class ContourEncoder {
+public:
+  explicit ContourEncoder(Bytes &cs, std::vector<int> pending_width)
+      : cs_(cs), operands_(std::move(pending_width)) {}
+
+  void contour(std::span<const Point> points) {
+    operands_.push_back(points[0].x - x_);
+    operands_.push_back(points[0].y - y_);
+    csOp(cs_, operands_, cs_rmoveto);
+    operands_.clear();
+    x_ = points[0].x;
+    y_ = points[0].y;
+    std::size_t i = 1;
+    while (i < points.size()) {
+      const bool curve = !points[i].on_curve;
+      if (curve != in_curves_) {
+        flush();
+        in_curves_ = curve;
+      }
+      const std::size_t take = curve ? 3 : 1;
+      for (std::size_t k = 0; k < take; ++k) {
+        operands_.push_back(points[i + k].x - x_);
+        operands_.push_back(points[i + k].y - y_);
+        x_ = points[i + k].x;
+        y_ = points[i + k].y;
+      }
+      i += take;
+    }
+    flush();
+    in_curves_ = false;
+  }
+
+  void end() {
+    csOp(cs_, operands_, cs_endchar);
+    operands_.clear();
+  }
+
+private:
+  void flush() {
+    if (!operands_.empty()) {
+      csOp(cs_, operands_, in_curves_ ? cs_rrcurveto : cs_rlineto);
+      operands_.clear();
+    }
+  }
+
+  Bytes &cs_;
+  std::vector<int> operands_;
+  int x_ = 0;
+  int y_ = 0;
+  bool in_curves_ = false;
+};
+
+[[nodiscard]] inline Bytes encodeContours(const std::vector<std::span<const Point>> &contours,
+                                          std::uint16_t advance) {
+  Bytes cs;
+  ContourEncoder encoder(cs, widthOperand(advance));
+  for (const std::span<const Point> contour : contours) {
+    encoder.contour(contour);
+  }
+  encoder.end();
+  return cs;
+}
+
+// 'A': hmoveto, then one hlineto with alternating horizontal / vertical lines.
+[[nodiscard]] inline Bytes encodeCffA() {
+  Bytes cs;
+  csOp(cs, {cff::a_contour[0].x}, cs_hmoveto);
+  csOp(cs,
+       {cff::a_contour[1].x - cff::a_contour[0].x, cff::a_contour[2].y - cff::a_contour[1].y,
+        cff::a_contour[3].x - cff::a_contour[2].x},
+       cs_hlineto);
+  csOp(cs, {}, cs_endchar);
+  return cs;
+}
+
+// 'E': hstem and vstem, hmoveto, one hlineto of five alternating lines.
+[[nodiscard]] inline Bytes encodeCffE(bool stems) {
+  Bytes cs;
+  if (stems) {
+    csOp(cs, {0, 256}, cs_hstem);   // y 0..256
+    csOp(cs, {128, 256}, cs_vstem); // x 128..384
+  }
+  const auto &p = cff::e_contour;
+  csOp(cs, {p[0].x}, cs_hmoveto);
+  csOp(cs, {p[1].x - p[0].x, p[2].y - p[1].y, p[3].x - p[2].x, p[4].y - p[3].y, p[5].x - p[4].x},
+       cs_hlineto);
+  csOp(cs, {}, cs_endchar);
+  return cs;
+}
+
+// 'F': vmoveto with the width operand, hlineto of three alternating lines.
+[[nodiscard]] inline Bytes encodeCffF() {
+  Bytes cs;
+  const auto &p = cff::f_contour;
+  std::vector<int> move = widthOperand(cff::advance_f);
+  move.push_back(p[0].y);
+  csOp(cs, move, cs_vmoveto);
+  csOp(cs, {p[1].x - p[0].x, p[2].y - p[1].y, p[3].x - p[2].x}, cs_hlineto);
+  csOp(cs, {}, cs_endchar);
+  return cs;
+}
+
+[[nodiscard]] inline std::vector<Bytes> buildCharStrings(const CffOptions &options) {
+  using std::span;
+  std::vector<Bytes> glyphs;
+  glyphs.push_back(encodeContours({span<const Point>(cff::notdef_contour)}, advance_notdef));
+  glyphs.push_back(encodeContours({}, advance_space)); // the space: a width and endchar
+  glyphs.push_back(encodeCffA());
+  glyphs.push_back(encodeContours({span<const Point>(cff::b_contour)}, advance_letter));
+  glyphs.push_back(encodeContours({span<const Point>(cff::c_contour)}, advance_letter));
+  glyphs.push_back(encodeContours({span<const Point>(cff::d_outer), span<const Point>(cff::d_hole)},
+                                  advance_letter));
+  glyphs.push_back(encodeCffE(!options.omit_stems));
+  glyphs.push_back(encodeCffF());
+  glyphs.push_back(encodeContours({span<const Point>(cff::g_contour)}, advance_letter));
+  return glyphs;
+}
+
+// The standard string ids of the glyph names after .notdef: space 1, A 34 ... G 40 (SID = code
+// point - 31).
+inline constexpr std::array<std::uint16_t, cff::glyph_count - 1> cff_charset_sids{1,  34, 35, 36,
+                                                                                  37, 38, 39, 40};
+
+struct CffTopDictOffsets {
+  std::uint32_t charset;
+  std::uint32_t charstrings;
+  std::uint32_t private_dict;
+  std::uint32_t private_size;
+};
+
+[[nodiscard]] inline Bytes buildTopDict(const CffOptions &options, const CffTopDictOffsets &at) {
+  Bytes dict;
+  putCffNumber(dict, 391); // Notice: the first custom string
+  put8(dict, 1);
+  for (const int value : {static_cast<int>(cff::font_x_min), static_cast<int>(cff::font_y_min),
+                          static_cast<int>(cff::font_x_max), static_cast<int>(cff::font_y_max)}) {
+    putCffNumber(dict, value);
+  }
+  put8(dict, 5); // FontBBox
+  if (!options.omit_charset) {
+    putDictOffset(dict, at.charset);
+    put8(dict, 15); // charset
+  }
+  putDictOffset(dict, at.charstrings);
+  put8(dict, 17); // CharStrings
+  if (!options.omit_private) {
+    putCffNumber(dict, static_cast<int>(at.private_size));
+    putDictOffset(dict, at.private_dict);
+    put8(dict, 18); // Private: size, offset
+  }
+  return dict;
+}
+
+[[nodiscard]] inline Bytes buildPrivateDict() {
+  Bytes dict;
+  putCffNumber(dict, cff::default_width_x);
+  put8(dict, 20); // defaultWidthX
+  putCffNumber(dict, cff::nominal_width_x);
+  put8(dict, 21); // nominalWidthX
+  return dict;
+}
+
+// The 'CFF ' table: Header, Name INDEX, Top DICT INDEX, String INDEX, Global Subr INDEX (empty),
+// then charset (format 0), CharStrings INDEX and the Private DICT at the offsets the Top DICT
+// gives.
+[[nodiscard]] inline Bytes buildCffTable(const CffOptions &options) {
+  Bytes table;
+  put8(table, 1); // major
+  put8(table, 0); // minor
+  put8(table, 4); // hdrSize
+  put8(table, 4); // offSize
+  const Bytes name = buildIndex({bytesOf(cff::postscript_name)});
+  const Bytes strings = buildIndex({bytesOf(cff::notice)});
+  const Bytes global_subrs = buildIndex({});
+  Bytes charset;
+  put8(charset, 0); // format 0: one SID per glyph after .notdef
+  for (const std::uint16_t sid : cff_charset_sids) {
+    put16(charset, sid);
+  }
+  const Bytes charstrings = buildIndex(buildCharStrings(options));
+  const Bytes private_dict = buildPrivateDict();
+  // The Top DICT has fixed-size offsets, so its INDEX size is known before the offsets are.
+  const std::size_t top_size = buildIndex({buildTopDict(options, {})}).size();
+  CffTopDictOffsets at{};
+  at.charset = static_cast<std::uint32_t>(table.size() + name.size() + top_size + strings.size() +
+                                          global_subrs.size());
+  at.charstrings = at.charset + static_cast<std::uint32_t>(charset.size());
+  at.private_dict = at.charstrings + static_cast<std::uint32_t>(charstrings.size());
+  at.private_size = static_cast<std::uint32_t>(private_dict.size());
+  const Bytes top = buildIndex({buildTopDict(options, at)});
+  const std::array<const Bytes *, 6> parts{&name,         &top,     &strings,
+                                           &global_subrs, &charset, &charstrings};
+  for (const Bytes *part : parts) {
+    table.insert(table.end(), part->begin(), part->end());
+  }
+  table.insert(table.end(), private_dict.begin(), private_dict.end());
+  return table;
+}
+
+[[nodiscard]] inline Bytes buildHheaCff() {
+  int min_rsb = 32767;
+  for (std::size_t i = 0; i < cff::glyph_count; ++i) {
+    if (i != cff::glyph_space) {
+      min_rsb = std::min(min_rsb, static_cast<int>(cff::glyph_advance_widths[i]) -
+                                      static_cast<int>(cff::glyph_x_max[i]));
+    }
+  }
+  Bytes t;
+  put32(t, 0x00010000U);
+  put16s(t, ascender);
+  put16s(t, descender);
+  put16s(t, line_gap);
+  put16(t, cff::advance_f);   // advanceWidthMax
+  put16s(t, cff::font_x_min); // minLeftSideBearing
+  put16s(t, min_rsb);         // minRightSideBearing
+  put16s(t, cff::font_x_max); // xMaxExtent
+  put16s(t, 1);               // caretSlopeRise
+  put16s(t, 0);               // caretSlopeRun
+  put16s(t, 0);               // caretOffset
+  for (int i = 0; i < 4; ++i) {
+    put16s(t, 0); // reserved
+  }
+  put16s(t, 0); // metricDataFormat
+  put16(t, cff::glyph_count);
+  return t;
+}
+
+[[nodiscard]] inline Bytes buildMaxpCff() {
+  Bytes t;
+  put32(t, 0x00005000U); // version 0.5: the CFF maxp has the glyph count only
+  put16(t, cff::glyph_count);
+  return t;
+}
+
+[[nodiscard]] inline Bytes buildHmtxCff() {
+  Bytes t;
+  for (std::size_t i = 0; i < cff::glyph_count; ++i) {
+    put16(t, cff::glyph_advance_widths[i]);
+    put16s(t, cff::glyph_x_min[i]); // lsb == xMin (0 for the space)
+  }
+  return t;
+}
+
+[[nodiscard]] inline std::vector<Table> buildCffSfntTables(const CffOptions &options) {
+  int advance_sum = 0;
+  for (const std::uint16_t advance : cff::glyph_advance_widths) {
+    advance_sum += advance;
+  }
+  std::vector<Table> tables;
+  tables.push_back({"head", buildHeadOf({options.head_flags,
+                                         false,
+                                         {cff::font_x_min, cff::font_y_min, cff::font_x_max,
+                                          cff::font_y_max}})});
+  tables.push_back({"hhea", buildHheaCff()});
+  tables.push_back({"maxp", buildMaxpCff()});
+  tables.push_back({"hmtx", buildHmtxCff()});
+  tables.push_back({"cmap", buildCmap(cff::codepoint_g)});
+  tables.push_back({"post", buildPost()});
+  tables.push_back({"OS/2", buildOs2({cff::codepoint_g, advance_sum / cff::glyph_count})});
+  tables.push_back({"CFF ", buildCffTable(options)});
+  tables.push_back(buildName(cff::family_name, cff::full_name, cff::postscript_name));
+  return tables;
+}
+
+} // namespace detail
+
 // ---- Public builders ----------------------------------------------------------------------------
+
+// Single-face OpenType font with CFF outlines (sfnt version 'OTTO'), see the namespace cff.
+[[nodiscard]] inline Bytes buildCff(const CffOptions &options = {}) {
+  std::vector<detail::Table> tables = detail::buildCffSfntTables(options);
+  std::erase_if(tables, [&](const detail::Table &t) {
+    return std::ranges::find(options.omit_tables, t.tag) != options.omit_tables.end();
+  });
+  const std::size_t dir_size = 12U + 16U * tables.size();
+  Bytes body;
+  std::vector<detail::DirEntry> entries;
+  entries.reserve(tables.size());
+  for (const detail::Table &t : tables) {
+    entries.push_back(detail::placeTable(body, dir_size, t));
+  }
+  Bytes file;
+  detail::writeDirectory(file, entries, detail::sfnt_version_cff);
+  file.insert(file.end(), body.begin(), body.end());
+  detail::patchChecksumAdjustment(file, entries);
+  return file;
+}
 
 // Single-face TrueType font (sfnt version 0x00010000).
 [[nodiscard]] inline Bytes build(const Options &options = {}) {

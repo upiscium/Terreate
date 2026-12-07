@@ -36,7 +36,7 @@ decompressing WOFF, shaping (#301), loading bitmap strikes, color glyph tables, 
 | Signature | Container | Behavior |
 | --- | --- | --- |
 | `0x00010000`, `true` | `ttf` | opened |
-| `OTTO` | `otf` (CFF outlines) | passed to FreeType; **OTF is not covered by the tests** (no fixture) |
+| `OTTO` | `otf` (CFF outlines) | opened; tested with a programmatic OpenType/CFF fixture (cubic outlines, [below](#opentypecff-fonts-534)): the face reports `freetype.format` `CFF`, `freetype.container` `otf` |
 | `ttcf` | `ttc` | opened; `face_index` selects the face |
 | `wOFF` | `woff` | **always refused**: `unsupported_container` naming `woff`; supply the decompressed sfnt |
 | `wOF2` | `woff2` | **always refused**, naming `woff2` |
@@ -202,7 +202,8 @@ nothing is scaled or rounded by it); the Adapter writes the callbacks' result in
 reverses both. On the fixture the signed area `S` (as the `GlyphOutline` documentation defines it) is: rectangle A
 `S = +786432 = 2 * 512 * 768`, the triangle C `+491520`, the `.notdef` outer contour `S > 0` and its hole `S < 0`
 (`2 * 768 * 768` and `-2 * 640 * 640`). So **outer `S > 0`, holes `S < 0`** in the contract's coordinates for TrueType, as the
-Asset contract states. A CFF face would have the opposite signs, and that is **not measured** (below).
+Asset contract states. For CFF the signs are the opposite and were **measured** on the OpenType/CFF fixture:
+[OpenType/CFF fonts](#opentypecff-fonts-534).
 
 **Limits and their order.** After the load: a non-outline glyph is `unsupported_glyph`; then FreeType's outline is checked against
 `FreetypeLimits::max_outline_points` and `max_contours` (`FreetypeError::limit_exceeded`, set at open, the same check as
@@ -218,14 +219,82 @@ bounded by the `FreetypeLimits` check, which comes before it.
 `asset::FontError::invalid_outline`. TrueType coordinates are 16-bit, so the fixture cannot reach either: both paths are
 **untested** (no fixture).
 
-**What is not covered.** The **cubic and CFF path is not tested**: there is no OTF/CFF fixture (a minimal `OTTO` font needs a
-CFF table with a charstring and subroutine structure that the fixture builder does not have), so `cubic` segments, the CFF
-contour-start rule, the CFF direction (the Asset contract says outer `S < 0` in this space) and the OpenType-CFF container are
-**not verified**; the code only forwards FreeType's `cubic_to` and applies the same y flip. Also untested: `unsupported_glyph`
-(no non-outline fixture), a contour that FreeType refuses (`malformed_font` from the decomposition), a one-point contour, a glyph that repeats its first point as its last, and out-of-memory
-while converting (the vectors use the system allocator, not the FreeType budget). The consistency of the conventions between
+**What is not covered.** `unsupported_glyph` (no non-outline fixture), a contour that FreeType refuses (`malformed_font` from the
+decomposition), a one-point contour, and out-of-memory while converting (the vectors use the system allocator, not the FreeType
+budget). The CFF-specific gaps are listed with the CFF section below. The consistency of the conventions between
 `metrics`, `rasterize` and `outline` IS tested end to end: a trivial exact fill (non-zero winding sampled at the pixel centers) of the
-outline of A and of the `.notdef` (hole included) at 16 px/em gives exactly the pixels of FreeType's bitmap, and a mirrored A would not.
+outline of A and of the `.notdef` (hole included) at 16 px/em gives exactly the pixels of FreeType's bitmap, and a mirrored A would not;
+the same fill is run for the CFF fixture.
+
+## OpenType/CFF fonts (#534)
+
+The CFF path (`OTTO`, cubic outlines through `FT_Outline_Decompose`) is tested with a second programmatic font from
+`tests/font_fixture_builder.hpp` (`buildCff`, no external font file): an `OTTO` sfnt with `head`, `hhea`, `maxp` (version 0.5), `hmtx`,
+`cmap` (format 4), `name`, `post` (format 3), `OS/2` (version 4) and a `CFF ` table (Header, Name INDEX, Top DICT INDEX, String INDEX,
+empty Global Subr INDEX, charset, CharStrings INDEX, Private DICT) with Type 2 charstrings. The units are 1024 per em, like the TrueType
+fixture, so the rectangle A has the same geometry in both fonts. Its nine glyphs: `.notdef` (a box), the space (a width operand
+and `endchar` only), A (a rectangle: `hmoveto`, `hlineto`), B (a triangle: `rmoveto`, `rlineto`), C (two cubic segments with exact
+control points: `rrcurveto`, and lines), D (an outer box and a hole), E (an L shape with `hstem`/`vstem` and alternating
+`hlineto`), F (a 1280-unit bar: `vmoveto` with a width operand, 16-bit numbers) and G (an oval of four cubics that ends at its start
+point). Every number encoding is used. No `hintmask`, subroutine, flex, `hhcurveto` or `vvcurveto`.
+
+**What FreeType's CFF driver requires** (probed one table or CFF piece at a time on 2.14.3 and 2.13.3; recorded at the top of the
+builder). Mandatory to open: `hhea`, `hmtx` and `CFF ` (a missing table is `malformed_font`), and the Top DICT's `CharStrings`
+offset. **Not** required: `head` (an OTF without it opens as a bare CFF with `units_per_em` 1000, the ascender and descender of the CFF
+FontBBox and the CFF's own name; a valid face but not the font's own values), `maxp` (the CharStrings INDEX gives the glyph count),
+`cmap`, `name`, `post`, `OS/2`, the Top DICT's `charset` (ISOAdobe is used) and `Private` (no widths: the advances come from `hmtx`),
+and any `hstem`/`vstem`. TrueType tables under the `OTTO` signature, and a CFF table under the TrueType signature, are refused with
+a named error.
+
+**Differences from the TrueType face**, as measured. Without a `cmap` table FreeType builds a Unicode character map from the glyph
+names of the charset, so the coverage is still the space and A..G (plus U+00A0, which FreeType maps to the glyph named `space`) and
+`cmap.no_unicode` is not reported; a TrueType font without `cmap` has no coverage. The face flags have `glyph names` and no
+`hinter`. FreeType's outlines of a CFF glyph carry `FT_OUTLINE_REVERSE_FILL` (flags `0x104`), which the Adapter ignores. The PostScript
+name and the names come from the `name` table, not from the CFF Name INDEX.
+
+**Verified** (`adapter.asset_freetype` and `adapter.asset_freetype_field`, with analytic expectations from the builder's geometry):
+- `open`: every `FontFace` value (`freetype.format` `CFF`, container `otf`, names, metrics, coverage, flags); the declared-container
+  rules for `OTTO` (`otf` accepted, every other declared container `container_mismatch`); `inspectFontContainer` reads `otf`; each
+  optional and mandatory table as above; `head.flags` bit 3 changes nothing.
+- `metrics` of every glyph (font units, y down), equal to the TrueType rectangle's for A.
+- `outline`: **cubic segments with the exact control points** after the y flip (C: `(653,0) (768,-172) (768,-384)` and
+  `(768,-596) (653,-768) (512,-768)`; G: four cubics), lines for the rectangles, the L shape and the box, the closing rule (the
+  implicit closing line is not stored; a contour that ends with a curve to its start, G, has four segments and no extra line), contour
+  order, the empty space, the control box equal to the metrics' box, `validate`, the limits (a cubic counts 3 points; G has 12 points
+  in FreeType, whose decomposition drops the repeated closing point, and 13 as an outline: the last cubic ends at the start), determinism.
+- **Direction, measured: outer `S < 0`, holes `S > 0` in the contract's y-down coordinates for CFF**, the opposite of TrueType and
+  exactly what the Asset contract states (A `S = -786432`, B `-491520`, the box `-1179648`, D's outer contour `-1179648` and its
+  hole `+819200`, E `-524288`, F `-655360`; the curved glyphs C and G have `S < 0`). **The contract documentation needed no
+  correction**; its "expected" CFF row is now measured. A TrueType contour read backwards from its start is the CFF contour (the
+  rectangle, the triangle and the box with a hole), with the negated signed area.
+- `rasterize`: the pixel-aligned rectangle A, the L shape E, the bar F and the box with a hole D are exact bytes at 16 px/em, and A at 32;
+  the triangle B and the curved glyphs C and G are checked by bounding box, corner pixels, symmetry and the area of the geometry (the
+  cubics sampled finely) with a per-shape bound; the TrueType and CFF versions of the same shape give the same bitmap where the
+  geometry is aligned and bitmaps within 2 levels elsewhere (1 measured) (FreeType's integer arithmetic depends on the edge order); hinting
+  `font_native` gives valid bitmaps (and, at the sizes tried, mostly the same pixels as `none`: the Adobe engine only has the stems of E
+  to work with).
+- The end-to-end fill: the non-zero filler of the tests applied to the CFF outline gives FreeType's bitmap pixel for pixel for A, E, F, D
+  (hole included) and `.notdef` at 16 and 32 px/em (a one-pixel shift and a mirrored y are detected), and agrees with FreeType's
+  coverage outside the anti-aliased middle for the cubic glyphs C and G (cubics flattened by the test): the y flip and the scale agree
+  for the CFF path.
+- Hostile input: every byte flip of the OTF through `open`, `metrics`, `outline` and `rasterize`, and every truncation through `open`, is a named error or a valid value.
+- The distance fields (`adapter.asset_freetype_field`): `sdf` and `msdf` (all three error corrections) of A, C, D and G with
+  `ContourDirection::outer_area_negative` against FreeType's coverage under the same policy as the TrueType glyphs (the pixel-aligned
+  glyphs binarize identically at every pixel; at most a tenth of the edge band, and 4% of all pixels for the oval at 16 px/em, differ for
+  the curves, the asserted bound is 1 px from the boundary, 0.06 px measured), and `sdf`, `psdf`, `msdf` and `mtsdf` bytes identical whether `outer_area_negative`
+  (right for CFF), `outer_area_positive` (wrong) or `from_largest_contour` is declared, with no contour falling back to the declaration.
+
+**FreeType 2.14.3 (Nix) and 2.13.3 (Debian 13).** Every assertion of the CFF tests holds on both. The bitmaps are byte-identical: the
+FNV-1a hashes and coverage sums of the CFF glyphs B, C, D and G at 16 and 23.7 px/em logged by `adapter.asset_freetype` are equal on the two
+releases, as are the coverage deviations and the number of `font_native` bitmaps equal to `none` (14 of 32). The table requirements (which
+tables are optional, the `head`, `cmap` and `charset` fallbacks) were asserted on both. No difference was found.
+
+**What is not covered by the CFF fixture:** hinting operators (`hintmask`, `cntrmask`, `hstemhm`, `vstemhm`; the stems of E
+are declared but the font is rasterized with `none` and nothing checks the Adobe engine's hinting), subroutines (local and global,
+and their bias), `flex`, `hhcurveto`/`vvcurveto`/`hvcurveto`/`vhcurveto`/`rcurveline`/`rlinecurve`, the `seac` form of `endchar`,
+CID-keyed CFF, CFF2 and variable fonts, a `FontMatrix`, a charstring whose width conflicts with `hmtx`, glyph names through the String INDEX,
+OpenType layout tables, a CFF glyph with coordinates beyond the 16-bit range, and real-world fonts. The fixture is a minimal font
+built to isolate the Adapter's conversion; it says nothing about how FreeType's CFF engine treats fonts it was not built for.
 
 ## Determinism
 
@@ -248,7 +317,7 @@ growth with the size); never a hash of a diagonal or curved glyph.
 should be processed in a separate, restricted process. The minimum FreeType 2.13.3 does not remove all vulnerabilities that are
 known or unknown. What the Adapter does bound: the input size, the face count, the coverage range count, name lengths, and
 FreeType's memory (above). The tests open every truncation and many byte flips of the fixtures with tight limits: each result is
-a named error or a face that passes `validate`, with no crash; this is a smoke test, not a proof.
+a named error or a face that passes `validate`, with no crash (the OpenType/CFF fixture is included); this is a smoke test, not a proof.
 
 ## Threading and ownership
 
@@ -324,12 +393,19 @@ between consecutive off-curve points (F), a contour starting off-curve with an o
 time (FreetypeLimits points and contours, OutlineLimits contours and points at the boundary, the precedence, a value-initialized
 `OutlineLimits`); and the end-to-end fill comparison against FreeType's bitmap described above.
 
+The CFF fixture (#534, `buildCff`, [above](#opentypecff-fonts-534)) is a second font in the same builder with its own tests in
+`adapter.asset_freetype` (the builder's structure including an independent reader of the INDEX, DICT and charstring bytes and every
+number encoding; `open`, containers, optional and mandatory tables; `metrics`; `glyphIndex`; golden bitmaps and the area of the
+cubic glyphs; determinism; hinting; the exact outline segments, the measured direction, limits; the end-to-end fill; hostile input) and
+in `adapter.asset_freetype_field` (distance fields of cubic glyphs and a hole, and the direction-independence of PR #537).
+
 **Not covered (part 2):** `unsupported_glyph` (no non-outline fixture); color, variable and bitmap-strike glyphs; vertical metrics (the fixture
 has no `vhea`: only `advance_y == 0` is tested); `size_overflow` of a metric (no fixture reaches 2^31); a font whose hinting
 instructions actually change the outline (so `font_native` is exercised only as a code path); subpixel origins, LCD, fake bold or italic
 (not offered); FreeType's time.
 
-**Not covered:** OTF/CFF fonts; WOFF decompression; the version-mismatch path (needs a different library at run time);
+**Not covered:** the CFF features listed with the [CFF section](#opentypecff-fonts-534) (hinting operators, subroutines, CID-keyed CFF,
+CFF2, variable fonts, real fonts); WOFF decompression; the version-mismatch path (needs a different library at run time);
 FreeType releases other than 2.13.3 and 2.14.3; Windows and macOS; FreeType's time and its memory outside the allocator.
 
 **Known limits of the tests and rules (from review):** the `FREETYPE_PROPERTIES` test uses a synthetic font without bytecode, so a
