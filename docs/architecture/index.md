@@ -132,6 +132,8 @@ SPIR-V, the include hook through the application's resolver, structured diagnost
 The optional FreeType Adapter (#527: opening TrueType/OpenType faces from memory into `asset::FontFace`, glyph lookup, metrics
 and coverage rasterization) is in
 [FreeType Adapter](asset_freetype.md).
+The CPU-only glyph quad data of the Font Asset to Graphics rendering (#344 part 1: `GlyphIndex`, `GlyphInstance`, `buildGlyphInstances`; no shaping, no upload) is in
+[Glyph quads](asset_graphics_glyph.md).
 The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
 the other pages follow the topic they name and predate the
