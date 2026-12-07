@@ -2405,6 +2405,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       add_subdirectory(examples/getting_started)
       add_subdirectory(examples/triangle)
       add_subdirectory(examples/textured_quad)
+      # The text example draws glyphs: it needs the Asset-Graphics Integration as well (its glyph
+      # renderer, #344). Without it the other examples are unchanged.
+      if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+        add_subdirectory(examples/text)
+      endif()
     endif()
   endif()
 
@@ -2723,6 +2728,30 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(integration.asset_graphics.glyph_shader_drift PROPERTIES
       PASS_REGULAR_EXPRESSION
         "integration\\.asset_graphics\\.glyph_shader_drift: glyph_shader_drift=PASS")
+
+    # #344 part 4: the scene of examples/text (hand-built shapes, two atlases, static and dynamic
+    # lines, the pipelines, the draw recording) drawn offscreen with the example's own headers on
+    # every usable device and read back. The example needs a window system; this is what runs its
+    # glyph code in the gate. With the FreeType Adapter it also draws the optional font path from
+    # the test font. The include directory is the example's (the test includes it by file name).
+    add_executable(terreate_example_text_scene_tests tests/test_example_text_scene.cpp)
+    target_link_libraries(terreate_example_text_scene_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    target_include_directories(terreate_example_text_scene_tests PRIVATE
+      "${PROJECT_SOURCE_DIR}/examples/text")
+    if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+      target_link_libraries(terreate_example_text_scene_tests PRIVATE
+        Terreate::AdapterAssetFreetype)
+      target_compile_definitions(terreate_example_text_scene_tests PRIVATE
+        TERREATE_EXAMPLE_TEXT_FREETYPE=1)
+    endif()
+    terreate_configure_target(terreate_example_text_scene_tests)
+    add_test(NAME example.text_scene COMMAND terreate_example_text_scene_tests)
+    set_tests_properties(example.text_scene PROPERTIES
+      PASS_REGULAR_EXPRESSION "example\\.text_scene: text_scene=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION "example\\.text_scene: text_scene=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "example\\.text_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
     add_executable(terreate_integration_asset_graphics_glyph_render_tests
       tests/test_integration_asset_graphics_glyph_render.cpp)

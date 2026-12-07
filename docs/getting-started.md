@@ -84,13 +84,16 @@ other headless tests (the [test matrix](development/graphics-test-matrix.md) exp
 
 ## 3. Draw something
 
-Continue with the examples, in this order ([all three](examples.md)):
+Continue with the examples, in this order ([all of them](examples.md)):
 
 1. **Triangle** (`examples/triangle`): a window, a Swapchain and an application-owned frame loop that
    recreates the Swapchain on resize. Read the header comment first; it lists the native Vulkan calls
    the file still makes.
 2. **Textured quad** (`examples/textured_quad`): vertex, index and uniform buffers, an uploaded texture,
    a descriptor set and depth. It also keeps a gap report of what the API could not yet express.
+3. **Text** (`examples/text`, needs the Asset-Graphics Integration): glyphs drawn from baked atlases with the
+   glyph renderer, a distance field kept sharp at several sizes, and a line rebuilt every frame
+   (see [Glyph quads](architecture/asset_graphics_glyph.md), "Drawing text with a baked atlas").
 
 ### Your first mesh on the GPU
 

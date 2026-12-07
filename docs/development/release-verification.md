@@ -57,8 +57,8 @@ just project::check               # inside the shell of step 0 (DISPLAY unset)
 Expected: every test passes or is skipped for a reason named here. `platform.native_events` is **skipped by
 design on Wayland**; `graphics.retirement.multiqueue` is skipped on a device that has no two distinct native queues
 ("no valid distinct native queues": the Intel and the software devices); the timeline tests are skipped on a device
-without the feature (an unmapped Wayland window gets no resize event; the test says so). `example.triangle` and
-`example.textured_quad` are reported as *Skipped* when the compositor refuses the resize (`resize=SKIP`): with
+without the feature (an unmapped Wayland window gets no resize event; the test says so). `example.triangle`,
+`example.textured_quad` and `example.text` are reported as *Skipped* when the compositor refuses the resize (`resize=SKIP`): with
 the rule of step 1 they should run. Any other skipped test, any failure, and any message from the validation
 layer must be recorded. Copy the summary lines (the `tests passed` line and the list of skipped tests) and the
 log path `.build/default/Testing/Temporary/LastTest.log`.
@@ -68,21 +68,38 @@ log path `.build/default/Testing/Temporary/LastTest.log`.
 ```sh
 .build/default/examples/triangle/terreate_example_triangle --frames 90 --resize-at 30 --require-validation --require-resize
 .build/default/examples/textured_quad/terreate_example_textured_quad --frames 90 --resize-at 30 --require-validation --require-resize
+.build/default/examples/text/terreate_example_text --frames 90 --resize-at 30 --require-validation --require-resize
 ```
 
 Expected: the last line is `example.<name>: frames=PASS presented=90`, exit status 0, no `validation` lines.
+`example.text` also prints `glyphs=38 atlases=2 kinds=sdf,coverage` (what it drew) and
+`dynamic-line buffers created=1 reused=<frames-1>` (usually 89: one buffer of the transient pool served every frame).
 `resize=SKIP` with no PASS line means the compositor refused the resize (step 1 not in effect), a skip and not a
 failure. Record the printed `device=`, `present-fences=`, `paths` and `retired generation=` lines: they say
 which retirement path ran.
 
+### 3b. Glyph rendering measurements (#539)
+
+The glyph renderer's tolerances against the CPU reference were measured on lavapipe and one NVIDIA GPU only
+(`docs/architecture/asset_graphics_glyph.md`, "Verification of part 3"). #539 is where the owner records measurements
+on other real devices. Run, on each real device (see step 5 for choosing one):
+
+```sh
+ctest --test-dir .build/default -R "^(integration\.asset_graphics\.glyph_(render|atlas_upload)|example\.text_scene)$" -V
+```
+
+and copy the `measure device=... max=... mean=...` lines of `glyph_render` and the `edge-spread sdf96=... coverage96=...`
+line of `example.text_scene` to #539. A device that is not llvmpipe and whose `max` exceeds the thresholds, or whose distance-field edge spread is not clearly below the coverage one (about 0.2 to 0.5 against about 2 on the two measured devices), is a finding.
+
 ## 4. Interactive checks (not covered by any test)
 
-Run `terreate_example_triangle` and then `terreate_example_textured_quad` **without arguments** (they run until
+Run `terreate_example_triangle`, `terreate_example_textured_quad` and then `terreate_example_text` **without arguments** (they run until
 the window is closed). The window is floating by the rule of step 1.
 
 | Check | How | Expected |
 | --- | --- | --- |
 | Picture | Look at the window | The triangle / the two textured quads, correct colors, the nearer quad in front |
+| Text (`terreate_example_text`) | Look at the window, then resize it large and small for about 20 s (and maximize it, if your compositor lets you) | Mid-grey background; three warm lines (distance field at 32, 64, 96 px per em) and three blue lines (coverage raster: 32 px, then stretched to 64 and 96) of five shapes (bar, ring, disc, square, triangle); a pink line of eight bars and rings that changes every frame (the frame number in binary). The warm lines stay sharp at every size and while the window is resized; the blue 64 and 96 px lines are visibly blurrier than the warm ones at the same size; no dark or light fringes around any shape; no flicker, tearing artifact or missing line; no `validation` line in the terminal |
 | Resize | Drag the window edges for about 20 s, large and small | No persisting artifacts, no crash, no `validation` line in the terminal |
 | `out_of_date` | The resizing above | At exit the `paths` line is printed: note `present_out_of_date` and `acquire_out_of_date` |
 | Hidden window | Move it to the special workspace without focusing it (`hyprctl dispatch movetoworkspacesilent special`; on Hyprland 0.57 and later `hl.dsp.window.move({ workspace = "special", window = "address:0x...", follow = false })`), wait 10 s, bring it back (`hyprctl dispatch togglespecialworkspace`, then move it to your workspace; on 0.57 `hl.dsp.workspace.toggle_special("special")` and `hl.dsp.window.move({ workspace = 1, ... })`) | Rendering resumes; no crash; no validation message. Hyprland does **not** minimize the window, so the framebuffer keeps its size: `zero_size_waits` and `deferred_zero_extent` in the `paths` line stay 0, and the zero-size recovery path is **not** exercised by this check. Record the two counters |
@@ -116,8 +133,8 @@ Release verification of vX.Y.Z-rc.N (commit <hash>)
 Environment: <GPU, driver, Vulkan>, <compositor and version>, session type, xwayland: <0|1>, window rule: <syntax used>
 Real GPU confirmed (device= is not llvmpipe): <yes/no>
 2. Gate on Wayland: <pass / fail>; skipped: <list>; log: <where>
-3. Scripted triangle: <frames=PASS | resize=SKIP | failure>; textured_quad: <...>
-4. Interactive: picture <ok>, resize <ok>, out_of_date <counts>, hidden window <ok; zero_size_waits=<n> deferred_zero_extent=<n>>, close <exit 0>, idle <ok>
+3. Scripted triangle: <frames=PASS | resize=SKIP | failure>; textured_quad: <...>; text: <...> (glyphs=, kinds=, dynamic-line buffers created/reused)
+4. Interactive: picture <ok>, text <sharp distance-field lines at every size / blurry coverage lines / fringes / validation lines>, resize <ok>, out_of_date <counts>, hidden window <ok; zero_size_waits=<n> deferred_zero_extent=<n>>, close <exit 0>, idle <ok>
 5. Other devices: <device -> result>
 Problems: <none | description and the output lines>
 ```

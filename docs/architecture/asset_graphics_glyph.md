@@ -1,11 +1,14 @@
-# Glyph quads, the glyph atlas and the glyph renderer: from placed glyphs to pixels (#344, parts 1 to 3)
+# Glyph quads, the glyph atlas and the glyph renderer: from placed glyphs to pixels (#344)
 
 This page describes the Font Asset to Graphics glyph rendering of #344 (parent #203), in
 `Terreate::IntegrationAssetGraphics`. Part 1 (everything up to "The GPU atlas") is CPU-only: it turns an
 `asset::GlyphAtlas` and a list of already shaped glyph placements into a vector of fixed-layout
 instance records, creates no Vulkan object, records no command and needs no device. Part 2 ("The GPU
 atlas") uploads the atlas as an image. Part 3 ("Shaders, descriptions and the draw helper") adds the baseline shaders, the pipeline
-descriptions and one validated draw recorder; the example is part 4.
+descriptions and one validated draw recorder. Part 4 ("Drawing text with a baked atlas") walks the whole path from an
+atlas to pixels with the example `examples/text` as the reference, and records how the example is verified.
+
+If you want to see the path as code, start with "Drawing text with a baked atlas" at the end of this page.
 
 Part 1 headers (no Vulkan include in either):
 
@@ -30,8 +33,7 @@ ramp on screen.
   decision (pixels, colour) and not a property of a font; Asset stays free of drawing, and the shaper
   stays free of atlases.
 - *UI.* No widget tree, focus, input, clipping or sorting.
-- *Upload and drawing.* The GPU atlas is part 2 (see "The GPU atlas" below) and the shaders, pipeline descriptions and draw helper are part 3 (see "Shaders, descriptions and the draw helper"); no
-  example (part 4). Nothing is uploaded implicitly: building
+- *Upload and drawing.* The GPU atlas is part 2 (see "The GPU atlas" below) and the shaders, pipeline descriptions and draw helper are part 3 (see "Shaders, descriptions and the draw helper"); the example is part 4 (see "Drawing text with a baked atlas"). Nothing is uploaded implicitly: building
   instances never touches the GPU.
 
 ## Conventions
@@ -272,7 +274,7 @@ reason. The gate is a lavapipe run; real-hardware coverage is tracked in #539.
 
 ### Not covered by part 2
 
-- The shader, descriptor set layout, pipeline and draw helper (part 3, now described below), the example (part 4).
+- The shader, descriptor set layout, pipeline and draw helper (part 3, described below), the example (part 4, "Drawing text with a baked atlas").
 - Dynamic atlas growth, eviction or page reuse: the image is created once from a finished atlas.
 - The blend state for `premultiplied` colour glyphs (part 3: the shaders always output premultiplied colour, see "Blend state").
 - Real-hardware verification of the formats and filters (#539).
@@ -512,7 +514,7 @@ than for colour. Only two devices were measured (lavapipe and one NVIDIA GPU).
 
 ### Not covered by part 3
 
-- The example (part 4: `examples/text`, the release-verification additions).
+- The example and the release-verification additions (part 4, "Drawing text with a baked atlas").
 - Outline, shadow and glow effects from the true distance in the alpha of an `mtsdf` atlas (a later change; the baseline
   reads `median(r, g, b)` only).
 - 3D or world-space transforms, text on curves, rotation of the quads (the quads are axis-aligned pixel rectangles, y down).
@@ -522,10 +524,114 @@ than for colour. Only two devices were measured (lavapipe and one NVIDIA GPU).
 - Hardware verification on real devices other than the two measured, and conformance of `fwidth` derivatives across
   vendors (#539).
 
+## Drawing text with a baked atlas (#344, part 4)
+
+This is the whole path from a baked atlas to pixels, with `examples/text` as the reference. The example is
+three small headers and one `main.cpp`, so that each step below is one function you can read:
+
+| File | What it is |
+| --- | --- |
+| `examples/text/text_content.hpp` | CPU only. The default atlases (five analytic shapes, no font file), the lines of text and their placements |
+| `examples/text/text_font.hpp` | CPU only, built only with the FreeType Adapter. The optional `--font <file>` path |
+| `examples/text/text_scene.hpp` | The GPU side that does not depend on the window: upload, pipelines, draws |
+| `examples/text/main.cpp` | The application: window, Swapchain, frame loop, synchronization |
+| `tests/test_example_text_scene.cpp` | `example.text_scene`: the same scene drawn offscreen and read back (the gate runs this one) |
+
+### The path, in order
+
+```
+ font file or hand-built shapes
+        |  (CPU)    generateGlyphField / rasterize         one GlyphBitmap per glyph, baked at ONE size
+        v
+   asset::packAtlas (PadFill::replicate_edge for a field)  one asset::GlyphAtlas: pages + entries
+        |  (GPU)    uploadGlyphAtlasBlocking               one 2D array image, view, sampler (GlyphAtlasGpu)
+        |           GlyphIndex::build                      RasterKey -> quad, uv, page
+        |           updateGlyphAtlasDescriptor             one descriptor set per atlas
+        v
+   placements (YOUR layout; a shaper fills them one day)   GlyphPlacement: glyph, pen x/y, em size, colour
+        |           buildGlyphInstances                    40-byte GlyphInstance records, once for static text
+        |           host-visible buffer / TransientBufferPool   the instances, in a buffer with vertex usage
+        v
+   per frame, in YOUR rendering scope:
+        recordSetViewport / recordSetScissor               yours: the glyph draws set neither
+        recordGlyphDraw (once per atlas and instance range)   bind, push constants, draw 4 vertices x N instances
+        v
+   pixels: shaders output premultiplied colour; the pipeline blends ONE, ONE_MINUS_SRC_ALPHA
+```
+
+1. **Bake once.** Both atlases of the example are baked at 32 pixels per em: a signed distance field (range 4 pixels,
+   padding 4) and a coverage raster. The hand-built shapes are packed with `asset::packAtlas` like a font's glyphs would
+   be (`text_content.hpp`: `packShapes`); with `--font` the field comes from `generateGlyphField` (msdf, from
+   `FontRasterizer::outline`) and the coverage from `FontRasterizer::rasterize` (`text_font.hpp`). The five shapes
+   need two pages on purpose (three 34 x 34 entries fit a 104 x 40 page): the example then uses the `page` of a
+   `GlyphInstance` and the array layers of the atlas image.
+2. **Upload and index.** `uploadGlyphAtlasBlocking` is used because the atlas is uploaded once before the frame loop,
+   where waiting is the simple and honest choice (its name says it waits). An application that streams atlases uses the
+   plan / create / items path with `graphics::prepareUploadBatch` and hands the staging memory to a `RetirementQueue`, as
+   `examples/textured_quad` does for its texture. The atlas image is left in `SHADER_READ_ONLY_OPTIMAL`, which is what the
+   descriptor write declares. `GlyphIndex::build` is the lookup that `buildGlyphInstances` uses.
+3. **Place.** A line is a list of glyphs with an advance each (`TextRow`), placed left to right from a pen position. This is
+   plain arithmetic in `rowPlacements`; **it is not shaping.** There is no kerning, no ligature, no cluster, no
+   bidirectional text and no fallback face. With `--font` the advance of each glyph comes from the font's metrics
+   and nothing else. A shaper (#301) would produce the same `GlyphPlacement` values from real text.
+4. **Build the instances.** The static lines (six lines, three sizes of each atlas) are built once with
+   `buildGlyphInstances` and written to one host-visible buffer through its mapping (`BufferMemoryIntent::host_sequential_write`,
+   one `flush`): a large static text would use `device_local` and an `UploadBatch` instead. The glyph policy is
+   `MissingGlyphPolicy::error`: a glyph that is not in the atlas is an error, never an invisible glyph. A distance-field line
+   is drawn at any `em_pixels` from the bake (`k = em_pixels / 32`); a coverage line is exact at its bake size (with
+   `pixel_snap`, so that texels meet pixels) and uses `CoverageScalePolicy::scale` for the other two, which is blurry by
+   design and is the point of the contrast.
+5. **Pipeline state.** `glyphShaderSpirv` and `glyphFragmentShaderFor(kind)` give the modules (the vertex module is shared),
+   `glyphDescriptorSetLayoutDescription` and `glyphPipelineLayoutDescription` the layouts, and `glyphPipelineDescription`
+   the pipeline, whose blend state is the premultiplied one the shaders need (`glyphBlendAttachmentState`). The pipelines
+   depend on the colour format only, so a Swapchain recreation rebuilds them only when the format changes; the extent
+   appears nowhere in the scene (the viewport is set from the acquired image every frame, and the push constants carry it).
+6. **The dynamic line.** The frame number in binary (a bar is 1, a ring is 0; digits with `--font`) is rebuilt every frame.
+   It follows the recipe of "Instance buffers and the dynamic text recipe": a `graphics::TransientBufferPool`, one buffer
+   description for the largest frame, `acquire`, write, `flush`, draw, `submitFenced`, `release` with the receipt, `collect`.
+   One thing the example does for you to see: the receipt's fence must stay alive and **must not be reset**, so every frame
+   gets a new fence (kept until the pool has seen the frame complete) instead of the one reused fence of the other
+   examples. The output line `dynamic-line buffers created=1 reused=N` is the pool's own account of it.
+7. **Draw.** In the application's rendering scope, with the viewport and the scissor set by the application,
+   `recordGlyphDraw` is called three times (the field lines, the coverage lines, the dynamic line). The clear colour is a
+   mid-grey: a blend state that is not premultiplied shows as dark or light fringes against it.
+
+### What the picture shows
+
+From top to bottom, in a mid-grey window: warm lines are the distance field at 32, 64 and 96 pixels per em from the one 32 pixel bake;
+blue lines are the coverage raster at 32 (exact), then stretched to 64 and 96; a pink line is the frame number in binary. The
+distance-field text stays sharp when it is magnified and when the window is resized; the stretched coverage text blurs.
+The offscreen test measures this as the "edge spread" along one scan line over the disc (the sum of 4 t (1 - t) over its pixels, so a pixel half way between the grey and the colour counts 1): at 96 pixels the distance-field disc scores 0.18 on one NVIDIA GPU and 0.48 on lavapipe, the stretched coverage disc 1.91 and 2.05. A single-channel distance field rounds sharp
+corners when it is magnified a lot (the triangle apex at 96 pixels is slightly soft); that is what the msdf of `--font` is for.
+
+### How it is verified
+
+- `example.text` (CTest, `--frames 90 --resize-at 30 --require-validation --require-resize`) runs the window: SKIP, never PASS,
+  without a window system or when the window system refuses the resize. The gate has no window system, so **the gate
+  cannot verify the window path** (Swapchain, resize, presentation, the per-frame fences): that is the hardware
+  verification of `docs/development/release-verification.md` (step 3 and the interactive item), and measurements are
+  recorded on #539.
+- `example.text_scene` (CTest, GPU, every usable device, validation layer silent) is what the gate runs: it includes the
+  example's own headers and draws the same scene into a 640 x 480 image, which it reads back. It checks the content, the
+  clear colour in the corner, the exact colour at the centre of every solid glyph of every static line, the hole of every ring, the sharpness
+  contrast above, the bits of the dynamic line for three frame numbers (a bar blended with the alpha of its colour, a ring
+  that shows the grey), and that the pool serves ONE buffer for all frames. With the FreeType Adapter it also builds the
+  `--font` content from the test font (glyphs A to E) and checks that every line has ink. It does not check the
+  window, and it does not compare the picture with a CPU reference (the comparison of `integration.asset_graphics.glyph_render`
+  does that for the shaders).
+- `--font <file>` is not part of any CTest (there is no font file to depend on); the test font covers the same code.
+
+### Not covered by part 4
+
+- Rotation, 3D or world-space transforms, outline and shadow effects, shaping, bidirectional text, line layout, UI (the example
+  draws axis-aligned pixel quads, and its strings and glyph lists are written by hand).
+- Atlas growth and eviction, text from a file with a fallback face, colour glyphs in the example (`color_bgra` is covered by
+  `integration.asset_graphics.glyph_render`).
+- Real-hardware and Wayland verification: manual, #539.
+
 ## What is not covered
 
-- The example and the release-verification additions (part 4) are a later part of #344. What parts 2 and 3 leave out is listed in
-  "Not covered by part 2" and "Not covered by part 3".
+- What parts 2, 3 and 4 leave out is listed in "Not covered by part 2", "Not covered by part 3" and "Not covered by part 4".
 - Shaping, bidirectional text, line layout and font fallback (#301 and the application).
 - Colour handling: the instance colour is not converted; `color_bgra` glyphs are indexed and placed like
   coverage glyphs, their pixel interpretation is the upload (part 2) and the shaders (part 3).

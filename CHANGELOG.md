@@ -8,6 +8,18 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **The text example and the glyph rendering walk-through, part 4 of #344 (refs #344, #203; with parts 1 to 3 this completes the scope of #344)**: `examples/text` (target
+  `terreate_example_text`, CTest `example.text`) is a window that draws hand-placed glyphs with the baseline glyph renderer: one signed distance field baked at 32 px per em drawn at 32, 64 and 96 px,
+  next to a coverage raster of the same shapes (exact at 32 px, stretched to 64 and 96: blurry by design), and a line rebuilt every frame in a buffer leased from a `TransientBufferPool` (the frame number
+  in binary), on a mid-grey clear colour, with the usual `--frames`, `--resize-at`, `--require-validation` and `--require-resize` and the `example.text: frames=PASS presented=N`, `device=`,
+  `glyphs=<n> atlases=<n> kinds=<list>` output. The default atlases are five hand-built analytic shapes packed with `asset::packAtlas` (no font file, no FreeType); with the FreeType Adapter built, `--font <file>`
+  draws the string `Terreate` from a font file through `generateGlyphField` (msdf) and the font's advances (this is NOT shaping). The scene (`text_content.hpp`, `text_scene.hpp`, `text_font.hpp`) has no window
+  dependency and is drawn offscreen by the new CTest `example.text_scene` (every usable device, validation layer silent: content, exact glyph colours, ring holes, the sharpness contrast of the
+  distance field against the stretched raster, the dynamic line for three frame numbers, the pool serving one buffer, and the font path from the test font), which is what the gate runs; the window path
+  itself needs a window system (`example.text` is SKIP without one) and is part of `docs/development/release-verification.md` (step 3, step 3b and an interactive item; measurements on other devices are recorded on #539).
+  `docs/architecture/asset_graphics_glyph.md` gains the walk-through "Drawing text with a baked atlas", and `docs/examples.md`, the getting-started page, the API and architecture indexes and the
+  `asset.md` rows no longer describe #344 as future work. Examples are not installed, so the installed components and `cmake.package_smoke` are unchanged. **Not covered: shaping (#301), rotation or 3D
+  transforms, outline and shadow effects, atlas growth, verification on real devices and on Wayland (manual, #539).**
 - **Glyph shaders, descriptions and the draw helper, part 3 of #344 (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains `<terreate/integration/asset_graphics/glyph_shaders.hpp>` and
   `glyph_render.hpp` (see `docs/architecture/asset_graphics_glyph.md`). The baseline GLSL (`integrations/asset-graphics/shaders/glyph.vert` and `glyph.frag`) is compiled OFFLINE
   (`shaders/make_glyph_spirv.sh`: glslangValidator, spirv-val) into one vertex and five fragment SPIR-V blobs (coverage, sdf and psdf, msdf, mtsdf, color_bgra) embedded in the private

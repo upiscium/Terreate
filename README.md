@@ -283,7 +283,9 @@ decoder, so process untrusted fonts in a separate restricted process.** FreeType
 `FREETYPE_DIR` (the devShell sets it, FreeType 2.14.3); only the shared library is accepted. Its option,
 `TERREATE_BUILD_ADAPTER_ASSET_FREETYPE`, is on by default only when `TERREATE_BUILD_ASSET` is on and a sufficient FreeType is found; request
 it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)`, which imports Asset, Core and FreeType (an Asset-only consumer needs
-no FreeType). Glyph metrics and rasterization follow in later parts.
+no FreeType). The glyph renderer of #344 (the glyph index and quads, the atlas upload, the baseline shaders and the draw helper, in
+`Terreate::IntegrationAssetGraphics`) and the example that draws text with it, `examples/text`, are described in
+[Glyph quads](docs/architecture/asset_graphics_glyph.md): it draws glyphs that the application has placed, it does not shape text.
 
 Graphics can also tell, before a Device exists, what a physical device can present
 to a Surface: `<terreate/graphics/presentation.hpp>` (#364) observes it and

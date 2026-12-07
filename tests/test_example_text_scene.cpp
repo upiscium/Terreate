@@ -1,0 +1,497 @@
+// The GPU half of examples/text without a window: the SAME scene code the example runs
+// (examples/text/text_content.hpp and text_scene.hpp) drawn into a 640 x 480 R8G8B8A8_UNORM image
+// on every usable device and read back. The example itself needs a window system and is SKIPped in
+// the gate (example.text); this test is what exercises its atlases, its static and dynamic
+// instances, its pipelines and its draw recording where there is none. What it cannot cover is the
+// window path: the Swapchain, the resize, the presentation, the per-frame fences of the loop.
+//
+// Checked, per device:
+//   - the content: five shapes, two atlases of two pages, the glyph count of the lines;
+//   - the picture: the corner is the clear colour (mid grey); the centre of a solid glyph of every
+//     static line is exactly the line's colour; the hole of a ring is the clear colour;
+//   - sharpness (the point of the example): at 96 px the edge of a distance-field disc (baked at 32
+//     px) is about one pixel wide, and the edge of the coverage disc stretched from the same bake
+//     is clearly wider (it is blurred). The measure is the "edge spread" of one scan line over the
+//     disc only: the sum of 4 t (1 - t) over its pixels (sdf 0.2 to 0.5, coverage about 2);
+//   - the dynamic line: for three frame numbers every bit cell is a bar (1) or a ring (0), blended
+//     with the alpha of the line's colour over the grey; the pool serves ONE buffer for every
+//     frame;
+//   - with the FreeType Adapter: the fixture font through fontContent (msdf from the outlines,
+//     advances from the metrics) drawn by the same Scene, with ink in every line.
+// The validation layer must be available and stay silent (tests/gpu_device_loop.hpp).
+#include <terreate/graphics/barriers.hpp>
+#include <terreate/graphics/command_pool.hpp>
+#include <terreate/graphics/image.hpp>
+#include <terreate/graphics/image_view.hpp>
+#include <terreate/graphics/readback_batch.hpp>
+#include <terreate/graphics/rendering_commands.hpp>
+#include <terreate/graphics/submission.hpp>
+#include <terreate/graphics/synchronization.hpp>
+
+#include "gpu_device_loop.hpp"
+#include "text_scene.hpp"
+#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
+#include "font_fixture_builder.hpp"
+#include "text_font.hpp"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+namespace graphics = terreate::graphics;
+namespace te = text_example;
+
+const char *test_name = "example.text_scene";
+
+constexpr std::uint32_t width = 640;
+constexpr std::uint32_t height = 480;
+constexpr vk::Format target_format = vk::Format::eR8G8B8A8Unorm;
+constexpr std::uint64_t wait_ns = 10'000'000'000;
+constexpr float grey = 127.5F; // the clear colour 0.5 in 1/255
+
+using Rgba8 = std::array<std::uint8_t, 4>;
+
+struct Context {
+  int failures = 0;
+  bool check(bool condition, const std::string &message) {
+    if (!condition) {
+      ++failures;
+      std::fprintf(stderr, "%s: assertion=FAIL: %s\n", test_name, message.c_str());
+    }
+    return condition;
+  }
+  template <typename T> bool succeeded(const terreate::Result<T> &result, const std::string &what) {
+    if (result)
+      return true;
+    return check(false, what + ": " + result.error().code().message() + " " +
+                            result.error().context() + " " + result.error().detail());
+  }
+};
+Context context;
+
+struct Image {
+  std::vector<Rgba8> pixels = std::vector<Rgba8>(std::size_t{width} * height);
+  [[nodiscard]] Rgba8 at(std::uint32_t x, std::uint32_t y) const {
+    return pixels[(std::size_t{y} * width) + x];
+  }
+};
+
+/// Everything per device that is not the scene: the offscreen target and a command pool.
+struct Rig {
+  gpu_loop::DeviceRun &gpu;
+  std::unique_ptr<graphics::CommandPool> command_pool{};
+  std::unique_ptr<graphics::Image> target{};
+  std::unique_ptr<graphics::ImageView> view{};
+  std::unique_ptr<te::Scene> scene{};
+  std::uint64_t serial = 0;
+  int identity = 0;
+};
+
+bool initRig(Rig &rig) {
+  auto &gpu = rig.gpu;
+  graphics::CommandPoolDescription pool_description;
+  pool_description.queue_family_index = static_cast<std::uint32_t>(gpu.queue.familyIndex());
+  auto pool = graphics::createCommandPool(gpu.device, pool_description);
+  if (!context.succeeded(pool, "CommandPool"))
+    return false;
+  rig.command_pool = std::make_unique<graphics::CommandPool>(std::move(*pool));
+  graphics::ImageDescription image_description;
+  image_description.format = target_format;
+  image_description.extent = vk::Extent3D{width, height, 1};
+  image_description.usage =
+      vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
+  auto target = graphics::createImage(gpu.allocator, image_description);
+  if (!context.succeeded(target, "target Image"))
+    return false;
+  rig.target = std::make_unique<graphics::Image>(std::move(*target));
+  graphics::ImageViewDescription view_description;
+  view_description.format = target_format;
+  view_description.subresource_range =
+      vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+  auto view = graphics::createImageView(gpu.device, *rig.target, view_description);
+  if (!context.succeeded(view, "target ImageView"))
+    return false;
+  rig.view = std::make_unique<graphics::ImageView>(std::move(*view));
+  return true;
+}
+
+const vk::ImageSubresourceRange color_range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+
+/// Records one frame of the example's scene into the target and the copy to the readback batch.
+bool recordFrame(Rig &rig, const graphics::CommandBuffer &command, const te::DynamicLine &dynamic,
+                 const graphics::PreparedReadbackBatch &readback) {
+  auto &device = rig.gpu.device;
+  if (!context.succeeded(graphics::recordImageBarrier(
+                             device, command, *rig.target,
+                             {.src_stage = vk::PipelineStageFlagBits2::eTopOfPipe,
+                              .dst_stage = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                              .dst_access = vk::AccessFlagBits2::eColorAttachmentWrite,
+                              .old_layout = vk::ImageLayout::eUndefined,
+                              .new_layout = vk::ImageLayout::eColorAttachmentOptimal,
+                              .subresource_range = color_range}),
+                         "barrier to colour attachment"))
+    return false;
+  graphics::RenderingDescription rendering;
+  rendering.render_area = vk::Rect2D{{0, 0}, {width, height}};
+  const vk::ClearValue clear{vk::ClearColorValue{std::array<float, 4>{0.5F, 0.5F, 0.5F, 1.0F}}};
+  rendering.color_attachments = {
+      {&*rig.target, &*rig.view, vk::ImageLayout::eColorAttachmentOptimal,
+       vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eStore, clear}};
+  auto scope = graphics::recordBeginRendering(device, command, rendering);
+  if (!context.succeeded(scope, "recordBeginRendering"))
+    return false;
+  const std::array<float, 2> viewport_px{static_cast<float>(width), static_cast<float>(height)};
+  const bool set =
+      context.succeeded(graphics::recordSetViewport(
+                            device, command,
+                            vk::Viewport{0.0F, 0.0F, viewport_px[0], viewport_px[1], 0.0F, 1.0F}),
+                        "viewport") &&
+      context.succeeded(
+          graphics::recordSetScissor(device, command, vk::Rect2D{{0, 0}, {width, height}}),
+          "scissor");
+  const bool drawn = set && context.succeeded(rig.scene->recordDraws(device, command, *scope,
+                                                                     viewport_px, dynamic),
+                                              "Scene::recordDraws");
+  if (!context.succeeded(graphics::recordEndRendering(device, command, std::move(*scope)),
+                         "recordEndRendering") ||
+      !drawn)
+    return false;
+  if (!context.succeeded(graphics::recordImageBarrier(
+                             device, command, *rig.target,
+                             {.src_stage = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                              .src_access = vk::AccessFlagBits2::eColorAttachmentWrite,
+                              .dst_stage = vk::PipelineStageFlagBits2::eTransfer,
+                              .dst_access = vk::AccessFlagBits2::eTransferRead,
+                              .old_layout = vk::ImageLayout::eColorAttachmentOptimal,
+                              .new_layout = vk::ImageLayout::eTransferSrcOptimal,
+                              .subresource_range = color_range}),
+                         "barrier to transfer source"))
+    return false;
+  return context.succeeded(graphics::recordReadbackBatch(device, command, readback),
+                           "recordReadbackBatch");
+}
+
+/// One frame of the example's per-frame flow: prepare the dynamic line, record, submit with a
+/// fence of the frame's own, hand the buffer back with the receipt, wait, collect, read back.
+std::optional<Image> renderFrame(Rig &rig, std::uint64_t frame) {
+  auto &device = rig.gpu.device;
+  auto dynamic = rig.scene->prepareDynamic(frame);
+  if (!context.succeeded(dynamic, "prepareDynamic"))
+    return std::nullopt;
+  VkBufferImageCopy2 region{VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2};
+  region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = VkExtent3D{width, height, 1};
+  const std::array<graphics::ImageReadbackItem, 1> reads{
+      {{&*rig.target, vk::ImageLayout::eTransferSrcOptimal, region}}};
+  auto readback = graphics::prepareReadbackBatch(
+      rig.gpu.allocator, graphics::ReadbackBatchDescription{.images = reads});
+  if (!context.succeeded(readback, "prepareReadbackBatch"))
+    return std::nullopt;
+  auto command = rig.command_pool->allocatePrimary();
+  if (!context.succeeded(command, "allocate a command buffer") ||
+      !context.succeeded(command->begin(vk::CommandBufferUsageFlagBits::eOneTimeSubmit),
+                         "begin the command buffer"))
+    return std::nullopt;
+  if (!recordFrame(rig, *command, *dynamic, *readback) ||
+      !context.succeeded(command->end(), "end the command buffer"))
+    return std::nullopt;
+  auto fence = graphics::createFence(device, {});
+  if (!context.succeeded(fence, "Fence"))
+    return std::nullopt;
+  const std::array<const graphics::CommandBuffer *, 1> commands{&*command};
+  auto receipt = graphics::submitFenced(
+      device, rig.gpu.queue, *fence, {&rig.identity, ++rig.serial}, {.command_buffers = commands});
+  if (!context.succeeded(receipt, "submitFenced"))
+    return std::nullopt;
+  if (!context.succeeded(rig.scene->releaseDynamic(*dynamic, *receipt), "releaseDynamic"))
+    return std::nullopt;
+  const auto waited = fence->wait(wait_ns);
+  if (!waited || *waited != graphics::WaitStatus::satisfied) {
+    // The GPU may still use the resources: do not destroy them.
+    std::fprintf(stderr, "%s: validation=BLOCKED: the frame fence did not signal\n", test_name);
+    std::fflush(stderr);
+    std::_Exit(EXIT_FAILURE);
+  }
+  const auto collected = rig.scene->collectDynamic(rig.serial);
+  if (context.succeeded(collected, "collectDynamic"))
+    context.check(collected->freed == 1 && collected->still_parked == 0,
+                  "the completed frame's dynamic buffer is free again");
+  const std::array<graphics::SubmissionReceipt, 1> uses{*receipt};
+  auto copied = graphics::tryCopyCompletedReadbackBatch(device, *readback, uses);
+  if (!context.succeeded(copied, "tryCopyCompletedReadbackBatch") || copied->images().size() != 1)
+    return std::nullopt;
+  const auto pitch = copied->images()[0].row_pitch_bytes;
+  Image image;
+  for (std::uint32_t y = 0; y < height; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      std::memcpy(image.pixels[(std::size_t{y} * width) + x].data(),
+                  copied->imageDataFor(0).data() + (std::size_t{y} * pitch) + (std::size_t{x} * 4),
+                  4);
+    }
+  }
+  return image;
+}
+
+// ---- Looking at the picture -------------------------------------------------------------------
+
+bool near(const Rgba8 &a, const std::array<float, 4> &expected, float tolerance) {
+  for (std::size_t c = 0; c < 4; ++c) {
+    if (std::fabs(static_cast<float>(a[c]) - expected[c]) > tolerance)
+      return false;
+  }
+  return true;
+}
+
+std::string show(const Rgba8 &p) {
+  return "(" + std::to_string(p[0]) + "," + std::to_string(p[1]) + "," + std::to_string(p[2]) +
+         "," + std::to_string(p[3]) + ")";
+}
+
+/// Where the centre of a glyph pen-placed at `pen` (all shapes are centred in their 32 pixel
+/// bitmap, 16 pixels from its left edge and 12 above the baseline at the bake size) lies in pixels.
+struct Spot {
+  std::uint32_t x = 0;
+  std::uint32_t y = 0;
+};
+
+/// A pen position: x along the line, y on the baseline.
+struct Pen {
+  float x = 0.0F;
+  float y = 0.0F;
+};
+
+Spot centreOf(const Pen &pen, float em_pixels) {
+  const float k = em_pixels / te::bake_em;
+  return {static_cast<std::uint32_t>(std::floor(pen.x + (16.0F * k))),
+          static_cast<std::uint32_t>(std::floor(pen.y - (12.0F * k)))};
+}
+
+float penOf(const te::TextRow &row, std::size_t index) {
+  float pen = row.x;
+  for (std::size_t i = 0; i < index; ++i)
+    pen += row.glyphs[i].advance_em * row.em_pixels;
+  return pen;
+}
+
+/// The expected pixel of an opaque glyph of `colour` over the grey.
+std::array<float, 4> opaque(const std::array<std::uint8_t, 4> &colour) {
+  return {static_cast<float>(colour[0]), static_cast<float>(colour[1]),
+          static_cast<float>(colour[2]), 255.0F};
+}
+
+/// How spread out the edge of a disc is along one scan line, in pixels: the sum over the pixels
+/// between the two x limits of 4 t (1 - t), where t is the pixel between the grey (0) and the line
+/// colour (1) by the channel that differs most. A pixel half way is worth 1, a pixel that is grey
+/// or the full colour is worth 0: a perfectly sharp edge is worth at most 1, a ramp over n pixels
+/// about 2n/3.
+float edgeSpread(const Image &image, std::uint32_t y, std::pair<std::uint32_t, std::uint32_t> xs,
+                 const std::array<std::uint8_t, 4> &colour) {
+  std::size_t channel = 0;
+  for (std::size_t c = 1; c < 3; ++c) {
+    if (std::fabs(static_cast<float>(colour[c]) - grey) >
+        std::fabs(static_cast<float>(colour[channel]) - grey))
+      channel = c;
+  }
+  const float span = static_cast<float>(colour[channel]) - grey;
+  float spread = 0.0F;
+  for (std::uint32_t x = xs.first; x < xs.second; ++x) {
+    const float t =
+        std::clamp((static_cast<float>(image.at(x, y)[channel]) - grey) / span, 0.0F, 1.0F);
+    spread += 4.0F * t * (1.0F - t);
+  }
+  return spread;
+}
+
+// ---- The checks -------------------------------------------------------------------------------
+
+void checkContent(const te::Scene &scene) {
+  const te::SceneContent &content = scene.content();
+  context.check(content.field.pages.size() == 2 && content.coverage.pages.size() == 2,
+                "five 34 x 34 entries need two 104 x 40 pages");
+  context.check(content.field.entries.size() == 5 && content.coverage.entries.size() == 5,
+                "five shapes in each atlas");
+  context.check(scene.glyphCount() == 6 * 5 + 8, "six lines of five glyphs and eight bits");
+  context.check(scene.atlasCount() == 2 && scene.kinds() == "sdf,coverage",
+                "two atlases, sdf and coverage");
+}
+
+/// The static lines: a solid glyph is the line's colour at its centre, a ring is a hole.
+void checkStaticLines(const Image &image, const te::SceneContent &content) {
+  context.check(near(image.at(0, 0), {grey, grey, grey, 255.0F}, 1.5F),
+                "the corner is the clear colour, " + show(image.at(0, 0)));
+  for (const te::TextRow &row : content.rows) {
+    for (std::size_t g = 0; g < row.glyphs.size(); ++g) {
+      const Spot spot = centreOf({penOf(row, g), row.y}, row.em_pixels);
+      const Rgba8 pixel = image.at(spot.x, spot.y);
+      const bool ring = row.glyphs[g].glyph == te::shapeKey(te::Shape::ring);
+      const std::string where = "row at y=" + std::to_string(static_cast<int>(row.y)) + " em " +
+                                std::to_string(static_cast<int>(row.em_pixels)) + " glyph " +
+                                std::to_string(g) + " " + show(pixel);
+      if (ring)
+        context.check(near(pixel, {grey, grey, grey, 255.0F}, 1.5F),
+                      "the hole of a ring: " + where);
+      else
+        context.check(near(pixel, opaque(row.color), 1.5F),
+                      "the glyph is the line colour: " + where);
+    }
+  }
+}
+
+/// The point of the example: a distance field stays sharp when it is magnified, a raster blurs.
+void checkSharpness(const Image &image, const te::SceneContent &content,
+                    const std::string &device) {
+  const te::TextRow *field = nullptr;
+  const te::TextRow *coverage = nullptr;
+  for (const te::TextRow &row : content.rows) {
+    if (row.em_pixels != 96.0F)
+      continue;
+    (row.atlas == te::AtlasSlot::field ? field : coverage) = &row;
+  }
+  if (!context.check(field != nullptr && coverage != nullptr, "a field and a coverage line at 96"))
+    return;
+  // The disc is glyph 2; its radius is 12 bake pixels, 36 at 96 px per em.
+  const auto width_of = [&](const te::TextRow &row) {
+    const Spot spot = centreOf({penOf(row, 2), row.y}, row.em_pixels);
+    return edgeSpread(image, spot.y, {spot.x + 20, spot.x + 50}, row.color);
+  };
+  const float sharp = width_of(*field);
+  const float blurred = width_of(*coverage);
+  std::printf("%s: measure device=%s edge-spread sdf96=%.2f coverage96=%.2f\n", test_name,
+              device.c_str(), static_cast<double>(sharp), static_cast<double>(blurred));
+  context.check(sharp <= 1.5F, device + ": the distance field edge is about one pixel wide: " +
+                                   std::to_string(sharp));
+  context.check(blurred >= 1.5F * sharp && blurred >= 1.5F,
+                device + ": the stretched coverage edge is wider: " + std::to_string(blurred));
+}
+
+/// The dynamic line: bit cell i is a bar (1) or a ring (0) blended with the alpha of the colour.
+void checkCounter(const Image &image, const te::CounterLine &line, std::uint64_t frame) {
+  const float alpha = static_cast<float>(line.color[3]) / 255.0F;
+  const std::array<float, 4> ink{
+      (static_cast<float>(line.color[0]) * alpha) + (grey * (1.0F - alpha)),
+      (static_cast<float>(line.color[1]) * alpha) + (grey * (1.0F - alpha)),
+      (static_cast<float>(line.color[2]) * alpha) + (grey * (1.0F - alpha)), 255.0F};
+  float pen = line.x;
+  for (std::uint32_t i = 0; i < line.bits; ++i) {
+    const bool set = (((frame >> (line.bits - 1U - i)) & 1U) != 0U);
+    const Spot spot = centreOf({pen, line.y}, line.em_pixels);
+    const Rgba8 pixel = image.at(spot.x, spot.y);
+    context.check(near(pixel, set ? ink : std::array<float, 4>{grey, grey, grey, 255.0F}, 3.0F),
+                  "frame " + std::to_string(frame) + " bit " + std::to_string(i) +
+                      (set ? " is a bar " : " is a ring ") + show(pixel));
+    pen += line.advance_em * line.em_pixels;
+  }
+}
+
+/// A line drawn from a font has ink in its band.
+void checkInk(const Image &image, const te::TextRow &row, const std::string &device) {
+  std::size_t ink = 0;
+  const auto top = static_cast<std::uint32_t>(std::max(0.0F, row.y - row.em_pixels));
+  const auto bottom = static_cast<std::uint32_t>(std::min(static_cast<float>(height - 1U), row.y));
+  for (std::uint32_t y = top; y <= bottom; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      if (!near(image.at(x, y), {grey, grey, grey, 255.0F}, 8.0F))
+        ++ink;
+    }
+  }
+  context.check(ink > 100, device + ": the line at y=" + std::to_string(static_cast<int>(row.y)) +
+                               " has ink: " + std::to_string(ink));
+}
+
+// ---- The device -------------------------------------------------------------------------------
+
+void handBuiltCase(Rig &rig) {
+  auto content = te::handBuiltContent();
+  if (!context.succeeded(content, "handBuiltContent"))
+    return;
+  auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
+                                 std::move(*content), target_format);
+  if (!context.succeeded(scene, "Scene::create"))
+    return;
+  rig.scene = std::make_unique<te::Scene>(std::move(*scene));
+  checkContent(*rig.scene);
+  // Frames 5, 6 and 170 (10101010): the pool must serve one buffer for all of them.
+  const std::array<std::uint64_t, 3> frames{5, 6, 170};
+  for (const std::uint64_t frame : frames) {
+    const auto image = renderFrame(rig, frame);
+    if (!image)
+      return;
+    checkCounter(*image, rig.scene->content().counter, frame);
+    if (frame == frames[0]) {
+      checkStaticLines(*image, rig.scene->content());
+      checkSharpness(*image, rig.scene->content(), rig.gpu.device_name);
+    }
+  }
+  const auto statistics = rig.scene->poolStatistics();
+  context.check(statistics.created_count == 1 && statistics.reused_count == 2 &&
+                    statistics.leased_count == 0,
+                "one dynamic buffer created and reused for the other two frames");
+  rig.scene.reset();
+}
+
+#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
+// The optional font path of the example: the test font of the FreeType Adapter tests, with the
+// glyphs A to E, goes through fontContent and the same Scene.
+void fontCase(Rig &rig) {
+  namespace fx = terreate::tests::fontfixture;
+  const fx::Bytes font = fx::build();
+  auto content = te::fontContent(fx::view(font), "fixture.ttf", "ABCDE");
+  if (!context.succeeded(content, "fontContent"))
+    return;
+  context.check(content->field.kind == terreate::asset::GlyphRasterKind::msdf &&
+                    content->coverage.kind == terreate::asset::GlyphRasterKind::coverage,
+                "the font path makes an msdf atlas and a coverage atlas");
+  auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
+                                 std::move(*content), target_format);
+  if (!context.succeeded(scene, "Scene::create (font)"))
+    return;
+  rig.scene = std::make_unique<te::Scene>(std::move(*scene));
+  context.check(rig.scene->kinds() == "msdf,coverage", "the font scene draws msdf and coverage");
+  const auto image = renderFrame(rig, 1);
+  if (image) {
+    for (const te::TextRow &row : rig.scene->content().rows)
+      checkInk(*image, row, rig.gpu.device_name);
+  }
+  rig.scene.reset();
+}
+#endif
+
+gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
+  const auto *plan = run.device.plan();
+  if (plan == nullptr || !plan->enabledFeatures13().dynamicRendering) {
+    std::printf("%s: device=%s SKIP reason=dynamicRendering is not available\n", test_name,
+                run.device_name.c_str());
+    return gpu_loop::DeviceOutcome::skipped;
+  }
+  const int failures_before = context.failures;
+  Rig rig{run};
+  if (!initRig(rig))
+    return gpu_loop::DeviceOutcome::failed;
+  handBuiltCase(rig);
+#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
+  fontCase(rig);
+#endif
+  return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
+                                             : gpu_loop::DeviceOutcome::failed;
+}
+} // namespace
+
+int main() {
+  const int status = gpu_loop::runOnEveryDevice(
+      {test_name, "text_scene", "terreate-example-text-scene"}, exercise);
+  if (status == EXIT_SUCCESS && context.failures != 0)
+    return EXIT_FAILURE;
+  return status;
+}
