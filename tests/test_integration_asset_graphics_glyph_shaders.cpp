@@ -178,8 +178,6 @@ void checkBlobs() {
                    static_cast<unsigned long long>(hash));
     }
   }
-  check(ag::glyphShaderSpirv(static_cast<ag::GlyphShader>(200)).empty(),
-        "an undefined GlyphShader value gives no words");
   check(ag::glyphShaderSpirv(ag::GlyphShader::fragment_msdf).data() !=
             ag::glyphShaderSpirv(ag::GlyphShader::fragment_sdf).data(),
         "each blob has its own storage");

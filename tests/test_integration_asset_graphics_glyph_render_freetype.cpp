@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -193,7 +194,7 @@ void drawGlyph(gk::Kit &kit, const std::string &device, const Fixture &fixture,
                 device + ": " + draw.name + ": the corner is untouched");
 }
 
-std::optional<Fixture> fixture;
+std::unique_ptr<Fixture> fixture;
 
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   const auto *plan = run.device.plan();
@@ -215,7 +216,8 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
 } // namespace
 
 int main() {
-  fixture = makeFixture();
+  if (auto made = makeFixture())
+    fixture = std::make_unique<Fixture>(std::move(*made));
   if (!fixture) {
     std::fprintf(stderr, "%s: assertion=FAIL: the FreeType fixture glyph could not be prepared\n",
                  test_name);

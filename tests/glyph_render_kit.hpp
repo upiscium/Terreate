@@ -106,7 +106,14 @@ enum class Shape : std::uint8_t { disc, rounded_square };
 
 /// The signed distance in bitmap pixels, positive inside, of `shape` of the given size (the disc's
 /// radius or the rounded square's half width) at the centre of texel (x, y) of a 28 x 28 bitmap.
-inline float signedDistance(Shape shape, float size, std::uint32_t x, std::uint32_t y) {
+struct Texel {
+  std::uint32_t x = 0;
+  std::uint32_t y = 0;
+};
+
+inline float signedDistance(Shape shape, float size, Texel texel) {
+  const std::uint32_t x = texel.x;
+  const std::uint32_t y = texel.y;
   const float cx = static_cast<float>(x) + 0.5F - 14.0F;
   const float cy = static_cast<float>(y) + 0.5F - 14.0F;
   if (shape == Shape::disc)
@@ -139,7 +146,9 @@ struct AtlasSpec {
 
 /// The semantic colour (R, G, B) of texel (x, y) of the colour glyphs: every channel differs, so
 /// a swapped red and blue is visible.
-inline std::array<std::uint8_t, 3> glyphColor(std::uint32_t x, std::uint32_t y) {
+inline std::array<std::uint8_t, 3> glyphColor(Texel texel) {
+  const std::uint32_t x = texel.x;
+  const std::uint32_t y = texel.y;
   return {static_cast<std::uint8_t>(30U + (7U * x)), static_cast<std::uint8_t>(30U + (7U * y)),
           static_cast<std::uint8_t>(210U - (3U * x))};
 }
@@ -158,32 +167,31 @@ inline void putTexel(std::vector<std::byte> &bytes, std::size_t at,
 }
 
 /// The bytes of the content texel (x, y) of a glyph of `shape` in an atlas of `spec`.
-inline std::vector<std::uint8_t> texelOf(const AtlasSpec &spec, Shape shape, std::uint32_t x,
-                                         std::uint32_t y) {
+inline std::vector<std::uint8_t> texelOf(const AtlasSpec &spec, Shape shape, Texel texel) {
   using asset::GlyphRasterKind;
   const float size = 8.0F;
   switch (spec.kind) {
   case GlyphRasterKind::coverage:
-    return {coverageByte(signedDistance(shape, size, x, y))};
+    return {coverageByte(signedDistance(shape, size, texel))};
   case GlyphRasterKind::sdf:
   case GlyphRasterKind::psdf:
-    return {fieldByte(signedDistance(shape, size, x, y))};
+    return {fieldByte(signedDistance(shape, size, texel))};
   case GlyphRasterKind::msdf:
   case GlyphRasterKind::mtsdf: {
     // Three different fields: the median is the middle one (B), which is neither the first nor
     // the largest, so a wrong channel or a wrong median is seen. The alpha of an mtsdf is a
     // different field again (the baseline shader must not read it).
-    const std::uint8_t r = fieldByte(signedDistance(shape, size + 2.0F, x, y));
-    const std::uint8_t g = fieldByte(signedDistance(shape, size - 2.0F, x, y));
-    const std::uint8_t b = fieldByte(signedDistance(shape, size, x, y));
+    const std::uint8_t r = fieldByte(signedDistance(shape, size + 2.0F, texel));
+    const std::uint8_t g = fieldByte(signedDistance(shape, size - 2.0F, texel));
+    const std::uint8_t b = fieldByte(signedDistance(shape, size, texel));
     const std::uint8_t a = spec.kind == GlyphRasterKind::mtsdf
-                               ? fieldByte(signedDistance(shape, size + 4.0F, x, y))
+                               ? fieldByte(signedDistance(shape, size + 4.0F, texel))
                                : std::uint8_t{255};
     return {r, g, b, a};
   }
   case GlyphRasterKind::color_bgra: {
-    const auto rgb = glyphColor(x, y);
-    const std::uint8_t alpha = coverageByte(signedDistance(shape, size, x, y));
+    const auto rgb = glyphColor(texel);
+    const std::uint8_t alpha = coverageByte(signedDistance(shape, size, texel));
     std::array<std::uint8_t, 3> stored = rgb;
     if (spec.alpha == asset::AlphaMode::premultiplied) {
       for (auto &channel : stored)
@@ -207,7 +215,7 @@ inline asset::ImageData makePage(const AtlasSpec &spec, Shape shape) {
   page.data.assign(pitch * spec.page_height, std::byte{0});
   for (std::uint32_t y = 0; y < content_extent; ++y) {
     for (std::uint32_t x = 0; x < content_extent; ++x) {
-      const auto value = texelOf(spec, shape, x, y);
+      const auto value = texelOf(spec, shape, {x, y});
       putTexel(page.data, ((content_origin + y) * pitch) + ((content_origin + x) * texel), value);
     }
   }
@@ -288,7 +296,10 @@ inline ReferenceAtlas makeReference(const asset::GlyphAtlas &atlas,
 }
 
 /// Bilinear fetch with clamp to edge, texel centres at +0.5, as a linear sampler without mips.
-inline Rgba sampleBilinear(const ReferenceAtlas &atlas, std::uint32_t page, float u, float v) {
+inline Rgba sampleBilinear(const ReferenceAtlas &atlas, std::uint32_t page,
+                           std::array<float, 2> uv) {
+  const float u = uv[0];
+  const float v = uv[1];
   const float tx = (u * static_cast<float>(atlas.width)) - 0.5F;
   const float ty = (v * static_cast<float>(atlas.height)) - 0.5F;
   const float fx0 = std::floor(tx);
@@ -370,7 +381,8 @@ inline void drawReference(Image8 &image, const ReferenceAtlas &atlas,
           continue;
         const float u = instance.uv[0] + (tx * (instance.uv[2] - instance.uv[0]));
         const float v = instance.uv[1] + (ty * (instance.uv[3] - instance.uv[1]));
-        const Rgba out = shade(atlas, sampleBilinear(atlas, instance.page, u, v), uv_fwidth, color);
+        const Rgba out =
+            shade(atlas, sampleBilinear(atlas, instance.page, {u, v}), uv_fwidth, color);
         Rgba8 &dst = image[(static_cast<std::size_t>(y) * target_size) + x];
         for (std::size_t c = 0; c < 4; ++c) {
           const float d = static_cast<float>(dst[c]) / 255.0F;
@@ -417,7 +429,7 @@ inline Difference compare(const Image8 &actual, const Image8 &expected) {
 /// An atlas uploaded with the part 2 path, its index, its descriptor set and its CPU reference.
 struct AtlasResources {
   asset::GlyphAtlas cpu;
-  std::optional<ag::GlyphAtlasUploadResult> gpu;
+  std::unique_ptr<ag::GlyphAtlasUploadResult> gpu;
   ag::GlyphIndex index;
   graphics::DescriptorSet set;
   ReferenceAtlas reference;
@@ -429,15 +441,15 @@ struct AtlasResources {
 struct Kit {
   gpu_loop::DeviceRun *gpu = nullptr;
   Context *context = nullptr;
-  std::optional<graphics::DescriptorSetLayout> set_layout;
-  std::optional<graphics::PipelineLayout> pipeline_layout;
-  std::optional<graphics::DescriptorPool> pool;
-  std::optional<graphics::ShaderModule> vertex;
+  std::unique_ptr<graphics::DescriptorSetLayout> set_layout;
+  std::unique_ptr<graphics::PipelineLayout> pipeline_layout;
+  std::unique_ptr<graphics::DescriptorPool> pool;
+  std::unique_ptr<graphics::ShaderModule> vertex;
   std::map<ag::GlyphShader, graphics::ShaderModule> fragments;
   std::map<ag::GlyphShader, graphics::GraphicsPipeline> pipelines;
-  std::optional<graphics::Image> target;
-  std::optional<graphics::ImageView> target_view;
-  std::optional<graphics::CommandPool> command_pool;
+  std::unique_ptr<graphics::Image> target;
+  std::unique_ptr<graphics::ImageView> target_view;
+  std::unique_ptr<graphics::CommandPool> command_pool;
   graphics::CompletionIdentity identity{};
   std::uint64_t serial = 0;
 };
@@ -483,24 +495,24 @@ inline bool initKit(Kit &kit, gpu_loop::DeviceRun &gpu, Context &context) {
       graphics::createDescriptorSetLayout(gpu.device, ag::glyphDescriptorSetLayoutDescription());
   if (!context.succeeded(set_layout, "DescriptorSetLayout"))
     return false;
-  kit.set_layout.emplace(std::move(*set_layout));
+  kit.set_layout = std::make_unique<graphics::DescriptorSetLayout>(std::move(*set_layout));
   const std::array<const graphics::DescriptorSetLayout *, 1> layouts{&*kit.set_layout};
   auto pipeline_layout =
       graphics::createPipelineLayout(gpu.device, layouts, ag::glyphPipelineLayoutDescription());
   if (!context.succeeded(pipeline_layout, "PipelineLayout"))
     return false;
-  kit.pipeline_layout.emplace(std::move(*pipeline_layout));
+  kit.pipeline_layout = std::make_unique<graphics::PipelineLayout>(std::move(*pipeline_layout));
   graphics::DescriptorPoolDescription pool_description;
   pool_description.max_sets = 16;
   pool_description.sizes = {{vk::DescriptorType::eCombinedImageSampler, 16}};
   auto pool = graphics::createDescriptorPool(gpu.device, pool_description);
   if (!context.succeeded(pool, "DescriptorPool"))
     return false;
-  kit.pool.emplace(std::move(*pool));
+  kit.pool = std::make_unique<graphics::DescriptorPool>(std::move(*pool));
   auto vertex = makeModule(kit, ag::GlyphShader::vertex);
   if (!vertex)
     return false;
-  kit.vertex.emplace(std::move(*vertex));
+  kit.vertex = std::make_unique<graphics::ShaderModule>(std::move(*vertex));
 
   graphics::ImageDescription image_description;
   image_description.format = target_format;
@@ -510,7 +522,7 @@ inline bool initKit(Kit &kit, gpu_loop::DeviceRun &gpu, Context &context) {
   auto target = graphics::createImage(gpu.allocator, image_description);
   if (!context.succeeded(target, "target Image"))
     return false;
-  kit.target.emplace(std::move(*target));
+  kit.target = std::make_unique<graphics::Image>(std::move(*target));
   graphics::ImageViewDescription view_description;
   view_description.format = target_format;
   view_description.subresource_range =
@@ -518,13 +530,13 @@ inline bool initKit(Kit &kit, gpu_loop::DeviceRun &gpu, Context &context) {
   auto view = graphics::createImageView(gpu.device, *kit.target, view_description);
   if (!context.succeeded(view, "target ImageView"))
     return false;
-  kit.target_view.emplace(std::move(*view));
+  kit.target_view = std::make_unique<graphics::ImageView>(std::move(*view));
   graphics::CommandPoolDescription pool_command;
   pool_command.queue_family_index = static_cast<std::uint32_t>(gpu.queue.familyIndex());
   auto command_pool = graphics::createCommandPool(gpu.device, pool_command);
   if (!context.succeeded(command_pool, "CommandPool"))
     return false;
-  kit.command_pool.emplace(std::move(*command_pool));
+  kit.command_pool = std::make_unique<graphics::CommandPool>(std::move(*command_pool));
   kit.identity = {&kit, 0};
   return true;
 }
@@ -539,7 +551,7 @@ inline std::unique_ptr<AtlasResources> makeResources(Kit &kit, asset::GlyphAtlas
       ag::GlyphAtlasUploadConvenienceDescription(ag::Rgb8Policy::expand_to_rgba8, 0.0F));
   if (!kit.context->succeeded(uploaded, "uploadGlyphAtlasBlocking"))
     return nullptr;
-  resources->gpu.emplace(std::move(*uploaded));
+  resources->gpu = std::make_unique<ag::GlyphAtlasUploadResult>(std::move(*uploaded));
   auto index = ag::GlyphIndex::build(resources->cpu, 0.0F);
   if (!kit.context->succeeded(index, "GlyphIndex::build"))
     return nullptr;
