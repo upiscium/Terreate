@@ -8,6 +8,21 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph distance fields, part 3b: error correction of `msdf` and `mtsdf` (#343; refs #203; completes the scope of #343)**: `ErrorCorrection` gains
+  `sign_fallback` and `interpolation_clash` (append-only; valid for `msdf` and `mtsdf` only, `sdf` and `psdf` still require 0, any other value is
+  `invalid_option`). Both run on the float working surface and replace the three colour channels of a texel by the TRUE signed distance of that texel,
+  never by a median; `none` is byte-identical to before. `sign_fallback` replaces a texel whose median sign disagrees with the true inside (winding or
+  parity). `interpolation_clash` adds an exact test of every horizontal and vertical texel pair (the median of the bilinear interpolation is piecewise
+  linear; it is evaluated at the ends and at the kinks `t_ij = (a_i - a_j) / ((a_i - a_j) - (b_i - b_j))`; more sign changes than 0, or 1 when the
+  ends differ, is a clash) and replaces both texels of a clash in one pass, except the 4 x 4 texels around every run seam, which are protected so
+  that the sharp corner survives (the sign step is not blocked by protection). `FieldEffective::texels_sign_corrected`, `texels_clash_corrected` and
+  `texels_protected` now count; `work` gains `pixels x 4` with a correction (checked against `max_work` before allocation), and the working memory is
+  21 bytes per pixel instead of 16. `backend_version` stays 1. Tests: `asset.glyph_field` (an exact reference of the clash test with a brute-force
+  cross-check, the invariants of every correction, protection both ways, overlap, a 4x reconstruction no worse than `none` on square, triangle and
+  L shape and far better on overlapping rectangles, three golden hashes) and `adapter.asset_freetype_field` (A and D with every mode). **Not covered:
+  diagonal pairs and 2 x 2 checks, distinguishing a thin feature from a speckle (a sliver loses up to 0.35 px), distant same-colour clashes of
+  `simple`, correct magnitudes under overlapping contours, ink-trap colouring.**
+
 - **Glyph distance fields, part 3a: `psdf`, `msdf`, `mtsdf` (#343; refs #203)**: `generateGlyphField` now generates the pseudo-distance field `psdf`
   (`r8`, `r32f`), the multi-channel field `msdf` (`rgb8`, `rgba8`, `rgba32f`) and `mtsdf` (`rgba8`, `rgba32f`; alpha is the true `sdf` value) instead of
   rejecting them. Corners are found from the exact integer control points (a turn above `FieldRequest::corner_turn_rad`, or 90 degrees or more), runs

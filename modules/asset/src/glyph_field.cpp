@@ -99,6 +99,11 @@ bool isColourKind(GlyphRasterKind kind) {
 // which a caller passing a float pi / 2 relies on).
 constexpr float max_corner_turn_rad = static_cast<float>(detail::kPi * 0.5);
 
+bool isCorrectionEnumerator(ErrorCorrection correction) {
+  return correction == ErrorCorrection::none || correction == ErrorCorrection::sign_fallback ||
+         correction == ErrorCorrection::interpolation_clash;
+}
+
 // The members that belong to one kind: the validation matrix of the part 3a of #343.
 terreate::Result<void> checkKindMembers(const FieldRequest &request) {
   const bool run_kind = isRunKind(request.kind);
@@ -116,9 +121,10 @@ terreate::Result<void> checkKindMembers(const FieldRequest &request) {
     if (request.edge_coloring != EdgeColoring::simple)
       return fail(FieldError::invalid_option,
                   "edge_coloring must be EdgeColoring::simple for msdf and mtsdf");
-    if (request.error_correction != ErrorCorrection::none)
+    if (!isCorrectionEnumerator(request.error_correction))
       return fail(FieldError::invalid_option,
-                  "error_correction must be ErrorCorrection::none for msdf and mtsdf");
+                  "error_correction must be none, sign_fallback or interpolation_clash for msdf "
+                  "and mtsdf");
     return {};
   }
   if (request.edge_coloring != EdgeColoring{})
@@ -1224,17 +1230,21 @@ struct WorkShape {
   std::uint64_t segments; // an upper bound of the flattened segments
   std::uint64_t weight;   // 1 for sdf, 2 for the run kinds
   std::uint64_t contours;
+  std::uint64_t per_pixel; // work per pixel besides the distance evaluations: 4 for a correction
 };
 
 // The work checks: pixels x segments x weight, and the segment pairs of the overlap check (plus,
 // for the run kinds, the contours x segments of the sign probe), each at most max_work. All integer
 // arithmetic is checked: the factors are bounded before they are multiplied.
 terreate::Result<void> checkWork(const FieldLimits &limits, const WorkShape &shape) {
-  if (shape.pixels > limits.max_work / shape.segments / shape.weight)
+  // pixels * (segments * weight + per_pixel) <= max_work; the factor fits (segments <= 2^32).
+  const std::uint64_t per_pixel_cost =
+      std::max<std::uint64_t>(1, shape.segments * shape.weight + shape.per_pixel);
+  if (shape.pixels > limits.max_work / per_pixel_cost)
     return fail(FieldError::work_limit_exceeded,
                 "pixels (" + str(shape.pixels) + ") times flattened segments (up to " +
-                    str(shape.segments) + ") times " + str(shape.weight) + " is above max_work " +
-                    str(limits.max_work));
+                    str(shape.segments) + ") times " + str(shape.weight) + " plus pixels times " +
+                    str(shape.per_pixel) + " is above max_work " + str(limits.max_work));
   const std::uint64_t pairs = (shape.segments * (shape.segments - 1)) / 2;
   if (pairs > limits.max_work)
     return fail(FieldError::work_limit_exceeded,
@@ -1274,14 +1284,18 @@ Vec centreOf(const Extent &extent, std::uint32_t col, std::uint32_t row) {
              extent.top + static_cast<double>(row) + 0.5};
 }
 
+// Whether the sample point is inside by the fill rule.
+bool isInside(const Sample &sample, bool non_zero) {
+  return non_zero ? sample.winding != 0 : (sample.crossings % 2U) != 0;
+}
+
 // The signed true distance of a sample: the distance, positive inside (by the fill rule), or
 // the distance itself for an unsigned field.
 double trueSigned(const Sample &sample, bool non_zero, bool is_signed) {
   const double distance = std::sqrt(sample.distance_squared);
   if (!is_signed)
     return distance;
-  const bool inside = non_zero ? sample.winding != 0 : (sample.crossings % 2U) != 0;
-  return inside ? distance : -distance;
+  return isInside(sample, non_zero) ? distance : -distance;
 }
 
 // The r8 code of a stored value in 0..1.
@@ -1313,8 +1327,17 @@ void fillSingle(GlyphBitmap &bitmap, const Extent &extent, const ValueMap &map,
 
 // The float working surface of msdf and mtsdf: 4 floats (R, G, B, A) per pixel, every value
 // rounded once from binary64. A (16 bytes per pixel) is what later corrections work on.
+// The flag bits of a pixel next to the float surface of a correcting mode.
+constexpr std::uint8_t flag_inside = 1;    // the true inside by the fill rule (winding or parity)
+constexpr std::uint8_t flag_protected = 2; // around a run seam: the clash step never replaces it
+constexpr std::uint8_t flag_clash = 4;     // part of a clashing pair, to be replaced
+
+// A correcting mode also keeps, per pixel (5 bytes), the true mapped value (`truth`, rounded like
+// the surface) and the flag bits (see flag_inside); both stay empty for `none`.
 struct Surface {
   std::vector<float> values;
+  std::vector<float> truth;
+  std::vector<std::uint8_t> flags;
 };
 
 struct SurfaceJob {
@@ -1322,11 +1345,17 @@ struct SurfaceJob {
   const ValueMap &map;
   bool non_zero;
   bool alpha_is_distance; // mtsdf: A is the true signed distance; msdf: 1
+  bool keep_truth;        // a correction follows: keep the true value and side of every pixel
 };
 
 Surface fillSurface(RunSampler &sampler, const SurfaceJob &job) {
   Surface surface;
-  surface.values.assign(std::size_t{job.extent.width} * job.extent.height * 4, 0.0F);
+  const std::size_t pixels = std::size_t{job.extent.width} * job.extent.height;
+  surface.values.assign(pixels * 4, 0.0F);
+  if (job.keep_truth) {
+    surface.truth.assign(pixels, 0.0F);
+    surface.flags.assign(pixels, std::uint8_t{0});
+  }
   std::size_t at = 0;
   for (std::uint32_t row = 0; row < job.extent.height; ++row) {
     for (std::uint32_t col = 0; col < job.extent.width; ++col) {
@@ -1338,8 +1367,13 @@ Surface fillSurface(RunSampler &sampler, const SurfaceJob &job) {
         const double s = run == no_index ? true_signed : sampler.signedOf(run, p);
         surface.values[at + channel] = static_cast<float>(job.map.apply(s));
       }
-      surface.values[at + 3] =
-          job.alpha_is_distance ? static_cast<float>(job.map.apply(true_signed)) : 1.0F;
+      const auto true_value = static_cast<float>(job.map.apply(true_signed));
+      surface.values[at + 3] = job.alpha_is_distance ? true_value : 1.0F;
+      if (job.keep_truth) {
+        const std::size_t pixel = at / 4;
+        surface.truth[pixel] = true_value;
+        surface.flags[pixel] = isInside(sample, job.non_zero) ? flag_inside : std::uint8_t{0};
+      }
       at += 4;
     }
   }
@@ -1361,6 +1395,218 @@ void packSurface(const Surface &surface, GlyphBitmap &bitmap) {
     for (std::size_t c = 0; c < components; ++c)
       bitmap.image.data[i * components + c] =
           quantise8(static_cast<double>(surface.values[i * 4 + c]));
+}
+
+// ---- Error correction (msdf, mtsdf) ----
+
+bool correctionEnabled(ErrorCorrection correction) {
+  return correction == ErrorCorrection::sign_fallback ||
+         correction == ErrorCorrection::interpolation_clash;
+}
+
+// The median of three values.
+template <typename T> T median3(T a, T b, T c) {
+  return std::max(std::min(a, b), std::min(std::max(a, b), c));
+}
+
+// The three colour channels of texel `index` of the surface.
+std::span<float, 3> rgbOf(Surface &surface, std::size_t index) {
+  return std::span<float, 3>(surface.values.data() + index * 4, 3);
+}
+
+std::span<const float, 3> rgbOf(const Surface &surface, std::size_t index) {
+  return std::span<const float, 3>(surface.values.data() + index * 4, 3);
+}
+
+void setToTruth(Surface &surface, std::size_t index) {
+  const float truth = surface.truth[index];
+  for (float &channel : rgbOf(surface, index))
+    channel = truth;
+}
+
+// sign_fallback: a texel whose median sign (median > edge is inside) differs from the true inside
+// takes the true value, when the true value can express that side (a true value that rounds to the
+// edge, or clamps to it for an edge value of 0 or 1, cannot, and replacing would change nothing).
+// Texels are independent; returns the number replaced.
+std::uint64_t signFallback(Surface &surface, float edge) {
+  std::uint64_t replaced = 0;
+  for (std::size_t i = 0; i < surface.truth.size(); ++i) {
+    const std::span<const float, 3> rgb = rgbOf(std::as_const(surface), i);
+    const bool median_inside = median3(rgb[0], rgb[1], rgb[2]) > edge;
+    const bool true_inside = (surface.flags[i] & flag_inside) != 0;
+    if (median_inside == true_inside || (surface.truth[i] > edge) != true_inside)
+      continue;
+    setToTruth(surface, i);
+    ++replaced;
+  }
+  return replaced;
+}
+
+// The median of the interpolation A + (B - A) t of the three channels, in binary64.
+struct TexelPair {
+  std::span<const float, 3> a;
+  std::span<const float, 3> b;
+};
+
+double medianAlong(const TexelPair &pair, double t) {
+  const auto &[a, b] = pair;
+  std::array<double, 3> x{};
+  for (std::size_t k = 0; k < 3; ++k)
+    x[k] = static_cast<double>(a[k]) + (static_cast<double>(b[k]) - static_cast<double>(a[k])) * t;
+  return median3(x[0], x[1], x[2]);
+}
+
+// The parameters at which the median along A -> B is evaluated: 0, the kinks in (0, 1) in ascending
+// order, and 1 (at most 5).
+struct Probe {
+  std::array<double, 5> t{};
+  std::size_t count = 0;
+};
+
+constexpr std::array<std::array<std::size_t, 2>, 3> channel_pairs{{{0, 1}, {0, 2}, {1, 2}}};
+
+Probe probeOf(const TexelPair &pair) {
+  const auto &[a, b] = pair;
+  Probe probe;
+  probe.t[probe.count++] = 0.0;
+  for (const auto &[i, j] : channel_pairs) {
+    const double da = static_cast<double>(a[i]) - static_cast<double>(a[j]);
+    const double db = static_cast<double>(b[i]) - static_cast<double>(b[j]);
+    const double den = da - db;
+    if (den == 0.0)
+      continue;
+    const double t = da / den;
+    if (!(t > 0.0 && t < 1.0))
+      continue;
+    std::size_t at = probe.count++;
+    for (; at > 1 && probe.t[at - 1] > t; --at)
+      probe.t[at] = probe.t[at - 1];
+    probe.t[at] = t;
+  }
+  probe.t[probe.count++] = 1.0;
+  return probe;
+}
+
+// Whether the bilinear interpolation along the texel pair A -> B is a clash. The median is
+// piecewise linear in t; it can only bend where two channels are equal, t_ij = (a_i - a_j) /
+// ((a_i - a_j) - (b_i - b_j)) in (0, 1) (at most 3 points). u(t) = median - edge is evaluated at
+// t = 0, the kinks in ascending order and t = 1 ('+' when u > 0); a clash is more sign changes
+// than the endpoints allow: 0 when they have the same sign, 1 when they differ.
+bool pairClashes(const TexelPair &pair, double edge) {
+  const Probe probe = probeOf(pair);
+  const bool first = medianAlong(pair, probe.t[0]) > edge;
+  bool previous = first;
+  int changes = 0;
+  for (std::size_t k = 1; k < probe.count; ++k) {
+    const bool current = medianAlong(pair, probe.t[k]) > edge;
+    changes += current != previous ? 1 : 0;
+    previous = current;
+  }
+  return changes > (first != previous ? 1 : 0);
+}
+
+struct Grid {
+  std::uint32_t width;
+  std::uint32_t height;
+};
+
+// Marks both texels of every clashing horizontal and vertical pair (reads only the values, writes
+// only the flags, so the order of the pairs does not matter).
+void markClashes(Surface &surface, const Grid &grid, double edge) {
+  const std::size_t width = grid.width;
+  const auto markPair = [&](std::size_t a, std::size_t b) {
+    if (pairClashes(TexelPair{rgbOf(std::as_const(surface), a), rgbOf(std::as_const(surface), b)},
+                    edge)) {
+      surface.flags[a] |= flag_clash;
+      surface.flags[b] |= flag_clash;
+    }
+  };
+  for (std::size_t row = 0; row < grid.height; ++row) {
+    for (std::size_t col = 0; col < width; ++col) {
+      const std::size_t at = row * width + col;
+      if (col + 1 < width)
+        markPair(at, at + 1);
+      if (row + 1 < grid.height)
+        markPair(at, at + width);
+    }
+  }
+}
+
+// How far a seam protects, in texels on each side of it: 2 protects the 4 x 4 texels (l - 1 ..
+// l + 2) around the seam. The 2 x 2 texels (reach 1) are not enough at an acute vertex: the
+// legitimate bump of the median that the corner needs reaches the next texel, and replacing it
+// rounds the vertex (the triangle of the reconstruction test goes from 3 to 12 mismatching
+// samples, farthest 0 to 0.31 px).
+constexpr int protect_reach = 2;
+
+// Protects the texels around every run seam, the point where the colour changes between
+// consecutive runs of a contour (the start vertex of every run of a contour with two or more
+// runs): in texel space (the texel centre (c, r) is at (c, r)) the seam is at (x, y), l = floor(x),
+// t = floor(y), and the texels (l + dx, t + dy) with dx, dy in 1 - protect_reach .. protect_reach
+// are protected, those inside the bitmap. Returns the number of distinct protected texels.
+std::uint64_t protectSeams(Surface &surface, const Grid &grid, const Extent &extent,
+                           const RunPlan &plan, const Polygon &polygon) {
+  std::uint64_t protected_texels = 0;
+  const auto protect = [&](double col, double row) {
+    if (!(col >= 0.0 && row >= 0.0 && col < static_cast<double>(grid.width) &&
+          row < static_cast<double>(grid.height)))
+      return;
+    std::uint8_t &flags =
+        surface.flags[static_cast<std::size_t>(row) * grid.width + static_cast<std::size_t>(col)];
+    if ((flags & flag_protected) == 0) {
+      flags |= flag_protected;
+      ++protected_texels;
+    }
+  };
+  for (std::size_t c = 0; c + 1 < plan.contour_run_first.size(); ++c) {
+    const std::size_t first = plan.contour_run_first[c];
+    if (plan.contour_run_first[c + 1] - first < 2)
+      continue;
+    for (std::size_t r = first; r < plan.contour_run_first[c + 1]; ++r) {
+      const Vec &seam = polygon.segs[plan.runs[r].first_chord].a;
+      const double l = std::floor(seam.x - extent.left - 0.5);
+      const double t = std::floor(seam.y - extent.top - 0.5);
+      for (int dy = 1 - protect_reach; dy <= protect_reach; ++dy)
+        for (int dx = 1 - protect_reach; dx <= protect_reach; ++dx)
+          protect(l + dx, t + dy);
+    }
+  }
+  return protected_texels;
+}
+
+// The one replacement pass of interpolation_clash: every marked, unprotected texel that does not
+// already hold the true value in all three channels takes it. Returns the number replaced.
+std::uint64_t replaceClashes(Surface &surface) {
+  std::uint64_t replaced = 0;
+  for (std::size_t i = 0; i < surface.truth.size(); ++i) {
+    if ((surface.flags[i] & (flag_clash | flag_protected)) != flag_clash)
+      continue;
+    const std::span<const float, 3> rgb = rgbOf(std::as_const(surface), i);
+    const float truth = surface.truth[i];
+    if (rgb[0] == truth && rgb[1] == truth && rgb[2] == truth)
+      continue;
+    setToTruth(surface, i);
+    ++replaced;
+  }
+  return replaced;
+}
+
+struct CorrectionJob {
+  const Grid &grid;
+  const Extent &extent;
+  const RunPlan &plan;
+  const Polygon &polygon;
+  ErrorCorrection mode;
+  float edge;
+};
+
+void correctSurface(Surface &surface, const CorrectionJob &job, FieldEffective &effective) {
+  effective.texels_sign_corrected = signFallback(surface, job.edge);
+  if (job.mode != ErrorCorrection::interpolation_clash)
+    return;
+  effective.texels_protected = protectSeams(surface, job.grid, job.extent, job.plan, job.polygon);
+  markClashes(surface, job.grid, static_cast<double>(job.edge));
+  effective.texels_clash_corrected = replaceClashes(surface);
 }
 
 // The pieces the run kinds share, after the checks.
@@ -1387,7 +1633,8 @@ terreate::Result<void> fillRunKind(const RunKindJob &job, GlyphBitmap &bitmap,
   const RunPlan plan = planRuns(job.polygon, input, effective);
   effective.segments_flattened = static_cast<std::uint64_t>(job.polygon.segs.size());
   const std::uint64_t pixels = std::uint64_t{job.extent.width} * std::uint64_t{job.extent.height};
-  effective.work = pixels * effective.segments_flattened * 2;
+  const bool correct = correctionEnabled(request.error_correction);
+  effective.work = pixels * effective.segments_flattened * 2 + (correct ? pixels * 4 : 0);
   RunSampler sampler(job.polygon, plan);
   if (request.kind == GlyphRasterKind::psdf) {
     fillSingle(bitmap, job.extent, job.map, [&](const Vec &p) {
@@ -1397,8 +1644,16 @@ terreate::Result<void> fillRunKind(const RunKindJob &job, GlyphBitmap &bitmap,
     });
     return {};
   }
-  const Surface surface = fillSurface(sampler, SurfaceJob{job.extent, job.map, job.non_zero,
-                                                          request.kind == GlyphRasterKind::mtsdf});
+  Surface surface =
+      fillSurface(sampler, SurfaceJob{job.extent, job.map, job.non_zero,
+                                      request.kind == GlyphRasterKind::mtsdf, correct});
+  if (correct) {
+    const Grid grid{job.extent.width, job.extent.height};
+    correctSurface(surface,
+                   CorrectionJob{grid, job.extent, plan, job.polygon, request.error_correction,
+                                 request.edge_value},
+                   effective);
+  }
   packSurface(surface, bitmap);
   return {};
 }
@@ -1473,7 +1728,10 @@ terreate::Result<FieldResult> generate(const FieldRequest &request) {
     bound += 4 * contours;
   if (bound > (std::uint64_t{1} << 32U))
     return fail(FieldError::work_limit_exceeded, "the outline has too many flattened segments");
-  if (auto work = checkWork(limits, WorkShape{pixels, bound, run_kind ? 2U : 1U, contours}); !work)
+  const std::uint64_t per_pixel = correctionEnabled(request.error_correction) ? 4U : 0U;
+  if (auto work =
+          checkWork(limits, WorkShape{pixels, bound, run_kind ? 2U : 1U, contours, per_pixel});
+      !work)
     return std::unexpected(work.error());
 
   Polygon polygon;

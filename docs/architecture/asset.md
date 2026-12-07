@@ -1855,8 +1855,8 @@ a relation check against `GlyphMetrics`, hinting, and color or variable-font lay
 `<terreate/asset/glyph_field.hpp>` turns a `GlyphOutline` into a distance-field `GlyphBitmap` on the CPU. Part 1 of #343 is the
 request/result contract, the foundation (flattening, extent, sampling, limits, overlap detection) and the true single-channel
 field (`GlyphRasterKind::sdf`); part 3a adds the pseudo-distance field `psdf` and the multi-channel fields `msdf` and `mtsdf`
-([below](#pseudo-distance-and-multi-channel-fields-part-3a)), with the request member for error correction present but only `none`
-(part 3b adds the corrections). It is CPU-only and dependency free: no Vulkan, Graphics, FreeType or msdfgen include, and a consumer of
+([below](#pseudo-distance-and-multi-channel-fields-part-3a)), and part 3b the error corrections `sign_fallback` and `interpolation_clash`
+([below](#error-correction-part-3b)). It is CPU-only and dependency free: no Vulkan, Graphics, FreeType or msdfgen include, and a consumer of
 Asset alone needs nothing else.
 
 ### Why this is inside Asset, not an adapter
@@ -1865,7 +1865,7 @@ Asset alone needs nothing else.
 because the contract (outline in, `GlyphBitmap` out) is already CPU-only data, the arithmetic is small enough to be written once with
 a documented, bit-reproducible evaluation order, and no third-party code is needed to test it. A future msdfgen adapter may reuse the
 same `FieldRequest` and `FieldResult` types (its own `FieldBackendOption` names are the escape hatch). The atlas packer is
-separate ([part 2](#glyph-atlas-packing-343)); error correction of the multi-channel fields is part 3b.
+separate ([part 2](#glyph-atlas-packing-343)); error correction of the multi-channel fields is part 3b ([below](#error-correction-part-3b)).
 
 ### API
 
@@ -1891,14 +1891,14 @@ every member has an invalid default where one exists (a null pointer, NaN, 0, an
 | `corner_turn_rad` | (part 3a, appended) the corner threshold, a TURN angle in radians; 0 for `sdf`, in `(0, pi/2]` for the other kinds |
 | `edge_coloring` | (appended) `EdgeColoring::simple` for `msdf`/`mtsdf`, 0 (not applicable) for `sdf`/`psdf` |
 | `edge_color_seed` | (appended) any value for `msdf`/`mtsdf`, 0 for `sdf`/`psdf` |
-| `error_correction` | (appended) `ErrorCorrection::none` for `msdf`/`mtsdf`, 0 for `sdf`/`psdf` (part 3b appends enumerators) |
+| `error_correction` | (appended) `ErrorCorrection::none`, `sign_fallback` or `interpolation_clash` for `msdf`/`mtsdf` (part 3b), 0 for `sdf`/`psdf` |
 
 `FieldResult::bitmap` is a `std::optional<GlyphBitmap>`: `std::nullopt` for a glyph without ink (no contours, or a control box of zero
 width or height), like `FontRasterizer::rasterize`. The bitmap is a valid `GlyphBitmap` (`validate` succeeds): one layer, one mip level,
 linear, no alpha, `df` filled from the request with `df.em_pixels` the effective size. `FieldResult::effective` reports the backend
 (`"terreate.asset.reference"`, version 1: the version changes when output bytes may change), `em_q6` and the effective em, the
 requested flatten tolerance and the guaranteed `flatten_error_bound_px` with `curves_capped`, the contour direction actually used
-(absent when no contour was examined), `overlap_detected`, `segments_flattened` and `work`; for the run kinds also `corner_sin2`, `corners`, `runs`, `teardrops`, `contour_sign_fallbacks` and the three `texels_*` counters of the corrections (0 until part 3b).
+(absent when no contour was examined), `overlap_detected`, `segments_flattened` and `work`; for the run kinds also `corner_sin2`, `corners`, `runs`, `teardrops`, `contour_sign_fallbacks` and the three `texels_*` counters of the corrections (0 unless a correction ran).
 
 ### Units, extent and placement
 
@@ -2026,13 +2026,13 @@ is an overlap and its `sigma_c` can be wrong under `accept_artifacts`.
 
 **Overlap.** `OverlapPolicy::reject` stays the recommended choice. With `accept_artifacts` the alpha (true `sdf`) sign is right, but RGB can show
 false lines inside a union under `non_zero` (an interior contour edge is a boundary for the colours). There is no median replacement; a later
-error correction (part 3b) replaces by the true `sdf`, never by a median.
+error correction (part 3b) replaces by the true `sdf`, never by a median ([below](#error-correction-part-3b)).
 
 **Quantisation.** `psdf` uses the same direct path as `sdf` (`r8`: `floor(v * 255 + 0.5)` of the binary64 value, `r32f`: one rounding). `msdf`
 and `mtsdf` compute a float working surface (`v` rounded once to float) and the 8-bit formats are quantised from that float, so `rgba8` equals the
 quantised `rgba32f`; this may differ by one step from the direct path of `sdf`/`psdf` at a rounding boundary. `msdf` in `rgba8`/`rgba32f` has alpha
 255 / 1.0 (`AlphaMode::none`); `rgb8` is three tightly packed bytes per pixel. The working surface is 16 bytes per pixel (64 MB at the 4,194,304
-pixel default limit) and is what part 3b's corrections work on.
+pixel default limit); the corrections of part 3b work on it.
 
 **Work and limits.** `work = pixels * segments * w` with `w = 1` for `sdf` and `2` for `psdf`, `msdf`, `mtsdf` (a pixel also tracks the nearest
 chord of every run), bounded by `max_work` with the segments bounded from above (the run kinds also reserve 4 chords per contour for the teardrop
@@ -2040,14 +2040,86 @@ subdivision); the second bound is the segment pairs of the overlap check plus, f
 `FieldEffective::work` reports `pixels * segments * w` of the segments actually flattened. `FieldLimits` gained no member.
 
 **Validation.** `sdf`: `corner_turn_rad`, `edge_coloring`, `edge_color_seed` and `error_correction` must be 0. `psdf`: turn in `(0, pi/2]`,
-the others 0, `is_signed` true. `msdf`/`mtsdf`: turn in `(0, pi/2]`, `edge_coloring == simple`, any seed, `error_correction == none`, `is_signed`
+the others 0, `is_signed` true. `msdf`/`mtsdf`: turn in `(0, pi/2]`, `edge_coloring == simple`, any seed, `error_correction` one of the three enumerators (any other value, 0 included, is `invalid_option`), `is_signed`
 true. Every violation is `invalid_option` and the message names the member. `unsupported_kind` stays in `FieldError` but the built-in generator
 never returns it.
 
 **Known limits.** `simple` colouring cannot avoid distant same-colour clashes; overlapping contours under `non_zero` give false lines in RGB;
-zero-area contours are outside the guarantee; the probe assumes simple contours; and there is **no error correction yet**: `ErrorCorrection::none`
-is an explicit choice, not a quality guarantee, and interpolation speckles (a texel whose bilinear neighbours disagree on the nearest run) can occur
-until part 3b. `FieldEffective::texels_sign_corrected`, `texels_clash_corrected` and `texels_protected` are 0 until then.
+zero-area contours are outside the guarantee; the probe assumes simple contours; and `ErrorCorrection::none` is an explicit choice, not a quality
+guarantee: interpolation speckles (a texel whose bilinear neighbours disagree on the nearest run) can occur. The corrections of
+[part 3b](#error-correction-part-3b) reduce them; they do not remove every one.
+
+### Error correction (part 3b)
+
+In plain terms. A multi-channel field is good at every texel centre, but a shader samples *between* texels, where the three channels are
+interpolated separately and the median can be wrong even though both texels are fine (a speckle or a false line). A correction finds such
+places and replaces the colour channels of the texels involved by the **true** signed distance of the texel (all three channels get the same
+value, so there the field degrades to a plain `sdf`: the corner is rounded, the speckle is gone). The replacement is always the true value
+(`mtsdf` alpha, the `sdf` of the same request), never a median of the channels.
+
+`FieldRequest::error_correction` for `msdf` and `mtsdf` (any other value is `invalid_option`; `psdf` and `sdf` keep requiring 0):
+
+| value | does |
+| --- | --- |
+| `none` | nothing; every byte is as in part 3a. Explicit, not a quality promise |
+| `sign_fallback` | the sign step below |
+| `interpolation_clash` | the sign step, then the clash step with protection |
+
+The correction runs on the float working surface between the fill and the packing, so `rgb8`, `rgba8` and `rgba32f` get the same corrected
+values (the 8-bit formats are quantised afterwards). The alpha of `mtsdf` is never changed. The generator keeps next to the surface, for the
+correcting modes only, the true mapped value of every texel as a float (the value the alpha holds, rounded once) and one flag byte (the true
+inside by winding number or parity, protected, in a clash): **5 more bytes per pixel, 21 in total** (about 88 MB at the 4,194,304 pixel
+default limit) instead of 16; nothing is re-scanned.
+
+**Sign step (`sign_fallback`, also the first step of `interpolation_clash`).** A texel is inside when `median(R, G, B) > edge_value`. Where that
+disagrees with the true inside (the winding number or crossing parity of the sample, the same sign as the true `sdf`) and the true value can
+express the true side (`true_value > edge_value` exactly when the texel is truly inside), the three channels become the true value. The second
+condition only skips replacements that would change nothing: a true value that rounds to `edge_value` (a centre exactly on the outline), or an
+`edge_value` of 0 or 1, cannot say "inside". Texels are independent. Counter `texels_sign_corrected`.
+
+**Clash step (`interpolation_clash`).** For every horizontally and vertically adjacent texel pair `A -> B` (computed on the surface after
+the sign step) the bilinear interpolation along the pair gives `x_k(t) = a_k + (b_k - a_k) t` per channel and the median
+`m(t)` is piecewise linear in `t`. It can only bend where two channels are equal, at `t_ij = (a_i - a_j) / ((a_i - a_j) - (b_i - b_j))` for the
+channel pairs `(i, j)` with `0 < t_ij < 1` (a zero denominator means parallel: no kink; at most three points). The test evaluates
+`u(t) = m(t) - edge_value` at `t = 0`, the kinks in ascending order and `t = 1` with exact arithmetic (`+ - * /` and comparisons in
+binary64; `u > 0` is "+", else "-"); the pair is a **clash** when the number of sign changes along the sequence is larger than the allowance,
+**0** when the signs of `u(0)` and `u(1)` are equal and **1** when they differ. Both texels of a clashing pair are marked. Detection reads only
+the surface as it was before this step (marks go to the flag byte); then ONE pass replaces every marked texel that is not protected and does not
+already hold the true value in all three channels. Counter `texels_clash_corrected` (texels that changed).
+
+**Protection.** The sharp corner of a multi-channel field IS a region where the median bends, so a clash test alone would undo it. Every *run
+seam* (the point where the colour changes between consecutive runs of a contour: the start vertex of every run of a contour with two or more
+runs, teardrop joints included) protects the texels around it: in texel space (the centre of texel `(c, r)` is at `(c, r)`, so the seam is at
+`(px - left - 0.5, py - top - 0.5)`), with `l = floor(x)`, `t = floor(y)`, the **4 x 4** texels `l - 1 .. l + 2` by `t - 1 .. t + 2` that are inside
+the bitmap. `texels_protected` is the number of distinct protected texels. Rules:
+
+- A protected texel is **never replaced by the clash step**, whichever texel of the pair it is; the unprotected texel of the same pair is still
+  replaced.
+- **The sign step is not blocked by protection.** A protected texel whose median sign disagrees with the true side genuinely has the wrong side
+  (at a convex corner the median is right), so it takes the true value; a protected texel with the right sign is left alone. Both directions are
+  tested (the overlap case below has protected texels with a false sign).
+- The reach is 4 x 4, not the 2 x 2 that is the minimum: at the acute vertex of a triangle the legitimate bump of the median that makes the corner
+  sharp reaches the next texel, and with 2 x 2 the clash step replaced it (measured on the 4x reconstruction test: 3 mismatching samples became 12
+  and the farthest mismatch went from 0 to 0.31 px, the plain `sdf` rounding). With 4 x 4 the triangle is identical to `none`. One constant in
+  the source (`protect_reach`).
+
+**Work.** `pixels * 4` is added to the work when a correction is enabled (the planes and the pair checks): the bound is
+`pixels * (segments * 2 + 4) <= max_work`, checked before anything is allocated, and `FieldEffective::work` reports `pixels * segments * 2 +
+pixels * 4`. The memory above is not in `max_work`; `max_bitmap_pixels` bounds it.
+
+**Overlap.** With `accept_artifacts` and `non_zero` unions the sign step replaces the texel centres whose RGB sign disagrees with the winding
+(the false interior lines at the centres), which the test shows on two overlapping rectangles (30 false signs before, none after, and the 4x
+reconstruction of the field goes from 466 mismatching samples up to 1.9 px from the outline to 2 samples within 0.125 px). Between texels nothing
+is guaranteed; `OverlapPolicy::reject` stays the recommended policy.
+
+**Measured cost.** A feature thinner than a texel (the test's sliver, a triangle 1 to 2 px thick at its end) is reconstructed well by the plain
+`msdf`; its interpolation looks like a clash, and the replacement by the true value, which cannot hold such a feature, loses some of it (82 of
+12288 samples differ, at most 0.35 px from the outline, against none). The correction cannot tell a thin feature from a speckle.
+
+**Remaining artefacts (not done).** Diagonal texel pairs and the 2 x 2 centre check of msdfgen are not tested; a clash that only shows on a
+diagonal or inside a 2 x 2 cell remains. Clashes of two distant same-colour runs are found only where an adjacent texel pair shows them; the
+simple colouring still cannot avoid them. The protection covers run seams, not the edges between them. A texel replaced by the true value stays a
+true-`sdf` texel (a rounded corner) there. No correction makes the interior magnitude correct under overlap.
 
 ### Determinism
 
@@ -2055,7 +2127,7 @@ The same request gives the same bytes on every platform and compiler: only `+ - 
 transcendental function; the one sine needed, of the corner threshold, is the repository's series `sinPi`, and there is no `pow` or `atan2`), in a fixed order, with no parallelism, and Asset is
 compiled with `-ffp-contract=off` ([Determinism of the CPU baseline](#determinism-of-the-cpu-baseline)). `asset.glyph_field` pins
 FNV-1a hashes of seven whole bitmaps (square, quadratic, cubic, hole at a fractional size, a pentagram under both fill rules, an unsigned
-cubic; r8 and r32f) and six of the part 3a kinds (psdf r8, msdf rgb8 and rgba32f, mtsdf rgba8, a teardrop, a hole), which must hold on the Nix GCC and on the Debian GCC of the verification container. The same test built `-O2 -mfma
+cubic; r8 and r32f) and six of the part 3a kinds (psdf r8, msdf rgb8 and rgba32f, mtsdf rgba8, a teardrop, a hole) and three of part 3b (msdf rgb8 with `sign_fallback`, mtsdf rgba8 and msdf rgba32f with `interpolation_clash`), which must hold on the Nix GCC and on the Debian GCC of the verification container. The same test built `-O2 -mfma
 -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and, as a control, `-O2 -mfma -ffp-contract=fast` gave the same hashes: the
 last does not prove that contraction is harmless (the quantization to 8 bits or to float hides differences of the last binary64 bit),
 only that these cases are robust; `-ffp-contract=off` stays the rule.
@@ -2117,8 +2189,8 @@ boundary) for D at 13.5 px.
 
 ### Not covered
 
-Error correction of the multi-channel fields (part 3b: `sign_fallback`, `interpolation_clash` and their counters; until then interpolation speckles can
-occur), ink-trap and distance-based edge colouring, distant same-colour clashes of `simple` colouring, correct RGB under overlapping contours with
+Diagonal and 2 x 2 clash checks of the multi-channel fields (the corrections of part 3b test horizontal and vertical pairs only), a correction that tells a thin feature from a speckle,
+ink-trap and distance-based edge colouring, distant same-colour clashes of `simple` colouring, correct RGB under overlapping contours with
 `non_zero`, zero-area contours, a self-crossing contour's sign probe, distance fields from a bitmap (an Euclidean distance transform of a coverage
 bitmap), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. The atlas packer is
 [part 2](#glyph-atlas-packing-343) (this generator returns one bitmap per call and packs nothing). Image-based lighting (IBL) is unrelated. The
