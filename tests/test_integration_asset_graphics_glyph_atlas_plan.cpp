@@ -233,11 +233,11 @@ void layerMajorConcatenation() {
   const auto plan = terreate::unwrap(ag::planGlyphAtlasUpload(atlas, expand()));
   check(plan.pixels.data == expectedPixels(spec, PixelFormat::r8),
         "r8: the pages are concatenated layer-major, tightly packed, byte exact");
-  check(plan.pixels.data.size() == 3U * 5U * 4U, "r8: no padding is carried over");
+  check(plan.pixels.data.size() == std::size_t{3} * 5 * 4, "r8: no padding is carried over");
   check(plan.upload.subresources.size() == 3, "r8: one copy region per page");
   for (std::uint32_t page = 0; page < 3 && page < plan.upload.subresources.size(); ++page) {
     const auto &entry = plan.upload.subresources[page];
-    check(entry.layer == page && entry.mip == 0 && entry.data_offset == page * 20U &&
+    check(entry.layer == page && entry.mip == 0 && entry.data_offset == std::size_t{page} * 20 &&
               entry.row_pitch == 5 && entry.byte_count == 20 &&
               entry.region.imageSubresource.baseArrayLayer == page &&
               entry.region.imageSubresource.layerCount == 1 && entry.region.bufferRowLength == 5 &&
@@ -372,6 +372,8 @@ void errors() {
                             ? PixelFormat::rgba8
                             : PixelFormat::r8;
     auto atlas = gf::makeAtlas({.kind = kind, .format = format});
+    if (!check(atlas.df.has_value(), "a distance field atlas has df"))
+      continue;
     atlas.df->is_signed = false;
     check(hasError(ag::planGlyphAtlasUpload(atlas, expand()),
                    ag::GlyphAtlasUploadError::unsupported_distance_field),
@@ -404,11 +406,14 @@ void errors() {
 
   // The other choices.
   auto description = expand();
+  // Forging an undefined value is the point (the same precedent as the image plan test).
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   description.rgb8 = static_cast<ag::Rgb8Policy>(7);
   check(hasError(ag::planGlyphAtlasUpload(atlas, description),
                  ag::GlyphAtlasUploadError::invalid_description),
         "an undefined Rgb8Policy is invalid_description");
   description = expand();
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   description.layout_transition = static_cast<ag::LayoutTransition>(9);
   check(hasError(ag::planGlyphAtlasUpload(atlas, description),
                  ag::GlyphAtlasUploadError::invalid_description),
