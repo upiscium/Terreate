@@ -115,6 +115,8 @@ template <class Exercise> int runOnEveryDevice(const LoopNames &names, Exercise 
     queue_request.required_flags = vk::QueueFlagBits::eGraphics;
     request.queue_requests = {queue_request};
     request.required_features_13.synchronization2 = VK_TRUE;
+    request.optional_features_13.dynamicRendering =
+        VK_TRUE; // the glyph render tests (#344) SKIP without
     request.optional_features.imageCubeArray = VK_TRUE; // for the eCubeArray view, when present
     const auto &capabilities_of = candidate.capabilities();
     std::string name(capabilities_of.properties.deviceName.data());

@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph shaders, descriptions and the draw helper, part 3 of #344 (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains `<terreate/integration/asset_graphics/glyph_shaders.hpp>` and
+  `glyph_render.hpp` (see `docs/architecture/asset_graphics_glyph.md`). The baseline GLSL (`integrations/asset-graphics/shaders/glyph.vert` and `glyph.frag`) is compiled OFFLINE
+  (`shaders/make_glyph_spirv.sh`: glslangValidator, spirv-val) into one vertex and five fragment SPIR-V blobs (coverage, sdf and psdf, msdf, mtsdf, color_bgra) embedded in the private
+  `src/glyph_spirv.cpp` and selected by `glyphShaderSpirv(GlyphShader)` / `glyphFragmentShaderFor(kind)`; the GLSL is not installed. The shaders output premultiplied colour (the pipeline
+  blends ONE, ONE_MINUS_SRC_ALPHA) and read a 28-byte push-constant block (`GlyphPushConstants`: viewport, px_range, edge_value, page size, premultiplied); the screen pixel range is
+  `max(0.5 * dot(px_range / page, 1 / fwidth(uv)), 1)` (the factor 2 of `px_range = 2 * range_px` is the one of `screenPxRange`), with CPU reference functions. Description helpers (plain
+  data): `glyphDescriptorSetLayoutDescription`, `glyphPushConstantRanges`, `glyphPipelineLayoutDescription`, `glyphVertexLayout` (binding 0, per instance, the `GlyphInstance` offsets),
+  `glyphBlendAttachmentState`, `glyphPipelineDescription` (triangle strip, no culling, no depth, premultiplied blend), `glyphInstanceBufferDescription`, `glyphAtlasDescriptorWrite` and
+  `updateGlyphAtlasDescriptor`. `recordGlyphDraw` records bind pipeline, descriptor set, push constants, vertex buffer and one draw through the stateful Graphics recorders after
+  `validateGlyphDraw` (null resources, viewport, atlas numbers, vertex buffer usage, instance range, the pipeline's vertex input); it owns nothing and begins, ends, submits and waits for
+  nothing. Errors are `GlyphRenderError`. Tests: `integration.asset_graphics.glyph_shaders` (CPU), `integration.asset_graphics.glyph_shader_drift` (GLSL against the SHA-256 recorded in the
+  SPIR-V source), `integration.asset_graphics.glyph_render` and `glyph_render_freetype` (GPU readback compared with a CPU reference under a provisional tolerance measured on lavapipe and
+  NVIDIA). **Not covered: the example (part 4), outline and shadow from the true distance of an mtsdf, 3D transforms, real-hardware verification (#539).**
 - **Glyph atlas on the GPU, part 2 of #344: the atlas becomes one array image (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains `<terreate/integration/asset_graphics/glyph_atlas_upload.hpp>` and
   `glyph_atlas_upload_convenience.hpp` (see `docs/architecture/asset_graphics_glyph.md`). `planGlyphAtlasUpload` (CPU only) concatenates the pages layer-major into ONE 2D array image (always an
   array, also for one page, no mips) on top of `planImageUpload`, maps every legal kind x format to a Vulkan format (`R8_UNORM`, `R32_SFLOAT`, `R8G8B8A8_UNORM`, `R32G32B32A32_SFLOAT`; `color_bgra` as

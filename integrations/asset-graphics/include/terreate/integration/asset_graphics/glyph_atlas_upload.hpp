@@ -23,8 +23,8 @@
 /// the same explicit steps as `image_upload.hpp`, which it is built on. Nothing here records a
 /// command, submits work, waits, creates an `ImageView` or a `Sampler` object (the
 /// `...Description` functions only describe them), generates mips or transitions a layout unless
-/// `LayoutTransition` is named. There is no shader, pipeline, descriptor or draw call (part 3) and
-/// no example (part 4).
+/// `LayoutTransition` is named. There is no shader, pipeline, descriptor or draw call here (they
+/// are `glyph_shaders.hpp` and `glyph_render.hpp`, part 3) and no example (part 4).
 ///
 /// 1. `planGlyphAtlasUpload` describes everything on the CPU (the observable effective state).
 /// 2. `createGlyphAtlasImage` creates the image of the plan.
