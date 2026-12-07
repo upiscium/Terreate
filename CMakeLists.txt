@@ -2624,6 +2624,32 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.plan: plan=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
 
+    # #344 part 1: glyph quad data (GlyphIndex, GlyphInstance, buildGlyphInstances) is CPU only: no
+    # Vulkan instance or device is created. The FreeType consistency test needs the optional
+    # FreeType Adapter and is registered only with it.
+    add_executable(terreate_integration_asset_graphics_glyph_instances_tests
+      tests/test_integration_asset_graphics_glyph_instances.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_glyph_instances_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_glyph_instances_tests)
+    add_test(NAME integration.asset_graphics.glyph_instances
+      COMMAND terreate_integration_asset_graphics_glyph_instances_tests)
+    set_tests_properties(integration.asset_graphics.glyph_instances PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.glyph_instances: glyph_instances=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+    if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+      add_executable(terreate_integration_asset_graphics_glyph_freetype_tests
+        tests/test_integration_asset_graphics_glyph_freetype.cpp)
+      target_link_libraries(terreate_integration_asset_graphics_glyph_freetype_tests PRIVATE
+        Terreate::IntegrationAssetGraphics Terreate::AdapterAssetFreetype)
+      terreate_configure_target(terreate_integration_asset_graphics_glyph_freetype_tests)
+      add_test(NAME integration.asset_graphics.glyph_freetype
+        COMMAND terreate_integration_asset_graphics_glyph_freetype_tests)
+      set_tests_properties(integration.asset_graphics.glyph_freetype PROPERTIES
+        PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.glyph_freetype: glyph_freetype=PASS"
+        FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+    endif()
+
     add_executable(terreate_integration_asset_graphics_tests
       tests/test_integration_asset_graphics.cpp)
     target_link_libraries(terreate_integration_asset_graphics_tests PRIVATE
