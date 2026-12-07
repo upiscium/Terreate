@@ -14,9 +14,11 @@
 #include <terreate/asset/glyph_outline.hpp>
 #include <terreate/core/result.hpp>
 
-// CPU-only, dependency-free glyph distance-field generation (#343, part 1): the request/result
-// contract and the true single-channel distance field (GlyphRasterKind::sdf). No Vulkan, Graphics,
-// FreeType, msdfgen or other third-party include. The generator is a stateless free function.
+// CPU-only, dependency-free glyph distance-field generation (#343): the request/result contract,
+// the true single-channel distance field (GlyphRasterKind::sdf, part 1) and the pseudo-distance and
+// multi-channel kinds (psdf, msdf, mtsdf, part 3a; error correction is a later part). No Vulkan,
+// Graphics, FreeType, msdfgen or other third-party include. The generator is a stateless free
+// function.
 
 namespace terreate::asset {
 
@@ -27,7 +29,8 @@ enum class FieldError : std::uint8_t {
   /// A request member is not valid: a NaN, a zero or negative number, a null outline, a font id
   /// of 0, a value that is not an enumerator, or a member the caller never set (see FieldRequest).
   invalid_option = 1,
-  /// The kind is a distance-field kind this generator does not produce yet (psdf, msdf, mtsdf).
+  /// Reserved: a distance-field kind this generator does not produce. The built-in generator
+  /// produces sdf, psdf, msdf and mtsdf, so it never returns this value; a future backend may.
   unsupported_kind,
   /// The outline breaks a documented rule (see generateGlyphField): an unknown kind or fill rule,
   /// an empty or open contour, a nonzero unused point, a coordinate beyond +-2^29, or
@@ -62,9 +65,10 @@ enum class FieldError : std::uint8_t {
 /// glyph_outline.hpp (computed over the flattened contour, y DOWN): TrueType outlines are
 /// `outer_area_positive`, CFF outlines `outer_area_negative`. Values start at 1: a
 /// value-initialized member (0) is not an enumerator and is rejected, so the caller always decides.
-/// The true distance field (`sdf`) does not depend on the direction (its sign comes from the fill
-/// rule), so the value is validated and recorded in FieldEffective; the multi-channel kinds
-/// (a later part of #343) read it.
+/// The true distance field (`sdf`) and the alpha channel of `mtsdf` do not depend on the direction
+/// (their sign comes from the fill rule). The pseudo-distance kinds use it only as the fallback of
+/// the per-contour fill-rule probe (see generateGlyphField, PSEUDO-DISTANCE): when the probe
+/// answers, the declared direction does not change a single byte.
 enum class ContourDirection : std::uint8_t {
   /// Outer contours have S > 0 (TrueType in this contract).
   outer_area_positive = 1,
@@ -82,8 +86,26 @@ enum class OverlapPolicy : std::uint8_t {
   reject = 1,
   /// Generate the field and report the overlap in FieldEffective. The true distance field is
   /// correct under overlap (the sign comes from the winding number or the even-odd parity); a
-  /// multi-channel field (a later part of #343) may show artifacts.
+  /// multi-channel field may show artifacts (false lines inside a non_zero union).
   accept_artifacts,
+};
+
+/// How the contours' runs (the pieces between two corners) are given colours for `msdf` and
+/// `mtsdf`. Values start at 1; 0 means "not applicable" (the sdf and psdf kinds) and is the only
+/// value they accept.
+enum class EdgeColoring : std::uint8_t {
+  /// Deterministic colouring of the runs of every contour with the palette cyan, magenta, yellow
+  /// (two of the three channels each), seeded by FieldRequest::edge_color_seed. Adjacent runs
+  /// always differ. It cannot prevent a clash of two distant runs of the same colour (thin stems).
+  simple = 1,
+};
+
+/// The correction of artifacts of the multi-channel fields. Values start at 1; 0 means "not
+/// applicable" (the sdf and psdf kinds). Later parts of #343 append enumerators.
+enum class ErrorCorrection : std::uint8_t {
+  /// No correction. This is an explicit choice, NOT a quality guarantee: interpolation speckles can
+  /// occur.
+  none = 1,
 };
 
 /// The bounds a request is checked against BEFORE anything is allocated, so a hostile outline or
@@ -97,8 +119,9 @@ struct FieldLimits {
   /// The largest number of pixels of the bitmap (width * height), padding included.
   std::uint64_t max_bitmap_pixels;
   /// The largest amount of work in units of one point-segment distance evaluation: the number of
-  /// pixels times the number of flattened segments. The same number also bounds the number of
-  /// segment pair tests of the overlap check.
+  /// pixels times the number of flattened segments (times 2 for psdf, msdf and mtsdf). The same
+  /// number also bounds the number of segment pair tests of the overlap check (plus, for the
+  /// multi-channel kinds, the contours times segments of the sign probe).
   std::uint64_t max_work;
   /// The largest number of flattened segments of one curve (quadratic or cubic). A curve that
   /// would need more is flattened with this many and the looser error bound is reported in
@@ -141,8 +164,9 @@ struct FieldRequest {
   FontUnits units{};
   /// The glyph the bitmap will name; `key.font` not 0 and `key.glyph` equal to `outline->glyph`.
   GlyphKey key{};
-  /// What the pixels mean. Only `sdf` is generated by this part; psdf, msdf and mtsdf fail with
-  /// FieldError::unsupported_kind, the other kinds with invalid_option.
+  /// What the pixels mean: `sdf`, `psdf`, `msdf` or `mtsdf`; the other kinds are invalid_option.
+  /// The members below that belong to one kind (corner_turn_rad, edge_coloring, edge_color_seed,
+  /// error_correction) must be left at 0 for the kinds that do not use them.
   GlyphRasterKind kind = GlyphRasterKind::coverage;
   /// The size in pixels per em; finite, above 0. It is quantized with quantizeEmPixels() and the
   /// effective size is `em_q6 / 64` (reported in FieldEffective), so two sizes less than 1/64 px
@@ -155,10 +179,12 @@ struct FieldRequest {
   std::uint32_t pad_px = 0;
   /// The stored value at the outline (DistanceFieldInfo::edge_value): finite, 0..1.
   float edge_value = std::numeric_limits<float>::quiet_NaN();
-  /// Whether the field stores the side (inside above `edge_value`) or only the distance.
+  /// Whether the field stores the side (inside above `edge_value`) or only the distance. Must be
+  /// true for psdf, msdf and mtsdf.
   bool is_signed = false;
   /// The pixel format of the bitmap; must satisfy rasterKindAllows(kind, format, linear, none):
-  /// `r8` or `r32f` for sdf.
+  /// `r8` or `r32f` for sdf and psdf, `rgb8`, `rgba8` or `rgba32f` for msdf, `rgba8` or `rgba32f`
+  /// for mtsdf.
   PixelFormat format = PixelFormat::rgba8;
   /// The largest distance in OUTPUT pixels between a curve and the polyline that replaces it;
   /// finite, above 0. The generator uses a segment count from a conservative bound, so the
@@ -175,6 +201,23 @@ struct FieldRequest {
   /// Backend-specific options; borrowed; the built-in generator accepts none (an entry is
   /// FieldError::unknown_option).
   std::span<const FieldBackendOption> backend_options{};
+  // The members below were appended in part 3a of #343 (append-only: existing designated
+  // initializers keep working, with these at "not applicable").
+
+  /// The corner threshold of psdf, msdf and mtsdf: the TURN angle in radians between the
+  /// tangents of two adjacent edges above which the joint is a corner (0 = straight on, pi = a
+  /// reversal). 0 means "not applicable" and is required for sdf; for the other three kinds it must
+  /// be in (0, pi/2]. msdfgen's `angleThreshold` is the INTERIOR angle: its usual 3.0 rad is a turn
+  /// of pi - 3.0 = 0.1416 rad. A joint is also always a corner when the turn is 90 degrees or
+  /// more.
+  float corner_turn_rad = 0.0F;
+  /// The colouring of msdf and mtsdf (`simple`); 0 (not applicable) for sdf and psdf.
+  EdgeColoring edge_coloring = EdgeColoring{};
+  /// The seed of the colouring; free (any value) for msdf and mtsdf, 0 for sdf and psdf. The same
+  /// seed gives the same colours on every platform (SplitMix64).
+  std::uint64_t edge_color_seed = 0;
+  /// The correction of artifacts: `none` for msdf and mtsdf, 0 (not applicable) for sdf and psdf.
+  ErrorCorrection error_correction = ErrorCorrection{};
 };
 
 /// What the generator actually did, so the result can be inspected and reproduced.
@@ -204,9 +247,30 @@ struct FieldEffective {
   /// The number of flattened segments (line, quadratic and cubic segments after flattening, and
   /// the implicit closing lines).
   std::uint64_t segments_flattened = 0;
-  /// The distance evaluations done: pixels times segments (the quantity FieldLimits::max_work
-  /// bounds).
+  /// The distance evaluations done: pixels times segments times the kind's weight (1 for sdf, 2
+  /// for psdf, msdf and mtsdf; the quantity FieldLimits::max_work bounds). The sign probe of the
+  /// multi-channel kinds (contours times segments) is not included; it is bounded together with
+  /// the overlap pair tests.
   std::uint64_t work = 0;
+  // The members below were appended in part 3a of #343; all are 0 for the sdf kind.
+
+  /// The sin^2 of FieldRequest::corner_turn_rad as computed (series, no libm); 0 for sdf.
+  double corner_sin2 = 0.0;
+  /// The number of corners found over all contours.
+  std::uint64_t corners = 0;
+  /// The number of runs (the colour units) over all contours, a teardrop counted as 3.
+  std::uint64_t runs = 0;
+  /// The number of contours with exactly one corner (split in three runs).
+  std::uint64_t teardrops = 0;
+  /// Texels whose sign was corrected by an error correction (0 until a correction exists).
+  std::uint64_t texels_sign_corrected = 0;
+  /// Texels corrected for an interpolation clash (0 until a correction exists).
+  std::uint64_t texels_clash_corrected = 0;
+  /// Texels protected from a correction (0 until a correction exists).
+  std::uint64_t texels_protected = 0;
+  /// The number of contours whose side could not be read from the fill-rule probe (overlap or a
+  /// degenerate contour) and took the declared ContourDirection instead.
+  std::uint64_t contour_sign_fallbacks = 0;
 };
 
 /// The result of generateGlyphField.
@@ -224,7 +288,7 @@ struct FieldResult {
 /// no global); the same request gives the same bytes on every platform (see below).
 ///
 /// CHECKS, in this order, each before anything is allocated: the request members (invalid_option,
-/// unsupported_kind, format_not_allowed, unknown_option), the outline (invalid_outline,
+/// format_not_allowed, unknown_option), the outline (invalid_outline,
 /// limit_exceeded), the extent against FieldLimits (limit_exceeded, size_overflow), then the
 /// work (work_limit_exceeded), then the overlap policy (overlap_detected).
 ///
@@ -262,10 +326,43 @@ struct FieldResult {
 /// one contour) is tested for touching or crossing with a deterministic orientation predicate,
 /// pairs are bounded by max_work. See OverlapPolicy.
 ///
+/// PSEUDO-DISTANCE AND MULTI-CHANNEL KINDS (psdf, msdf, mtsdf). Terms: a CHORD is a flattened
+/// line piece; a SEGMENT an original outline line, quadratic or cubic; a RUN, the colour unit, a
+/// continuous sequence of segments between two corners (msdfgen's spline). Corners are found from
+/// the tangents of the ORIGINAL integer control points (exact in int64), never from chords, so a
+/// flattened curve has no false corner: a joint of two edges (the implicit closing line is one
+/// edge; zero-length segments are dropped) is a corner when the dot product of the tangents is not
+/// above 0 or `cross^2 > sin^2(corner_turn_rad) * |a|^2 * |b|^2`. A contour without a corner is one
+/// closed white run (all channels, no pseudo-distance extension: msdf equals sdf there); one corner
+/// (a teardrop) is split in three runs at the chords `k` with `floor(3 k / m) = 0, 1, 2` coloured
+/// [X, white, Y] with X != Y (chords are first subdivided in thirds when there are fewer than 3);
+/// two or more corners give one run between each pair, coloured by EdgeColoring::simple from
+/// `edge_color_seed` (SplitMix64, palette cyan/magenta/yellow, adjacent runs always differ, any two
+/// different colours cover red, green and blue).
+/// For every pixel the nearest chord of every run is found in one pass over the chords. A run's
+/// signed value is the true signed distance, except when its nearest point is the start (end)
+/// vertex of its first (last) chord and that end of the run is a corner (or a teardrop joint) and
+/// the point lies behind the tangent: then it is the signed distance to the tangent line there (the
+/// pseudo-distance, never larger in magnitude than the true distance). Channel `k` takes the value
+/// of the nearest run that has colour `k` (ties: the larger perpendicular distance, then the
+/// earlier run); `psdf` is the value of the nearest run overall, `msdf` has R, G, B this way,
+/// `mtsdf` also the true signed distance (by the fill rule) in A. The sign of a run is set per
+/// contour by a fill-rule probe (the side of the contour that is material at the midpoint of its
+/// first chord, from the winding number or parity of the OTHER contours there); when the probe
+/// cannot tell (an overlap, a contour without area) the declared ContourDirection decides and
+/// FieldEffective counts it, so the declared direction changes no byte when the probe answers. A
+/// multi-channel field of overlapping contours may show false lines (use OverlapPolicy::reject);
+/// `error_correction` is `none` only for now. msdf and mtsdf values are rounded once to a float
+/// working surface (16 bytes per pixel) and 8-bit formats are quantised from that float, so rgba8
+/// equals the quantised rgba32f (it can differ by one step from the direct r8 path of sdf and psdf
+/// at a rounding boundary).
+///
 /// DETERMINISM. Only binary64 + - * / sqrt floor ceil are used (no libm transcendental
 /// function), in a fixed order; Asset is compiled with -ffp-contract=off.
 ///
-/// WORK. pixels * segments and the number of segment pairs are at most FieldLimits::max_work.
+/// WORK. pixels * segments (times 2 for psdf, msdf and mtsdf) and the number of segment pairs
+/// (plus, for those kinds, the contours times segments of the sign probe) are each at most
+/// FieldLimits::max_work.
 [[nodiscard]] auto generateGlyphField(const FieldRequest &request) -> terreate::Result<FieldResult>;
 
 } // namespace terreate::asset

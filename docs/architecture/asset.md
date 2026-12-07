@@ -1631,7 +1631,7 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 
 ### How other work plugs in
 
-- **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values ([generator](#glyph-distance-fields-343): `sdf` today) (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
+- **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values ([generator](#glyph-distance-fields-343): `sdf`, `psdf`, `msdf`, `mtsdf`) (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
   an `AtlasPackPolicy` and returns a `GlyphAtlas`; it validates the result with `validate(GlyphAtlas)`. A packer needs no type change: pack
   results are `entries` with `rect`/`content`, backend facts go into `custom`. Rotation needs a new, append-only field later.
 - **#344 (GPU glyph atlas)** uploads each `pages[i]` (an `ImageData`) with the existing Asset-Graphics image upload and samples with
@@ -1843,7 +1843,7 @@ bytes. Const reads and `validate` are thread-safe; writing needs external synchr
   `validate` and the caller gives the `OutlineLimits` explicitly; FreeType stays private to the adapter. Measured on its TrueType
   fixture: outer `S > 0`, holes `S < 0`. The cubic/CFF path is **not tested** (no OTF fixture).
 - **Distance-field generator (#343, [below](#glyph-distance-fields-343))**: `generateGlyphField` takes a `GlyphOutline` and the face's `FontUnits` and produces a
-  `GlyphBitmap` (the true `sdf` kind today; the multi-channel kinds normalize direction as above, in part 3); it needs no FreeType. Its tests use hand-built outlines.
+  `GlyphBitmap` (`sdf`, `psdf`, `msdf`, `mtsdf`; the pseudo-distance kinds read the direction convention only as a fallback, see below); it needs no FreeType. Its tests use hand-built outlines.
 
 ### Not covered
 
@@ -1852,9 +1852,11 @@ a relation check against `GlyphMetrics`, hinting, and color or variable-font lay
 
 ## Glyph distance fields (#343)
 
-`<terreate/asset/glyph_field.hpp>` turns a `GlyphOutline` into a distance-field `GlyphBitmap` on the CPU. It is part 1 of #343: the
+`<terreate/asset/glyph_field.hpp>` turns a `GlyphOutline` into a distance-field `GlyphBitmap` on the CPU. Part 1 of #343 is the
 request/result contract, the foundation (flattening, extent, sampling, limits, overlap detection) and the true single-channel
-field (`GlyphRasterKind::sdf`). It is CPU-only and dependency free: no Vulkan, Graphics, FreeType or msdfgen include, and a consumer of
+field (`GlyphRasterKind::sdf`); part 3a adds the pseudo-distance field `psdf` and the multi-channel fields `msdf` and `mtsdf`
+([below](#pseudo-distance-and-multi-channel-fields-part-3a)), with the request member for error correction present but only `none`
+(part 3b adds the corrections). It is CPU-only and dependency free: no Vulkan, Graphics, FreeType or msdfgen include, and a consumer of
 Asset alone needs nothing else.
 
 ### Why this is inside Asset, not an adapter
@@ -1862,9 +1864,8 @@ Asset alone needs nothing else.
 #343 was written as "an optional SDF/MSDF backend adapter". It is re-scoped: the generator is a stateless function **inside Asset**,
 because the contract (outline in, `GlyphBitmap` out) is already CPU-only data, the arithmetic is small enough to be written once with
 a documented, bit-reproducible evaluation order, and no third-party code is needed to test it. A future msdfgen adapter may reuse the
-same `FieldRequest` and `FieldResult` types (its own `FieldBackendOption` names are the escape hatch). Parts still to come: the
-multi-channel kinds `psdf`, `msdf` and `mtsdf` (part 3; a request for one fails with `FieldError::unsupported_kind` today) and the atlas
-packer (part 2, separate).
+same `FieldRequest` and `FieldResult` types (its own `FieldBackendOption` names are the escape hatch). The atlas packer is
+separate ([part 2](#glyph-atlas-packing-343)); error correction of the multi-channel fields is part 3b.
 
 ### API
 
@@ -1878,22 +1879,26 @@ every member has an invalid default where one exists (a null pointer, NaN, 0, an
 | `outline` | borrowed `const GlyphOutline *`; not null |
 | `units` | the face's `FontUnits`; only `units_per_em` is used (the box comes from the outline, so no `GlyphMetrics` is needed) |
 | `key` | the `GlyphKey` of the bitmap; font not 0, `glyph` equal to `outline->glyph` |
-| `kind` | `sdf` today; `psdf`/`msdf`/`mtsdf` fail with `unsupported_kind`, other kinds with `invalid_option` |
+| `kind` | `sdf`, `psdf`, `msdf` or `mtsdf`; `coverage` and `color_bgra` are `invalid_option` |
 | `em_pixels` | quantized with `quantizeEmPixels`; the effective size is `em_q6 / 64` |
 | `range_px`, `edge_value`, `is_signed`, `pad_px` | the `DistanceFieldInfo` of the result |
-| `format` | `r8` or `r32f` (checked with `rasterKindAllows`; else `format_not_allowed`) |
+| `format` | `r8` or `r32f` for `sdf`/`psdf`, `rgb8`, `rgba8` or `rgba32f` for `msdf`, `rgba8` or `rgba32f` for `mtsdf` (checked with `rasterKindAllows`; else `format_not_allowed`) |
 | `flatten_tolerance_px` | the largest distance between a curve and its polyline, in output pixels |
 | `contour_direction` | `outer_area_positive`, `outer_area_negative` or `from_largest_contour`; the enumerators start at 1 so that an unset value is rejected |
 | `overlap_policy` | `reject` or `accept_artifacts` (also from 1) |
 | `limits` | `FieldLimits`; no member default, `defaultFieldLimits()` is explicit |
 | `backend_options` | `span<const FieldBackendOption>` of name/value pairs. The built-in generator defines none: any entry is `unknown_option` (never ignored) |
+| `corner_turn_rad` | (part 3a, appended) the corner threshold, a TURN angle in radians; 0 for `sdf`, in `(0, pi/2]` for the other kinds |
+| `edge_coloring` | (appended) `EdgeColoring::simple` for `msdf`/`mtsdf`, 0 (not applicable) for `sdf`/`psdf` |
+| `edge_color_seed` | (appended) any value for `msdf`/`mtsdf`, 0 for `sdf`/`psdf` |
+| `error_correction` | (appended) `ErrorCorrection::none` for `msdf`/`mtsdf`, 0 for `sdf`/`psdf` (part 3b appends enumerators) |
 
 `FieldResult::bitmap` is a `std::optional<GlyphBitmap>`: `std::nullopt` for a glyph without ink (no contours, or a control box of zero
 width or height), like `FontRasterizer::rasterize`. The bitmap is a valid `GlyphBitmap` (`validate` succeeds): one layer, one mip level,
 linear, no alpha, `df` filled from the request with `df.em_pixels` the effective size. `FieldResult::effective` reports the backend
 (`"terreate.asset.reference"`, version 1: the version changes when output bytes may change), `em_q6` and the effective em, the
 requested flatten tolerance and the guaranteed `flatten_error_bound_px` with `curves_capped`, the contour direction actually used
-(absent when no contour was examined), `overlap_detected`, `segments_flattened` and `work`.
+(absent when no contour was examined), `overlap_detected`, `segments_flattened` and `work`; for the run kinds also `corner_sin2`, `corners`, `runs`, `teardrops`, `contour_sign_fallbacks` and the three `texels_*` counters of the corrections (0 until part 3b).
 
 ### Units, extent and placement
 
@@ -1936,7 +1941,7 @@ saturates at `s = +-range_px`; for another `edge_value` the value reaches 0 and 
    running against its outer contour under `non_zero`; two contours with the same direction fill the inner area (winding 2).
 4. **Direction**: `contour_direction` is validated and recorded in `FieldEffective`; `from_largest_contour` reads the sign of the signed area of
    the flattened contour of the largest absolute area (the lowest index on a tie) and fails with `invalid_outline` if no contour has area.
-   The `sdf` kind does not use it; the multi-channel kinds (part 3) will.
+   The `sdf` kind does not use it; the pseudo-distance kinds use it only as the fallback of the per-contour probe (see above).
 5. **Overlap**: every pair of flattened segments of different contours, and every non-neighbouring pair of one contour (a contour
    that crosses itself), is tested with a deterministic orientation predicate (bounding box first); touching counts. The first hit sets
    `overlap_detected`. `reject` fails with `overlap_detected`; `accept_artifacts` continues. **What the field means under overlap**: the sign is
@@ -1944,13 +1949,113 @@ saturates at `s = +-range_px`; for another `edge_value` the value reaches 0 and 
    distance is to the nearest flattened segment including interior ones, so under `non_zero` the magnitude is an underestimate (under `even_odd` every segment is a true boundary, so it is exact; the sign and the
    saturated values are right). The overlap test is O(n^2) pair tests bounded by `max_work` (a pair test costs more than a distance evaluation, so the time bound is about twice `max_work` evaluations), and two neighbouring chords that fold back onto each other (a cusp) are not tested. The name `accept_artifacts` is that.
 
+### Pseudo-distance and multi-channel fields (part 3a)
+
+In plain terms. The true distance field (`sdf`) rounds off a sharp corner: the stored distance to a convex corner is the distance to
+the corner point, so the reconstructed outline (the 0.5 level of a bilinear texture sample) bends away from the corner. A
+**pseudo-distance** field (`psdf`) measures, for a point whose nearest point on the outline is the end of a straight or curved piece,
+the distance to the *tangent line* there instead (the signed distance to the extension of the piece). Its zero level keeps the corner
+sharp. `msdf` stores three such values, one per colour channel, so that at a corner the median of the three still points at a sharp
+corner; `mtsdf` adds the true `sdf` value in alpha. All four kinds share the extent, the placement, the value mapping and the flattened
+outline of the true field; only what is stored differs.
+
+**Terms.** A *chord* is a flattened line piece (the existing `Seg`); a *segment* is an original outline line, quadratic or cubic; a *run*
+(the colour unit, msdfgen's "spline") is a continuous sequence of segments between two corners. Colour is per run, never per chord or
+segment, so a flattened curve's joints cannot create false corners.
+
+**Corners** (per contour, from the ORIGINAL integer control points, exact in int64, never from chords):
+
+1. The edge list is the contour's segments in order, plus the implicit closing line when the last end differs from the start; zero-length
+   segments are dropped (so a repeated vertex or an explicit closing point adds no edge).
+2. Tangents: a line has `end - from` at both ends; a quadratic starts with `c1 - p0` (`end - p0` if that is zero) and ends with `end - c1`
+   (`end - p0` if zero); a cubic starts with the first non-zero of `c1 - p0`, `c2 - p0`, `end - p0` and ends with the first non-zero of
+   `end - c2`, `end - c1`, `end - p0`.
+3. The joint of two adjacent edges (cyclic) with the end tangent `a` of the first and the start tangent `b` of the second is a corner iff
+   `dot(a, b) <= 0` (a turn of 90 degrees or more) **or** `cross(a, b)^2 > S2 * |a|^2 * |b|^2`, with dot and cross in int64 (every component
+   is at most 2^30, so the products fit 2^61), the three products in binary64, and `S2 = sin^2(corner_turn_rad)` computed once with the
+   repository's series `sinPi(t / pi)` (no libm; reported as `FieldEffective::corner_sin2`). `corner_turn_rad` is a **turn** angle (0 =
+   straight on); msdfgen's `angleThreshold` of 3.0 rad is an interior angle, a turn of `pi - 3.0 = 0.1416` rad.
+4. Runs are cut at corners. A contour with no corner is one closed white run (all three channels, no extension, so `msdf` equals `sdf` there).
+   Per run the generator keeps the chord range, the colour, whether each end is a corner (the pseudo-distance may extend there), the unit
+   tangents at the two ends (scaled to pixels and normalised with `sqrt`) and the side factor of the contour.
+
+**Colouring** (`EdgeColoring::simple`). Colours are sets of channels (R = 1, G = 2, B = 4): cyan = G+B, magenta = R+B, yellow = R+G, so the
+union of any two *different* colours covers red, green and blue. The random choice is SplitMix64 on `uint64` (wrap-around arithmetic, no
+`rand()`): `h0 = splitmix(seed ^ (contour_index * 0x9E3779B97F4A7C15))`, then `h = splitmix(h)` per run. With `m` runs counted from the first
+corner (the run after the first corner of the contour, in outline order), `colour_0 = palette[h0 % 3]`; for `k = 1 .. m-1` the candidates are the
+palette without `colour_(k-1)` (and, for the last run when `m >= 3`, also without `colour_0`) and `colour_k = candidates[h_k % count]`. Adjacent
+runs, the last and the first included, therefore always differ; two corners give two different colours. Special case, a **teardrop** (exactly one
+corner): its single run is split into three at the chords `k` with `floor(3 k / m) = 0, 1, 2` (`m` chords; when the contour has fewer than 3
+chords every chord is first subdivided in thirds) with the colours `[X, white, Y]`, `X != Y` from the same seed rule; the two artificial joints
+are extension points that take the direction of the chord of their own part next to the joint. A contour of one segment is two edges (the line and
+its closing line, two 180 degree corners); zero-area degenerate contours are outside the guarantee (they are counted, they do not crash).
+Not implemented: ink traps and distance-based colouring (a later enumerator would add it). `simple` cannot prevent two distant runs with the
+same colour from clashing, as in a thin stem (the two sides of a stem narrower than about a pixel).
+
+**Per pixel.** For the pixel centre `p` one pass over the chords updates the true squared distance, the winding number and crossing count
+(as for `sdf`) and, for every run, its nearest chord: the smaller squared distance, and at an equal squared distance the larger perpendicular
+distance (`cross^2 / len2`, compared without a division), then the earlier chord. The nearest point is classified by
+`along = dx*ex + dy*ey` as the chord's start vertex (`along <= 0`), end vertex (`along >= len2`) or an interior point.
+
+- The run's *true signed distance* is `sigma_c * (cross >= 0 ? +1 : -1) * sqrt(d2)`.
+- *Pseudo replacement*: when the nearest point is the start vertex of the run's FIRST chord (the end vertex of the LAST chord) and that end is a
+  corner (or an artificial teardrop joint), and `p` lies behind the tangent (`(p - a) . u_start < 0`, `(p - b) . u_end > 0`), the run's value is
+  `sigma_c * cross2(u, w)` with `w = p - vertex` and `cross2(u, w) = u.x*w.y - u.y*w.x` (the same orientation as `cross`). No guard
+  `|pseudo| <= |true|` is needed: `u` is a unit vector and the nearest point is the vertex, so `|cross2(u, w)| <= |w| = d`.
+- *Channel `k`*: among the runs whose colour contains `k`, the nearest run by the rule above (true squared distance, then larger perpendicular
+  distance, then the earlier run in (contour, run) order) gives the value. The perpendicular tie-break matters at a vertex shared by two runs:
+  there both runs have the same true distance in the whole normal cone, and at an acute corner the point can be on the *inner* side of one
+  run's line; the more perpendicular run is then always the outer-side one (the difference of the two magnitudes is `(alpha + beta)(1 - |c|)`
+  for the normal-cone coordinates `alpha, beta` and `c = n1 . n2`), which is msdfgen's orthogonality rule. Measured without it (ties to the
+  earlier run): a 6% wrong-sign region far from an acute triangle's vertex.
+- `psdf` is the value of the globally nearest run (one value, no colour); `msdf` is R, G, B as above; `mtsdf` is R, G, B plus A = the `sdf`
+  signed value (winding or parity sign, not the run's local sign). Because every colour has two or three channels, the median of an `msdf`
+  pixel is always the `psdf` value (the nearest run wins its own channels); a test asserts it at every pixel.
+
+**Which side is material (`sigma_c`).** The sign of a run is set per contour by a fill-rule *probe*: take `q`, the midpoint of the contour's first
+chord; `W_o` is the winding number (non_zero) or the crossing parity (even_odd) at `q` of all OTHER contours; if the contour's signed area is
+positive, the cross-positive (left) side is inside it, so the left value is `W_o + 1` and the right `W_o`; for a negative area the inside is the right
+side: left `W_o`, right `W_o - 1`. The material test is `w != 0` (non_zero) or `w` odd (even_odd). Material only on the left gives `sigma_c = +1`,
+only on the right `-1`. When both or neither side is material (an overlap, or a contour without area) the declared `ContourDirection` decides
+(`outer_area_positive` = +1, `outer_area_negative` = -1, `from_largest_contour` resolved to the direction of the largest contour, an error
+`invalid_outline` if no contour has area) and `contour_sign_fallbacks` counts the contour. Consequence: **when the probe answers, the declared
+direction does not change the bytes** (CFF and TrueType conventions of the same shape, a wrong declaration, even_odd, all give the same output); it
+matters only for an ambiguous overlap accepted with `accept_artifacts`. No contour is reversed (the request is const); the generator multiplies by
+`sigma_c`. The true `sdf` sign and the `mtsdf` alpha never depend on the direction. The probe assumes a simple contour: a contour that crosses itself
+is an overlap and its `sigma_c` can be wrong under `accept_artifacts`.
+
+**Overlap.** `OverlapPolicy::reject` stays the recommended choice. With `accept_artifacts` the alpha (true `sdf`) sign is right, but RGB can show
+false lines inside a union under `non_zero` (an interior contour edge is a boundary for the colours). There is no median replacement; a later
+error correction (part 3b) replaces by the true `sdf`, never by a median.
+
+**Quantisation.** `psdf` uses the same direct path as `sdf` (`r8`: `floor(v * 255 + 0.5)` of the binary64 value, `r32f`: one rounding). `msdf`
+and `mtsdf` compute a float working surface (`v` rounded once to float) and the 8-bit formats are quantised from that float, so `rgba8` equals the
+quantised `rgba32f`; this may differ by one step from the direct path of `sdf`/`psdf` at a rounding boundary. `msdf` in `rgba8`/`rgba32f` has alpha
+255 / 1.0 (`AlphaMode::none`); `rgb8` is three tightly packed bytes per pixel. The working surface is 16 bytes per pixel (64 MB at the 4,194,304
+pixel default limit) and is what part 3b's corrections work on.
+
+**Work and limits.** `work = pixels * segments * w` with `w = 1` for `sdf` and `2` for `psdf`, `msdf`, `mtsdf` (a pixel also tracks the nearest
+chord of every run), bounded by `max_work` with the segments bounded from above (the run kinds also reserve 4 chords per contour for the teardrop
+subdivision); the second bound is the segment pairs of the overlap check plus, for the run kinds, `contours * segments` of the sign probe.
+`FieldEffective::work` reports `pixels * segments * w` of the segments actually flattened. `FieldLimits` gained no member.
+
+**Validation.** `sdf`: `corner_turn_rad`, `edge_coloring`, `edge_color_seed` and `error_correction` must be 0. `psdf`: turn in `(0, pi/2]`,
+the others 0, `is_signed` true. `msdf`/`mtsdf`: turn in `(0, pi/2]`, `edge_coloring == simple`, any seed, `error_correction == none`, `is_signed`
+true. Every violation is `invalid_option` and the message names the member. `unsupported_kind` stays in `FieldError` but the built-in generator
+never returns it.
+
+**Known limits.** `simple` colouring cannot avoid distant same-colour clashes; overlapping contours under `non_zero` give false lines in RGB;
+zero-area contours are outside the guarantee; the probe assumes simple contours; and there is **no error correction yet**: `ErrorCorrection::none`
+is an explicit choice, not a quality guarantee, and interpolation speckles (a texel whose bilinear neighbours disagree on the nearest run) can occur
+until part 3b. `FieldEffective::texels_sign_corrected`, `texels_clash_corrected` and `texels_protected` are 0 until then.
+
 ### Determinism
 
 The same request gives the same bytes on every platform and compiler: only `+ - * / sqrt floor ceil` on binary64 are used (no libm
-transcendental function; there is no `sin`, `pow` or `atan2` in the generator), in a fixed order, with no parallelism, and Asset is
+transcendental function; the one sine needed, of the corner threshold, is the repository's series `sinPi`, and there is no `pow` or `atan2`), in a fixed order, with no parallelism, and Asset is
 compiled with `-ffp-contract=off` ([Determinism of the CPU baseline](#determinism-of-the-cpu-baseline)). `asset.glyph_field` pins
 FNV-1a hashes of seven whole bitmaps (square, quadratic, cubic, hole at a fractional size, a pentagram under both fill rules, an unsigned
-cubic; r8 and r32f), which must hold on the Nix GCC and on the Debian GCC of the verification container. The same test built `-O2 -mfma
+cubic; r8 and r32f) and six of the part 3a kinds (psdf r8, msdf rgb8 and rgba32f, mtsdf rgba8, a teardrop, a hole), which must hold on the Nix GCC and on the Debian GCC of the verification container. The same test built `-O2 -mfma
 -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and, as a control, `-O2 -mfma -ffp-contract=fast` gave the same hashes: the
 last does not prove that contraction is harmless (the quantization to 8 bits or to float hides differences of the last binary64 bit),
 only that these cases are robust; `-ffp-contract=off` stays the rule.
@@ -1968,7 +2073,7 @@ closed, unused points `{0, 0}`, coordinates within +-2^29) as `invalid_outline`,
 | `FieldError` | Raised for |
 | --- | --- |
 | `invalid_option` | a NaN, zero or negative number, a null outline, font id 0, a key whose glyph differs from the outline's, an enumerator that is not set, a kind that is not a distance-field kind, zero limits |
-| `unsupported_kind` | `psdf`, `msdf`, `mtsdf` (part 3) |
+| `unsupported_kind` | reserved: the built-in generator never returns it (a future backend may) |
 | `invalid_outline` | see above; also `from_largest_contour` without any area |
 | `overlap_detected` | an overlap with `OverlapPolicy::reject` |
 | `work_limit_exceeded` | distance evaluations or overlap pair tests above `max_work` |
@@ -1992,9 +2097,29 @@ coverage at every pixel; for D every pixel whose centre is more than 0.75 px fro
 0.7071 of the centre, then does not meet the outline) agrees, and the edge-band pixels are not asserted exactly (a tenth of them at most may disagree;
 the test measured 0 or 1).
 
+The multi-channel kinds add, to `asset.glyph_field`: the whole validation matrix (every kind against every new member and every format);
+the square `[2.25, 10.25]^2` at `range_px` 4, whose pixel centred at `(10.5, 10.5)` has the msdf median `edge_value - 0.25 / 8` exactly (`sdf`: the
+rounded `-0.3536 / 8`), for the seeds 0, 1, 2 and 12345; acute, obtuse and right triangles, an L shape and holes in both orientations against an
+independent per-edge reference; a quadratic and a cubic-plus-line run against a dense polyline with the exact tangents; a closed contour of four
+cubics and a 32-gon (no corner, msdf equals sdf in all channels); a teardrop (a 12-gon with one tip) whose 12 edges read back as `[X, white, Y]`,
+and a two-chord teardrop that is first subdivided; the colour rules of contours with 2, 3, 4, 5 and 6 corners read back from the pixels and
+compared with an independent re-derivation of the SplitMix64 sequence (also the contour index); the declared direction and the fill rules
+(pentagram under even_odd, reversed contours, wrong declarations); overlap (`reject`, `accept_artifacts`, the ambiguous nested contour that follows
+the declared direction); the work formula at its boundary; relations that hold for every outline and seed (the median is the psdf, the mtsdf RGB is the
+msdf RGB, the alpha is the sdf, `rgba8` and `rgb8` are the quantised `rgba32f`, `|psdf| <= |sdf|`); the reconstruction test (bilinear samples on a grid 4 times
+finer than the pixels, thresholded at the median, against the exact coverage of a square, a triangle and an L shape with fractional and with
+texel-aligned vertices); and six golden hashes. Measured reconstruction: at most 3 of 5632 samples differ (the triangle, closer than 1e-4 px to
+the outline) and none for the other shapes, where the plain `sdf` control differs at 4 to 19 samples as far as 0.125 px (right-angle corners
+at a texel corner; analytically about 0.18) and 0.307 px (the acute vertex). `adapter.asset_freetype_field` binarises the median of the `mtsdf` of the glyphs A and D
+(16, 32 and 13.5 px, `corner_turn_rad` 0.1416) against the FreeType coverage (`>= 128`): every mismatch must be within 1 px of the boundary
+(by the alpha) and at most 2% of the pixels may disagree; measured: 0 for A at every size and for D at 16 and 32 px, 1 of 210 pixels (0.017 px from the
+boundary) for D at 13.5 px.
+
 ### Not covered
 
-`psdf`, `msdf` and `mtsdf` (part 3: the corner and edge-colouring rules, error correction, the direction normalization they need), distance
-fields from a bitmap (an Euclidean distance transform of a coverage bitmap), the atlas packer (part 2; this generator returns one
-bitmap per call and packs nothing), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. Image-based lighting (IBL) is unrelated. The
+Error correction of the multi-channel fields (part 3b: `sign_fallback`, `interpolation_clash` and their counters; until then interpolation speckles can
+occur), ink-trap and distance-based edge colouring, distant same-colour clashes of `simple` colouring, correct RGB under overlapping contours with
+`non_zero`, zero-area contours, a self-crossing contour's sign probe, distance fields from a bitmap (an Euclidean distance transform of a coverage
+bitmap), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. The atlas packer is
+[part 2](#glyph-atlas-packing-343) (this generator returns one bitmap per call and packs nothing). Image-based lighting (IBL) is unrelated. The
 cubic path is tested with hand-built outlines but not with a CFF font (the FreeType fixture is TrueType only).

@@ -2210,7 +2210,7 @@ int main() {
       bad_outline.error().code() != asset::make_error_code(asset::FontError::invalid_outline))
     return 63;
   // #343 (distance field): the installed generator makes a valid sdf bitmap of the same outline and
-  // refuses a kind it does not generate with the named category.
+  // refuses a request member it does not accept with the named category.
   outline.contours[0].segments[1].end.x = 0;
   const asset::FieldRequest field_request{.outline = &outline,
                                           .units = asset::FontUnits{100},
@@ -2230,10 +2230,22 @@ int main() {
   const auto field = asset::generateGlyphField(field_request);
   if (!field || !field->bitmap || !asset::validate(*field->bitmap)) return 81;
   if (field->effective.backend != "terreate.asset.reference" || field->effective.em_q6 != 640) return 82;
+  // The multi-channel kinds are generated: an msdf bitmap of the same outline (four corners, the
+  // simple colouring), and an msdf request without its own members is refused by name.
+  asset::FieldRequest msdf_request = field_request;
+  msdf_request.kind = asset::GlyphRasterKind::msdf;
+  msdf_request.format = asset::PixelFormat::rgba8;
+  msdf_request.corner_turn_rad = 0.5F;
+  msdf_request.edge_coloring = asset::EdgeColoring::simple;
+  msdf_request.error_correction = asset::ErrorCorrection::none;
+  const auto msdf = asset::generateGlyphField(msdf_request);
+  if (!msdf || !msdf->bitmap || msdf->bitmap->kind != asset::GlyphRasterKind::msdf ||
+      !asset::validate(*msdf->bitmap) || msdf->effective.corners == 0)
+    return 84;
   asset::FieldRequest unsupported_request = field_request;
   unsupported_request.kind = asset::GlyphRasterKind::msdf;
   const auto refused = asset::generateGlyphField(unsupported_request);
-  if (refused || refused.error().code() != asset::make_error_code(asset::FieldError::unsupported_kind))
+  if (refused || refused.error().code() != asset::make_error_code(asset::FieldError::invalid_option))
     return 83;
 
   // #343 (packing): an installed planAtlas packs two items into a validated plan and
