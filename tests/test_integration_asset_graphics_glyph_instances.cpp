@@ -163,16 +163,27 @@ ag::GlyphIndex indexOf(const asset::GlyphAtlas &atlas, float inset = 0.0F) {
   return std::move(*index);
 }
 
-ag::GlyphPlacement placeOf(asset::GlyphKey glyph, float x, float y, float em) {
+ag::GlyphPlacement placeOf(asset::GlyphKey glyph, std::array<float, 2> pen, float em) {
   ag::GlyphPlacement placement;
   placement.glyph = glyph;
-  placement.x = x;
-  placement.y = y;
+  placement.x = pen[0];
+  placement.y = pen[1];
   placement.em_pixels = em;
   return placement;
 }
 
 bool near(float a, float b) { return a == b; } // the chosen numbers are exact in binary
+
+bool sameInstances(std::span<const ag::GlyphInstance> a, std::span<const ag::GlyphInstance> b) {
+  if (a.size() != b.size())
+    return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].position != b[i].position || a[i].size != b[i].size || a[i].uv != b[i].uv ||
+        a[i].color != b[i].color || a[i].page != b[i].page)
+      return false;
+  }
+  return true;
+}
 
 bool instanceIs(const ag::GlyphInstance &instance, std::array<float, 2> position,
                 std::array<float, 2> size) {
@@ -223,8 +234,9 @@ void indexTests() {
         "another font is not found");
 
   // The index owns its data: the atlas can go away, and a copy works.
-  const ag::GlyphIndex copy = index;
-  check(copy.find(a) != nullptr && copy.size() == 3, "a copy finds the glyph");
+  ag::GlyphIndex copy = index;
+  const ag::GlyphIndex moved = std::move(copy);
+  check(moved.find(a) != nullptr && moved.size() == 3, "a copy finds the glyph");
   const ag::GlyphIndex empty;
   check(empty.find(a) == nullptr && empty.size() == 0, "a default index is empty");
 
@@ -300,8 +312,8 @@ void coverageQuadTests() {
   // k = 1: position = pen + bearings, size = the content.
   {
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 2> placements{placeOf(keyOf(2), 10.25F, 20.5F, 16.0F),
-                                                       placeOf(keyOf(3), 10.25F, 20.5F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 2> placements{placeOf(keyOf(2), {10.25F, 20.5F}, 16.0F),
+                                                       placeOf(keyOf(3), {10.25F, 20.5F}, 16.0F)};
     const auto report = ag::buildGlyphInstances(index, placements, exact, out);
     if (check(report.has_value() && out.size() == 2, "two glyphs are built")) {
       check(report->emitted == 2 && report->skipped_blank == 0 && report->skipped_missing == 0 &&
@@ -322,7 +334,7 @@ void coverageQuadTests() {
   // The colour is passed through unconverted.
   {
     std::vector<ag::GlyphInstance> out;
-    ag::GlyphPlacement placement = placeOf(keyOf(2), 0.0F, 0.0F, 16.0F);
+    ag::GlyphPlacement placement = placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F);
     placement.color = {1, 2, 3, 4};
     const std::array<ag::GlyphPlacement, 1> placements{placement};
     check(ag::buildGlyphInstances(index, placements, exact, out).has_value() && out.size() == 1 &&
@@ -332,7 +344,7 @@ void coverageQuadTests() {
   // pixel_snap rounds the position half up and never the size.
   {
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), 10.25F, 20.5F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), {10.25F, 20.5F}, 16.0F)};
     const auto snapped =
         optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::exact, true);
     check(ag::buildGlyphInstances(index, placements, snapped, out).has_value() && out.size() == 1,
@@ -344,7 +356,7 @@ void coverageQuadTests() {
   // Exact: another draw size has no entry; the glyph is missing.
   {
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), 0.0F, 0.0F, 32.0F)};
+    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), {0.0F, 0.0F}, 32.0F)};
     check(hasError(ag::buildGlyphInstances(index, placements, exact, out),
                    ag::GlyphInstanceError::missing_glyph) &&
               out.empty(),
@@ -354,9 +366,9 @@ void coverageQuadTests() {
   {
     const auto scaled = optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::scale);
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), 10.25F, 20.5F, 32.0F),
-                                                       placeOf(keyOf(2), 10.25F, 20.5F, 8.0F),
-                                                       placeOf(keyOf(3), 10.25F, 20.5F, 32.0F)};
+    const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), {10.25F, 20.5F}, 32.0F),
+                                                       placeOf(keyOf(2), {10.25F, 20.5F}, 8.0F),
+                                                       placeOf(keyOf(3), {10.25F, 20.5F}, 32.0F)};
     check(ag::buildGlyphInstances(index, placements, scaled, out).has_value() && out.size() == 3,
           "scaled glyphs are built");
     if (out.size() == 3) {
@@ -373,7 +385,7 @@ void coverageQuadTests() {
     const std::array<Spec, 2> sizes{{{2, 8, 12, 1, -12, kEm16}, {2, 16, 24, 2, -24, kEm32}}};
     const ag::GlyphIndex multi = indexOf(packOf(sizes, {}));
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), 0.0F, 0.0F, 32.0F)};
+    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), {0.0F, 0.0F}, 32.0F)};
     check(
         hasError(ag::buildGlyphInstances(
                      multi, placements,
@@ -397,8 +409,8 @@ void fieldQuadTests() {
   // k = 1: (3.5, 27) size (10, 14); k = 2: (3.5, 14) size (20, 28); k = 0.5: (3.5, 33.5) size
   // (5, 7); k = 1.5: (3.5, 20.5) size (15, 21).
   const std::array<ag::GlyphPlacement, 4> placements{
-      placeOf(keyOf(2), 3.5F, 40.0F, 16.0F), placeOf(keyOf(2), 3.5F, 40.0F, 32.0F),
-      placeOf(keyOf(2), 3.5F, 40.0F, 8.0F), placeOf(keyOf(2), 3.5F, 40.0F, 24.0F)};
+      placeOf(keyOf(2), {3.5F, 40.0F}, 16.0F), placeOf(keyOf(2), {3.5F, 40.0F}, 32.0F),
+      placeOf(keyOf(2), {3.5F, 40.0F}, 8.0F), placeOf(keyOf(2), {3.5F, 40.0F}, 24.0F)};
   check(ag::buildGlyphInstances(index, placements, exact, out).has_value() && out.size() == 4,
         "a field is drawn at four sizes from one entry");
   if (out.size() == 4) {
@@ -414,8 +426,7 @@ void fieldQuadTests() {
             index, placements,
             optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::scale), again)
                 .has_value() &&
-            again.size() == out.size() &&
-            std::memcmp(again.data(), out.data(), out.size() * sizeof(ag::GlyphInstance)) == 0,
+            again.size() == out.size() && sameInstances(again, out),
         "the coverage scale policy does not change a field");
 
   // msdf is a distance-field kind too.
@@ -432,7 +443,7 @@ void fieldQuadTests() {
   const std::array<Spec, 1> far_specs{{{2, 10, 14, 8, -13, kEm16}}};
   const ag::GlyphIndex far =
       indexOf(packOf(far_specs, {.page = 64, .padding = 1, .kind = asset::GlyphRasterKind::sdf}));
-  const std::array<ag::GlyphPlacement, 1> huge{placeOf(keyOf(2), 3.0e38F, 0.0F, 3.2e38F)};
+  const std::array<ag::GlyphPlacement, 1> huge{placeOf(keyOf(2), {3.0e38F, 0.0F}, 3.2e38F)};
   std::vector<ag::GlyphInstance> untouched;
   check(hasError(ag::buildGlyphInstances(far, huge, exact, untouched),
                  ag::GlyphInstanceError::size_overflow) &&
@@ -448,9 +459,9 @@ void missingTests() {
   const ag::GlyphIndex index = indexOf(atlas);
   const asset::GlyphAtlas bare_atlas = packOf(kNoNotdefSpecs, {});
   const ag::GlyphIndex bare = indexOf(bare_atlas);
-  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F),
-                                                     placeOf(keyOf(99), 0.0F, 0.0F, 16.0F),
-                                                     placeOf(keyOf(3), 0.0F, 0.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F),
+                                                     placeOf(keyOf(99), {0.0F, 0.0F}, 16.0F),
+                                                     placeOf(keyOf(3), {0.0F, 0.0F}, 16.0F)};
   const auto exact = [](ag::MissingGlyphPolicy policy,
                         std::span<const asset::GlyphKey> blank = {}) {
     return optionsOf(policy, ag::CoverageScalePolicy::exact, false, blank);
@@ -496,7 +507,7 @@ void missingTests() {
   {
     // .notdef of ANOTHER font is not a substitute.
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 1> other{placeOf(keyOf(99, 2), 0.0F, 0.0F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 1> other{placeOf(keyOf(99, 2), {0.0F, 0.0F}, 16.0F)};
     check(hasError(
               ag::buildGlyphInstances(index, other, exact(ag::MissingGlyphPolicy::use_notdef), out),
               ag::GlyphInstanceError::missing_glyph),
@@ -516,7 +527,7 @@ void missingTests() {
         index, placements, exact(ag::MissingGlyphPolicy::use_notdef, blank), notdef_out);
     check(with_notdef.has_value() && notdef_out.size() == 2 && with_notdef->notdef_substituted == 0,
           "a blank glyph is not replaced by .notdef");
-    const std::array<ag::GlyphPlacement, 1> wrong_font{placeOf(keyOf(99, 3), 0.0F, 0.0F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 1> wrong_font{placeOf(keyOf(99, 3), {0.0F, 0.0F}, 16.0F)};
     check(hasError(ag::buildGlyphInstances(index, wrong_font,
                                            exact(ag::MissingGlyphPolicy::error, blank), out),
                    ag::GlyphInstanceError::missing_glyph),
@@ -524,7 +535,7 @@ void missingTests() {
     // A blank glyph that is in the index is drawn.
     const std::array<asset::GlyphKey, 1> present{keyOf(2)};
     std::vector<ag::GlyphInstance> drawn;
-    const std::array<ag::GlyphPlacement, 1> a_only{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 1> a_only{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F)};
     const auto drawn_report = ag::buildGlyphInstances(
         index, a_only, exact(ag::MissingGlyphPolicy::error, present), drawn);
     check(drawn_report.has_value() && drawn.size() == 1 && drawn_report->skipped_blank == 0,
@@ -544,22 +555,23 @@ void placementTests() {
     const char *name;
   };
   const std::array<Case, 10> cases{{
-      {placeOf(keyOf(2), nan, 0.0F, 16.0F), ag::GlyphInstanceError::invalid_placement, "x NaN"},
-      {placeOf(keyOf(2), inf, 0.0F, 16.0F), ag::GlyphInstanceError::invalid_placement, "x inf"},
-      {placeOf(keyOf(2), 0.0F, nan, 16.0F), ag::GlyphInstanceError::invalid_placement, "y NaN"},
-      {placeOf(keyOf(2), 0.0F, -inf, 16.0F), ag::GlyphInstanceError::invalid_placement, "y -inf"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, nan), ag::GlyphInstanceError::invalid_placement, "em NaN"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, inf), ag::GlyphInstanceError::invalid_placement, "em inf"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, 0.0F), ag::GlyphInstanceError::invalid_placement, "em 0"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, -16.0F), ag::GlyphInstanceError::invalid_placement, "em < 0"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, 0.001F), ag::GlyphInstanceError::invalid_placement,
+      {placeOf(keyOf(2), {nan, 0.0F}, 16.0F), ag::GlyphInstanceError::invalid_placement, "x NaN"},
+      {placeOf(keyOf(2), {inf, 0.0F}, 16.0F), ag::GlyphInstanceError::invalid_placement, "x inf"},
+      {placeOf(keyOf(2), {0.0F, nan}, 16.0F), ag::GlyphInstanceError::invalid_placement, "y NaN"},
+      {placeOf(keyOf(2), {0.0F, -inf}, 16.0F), ag::GlyphInstanceError::invalid_placement, "y -inf"},
+      {placeOf(keyOf(2), {0.0F, 0.0F}, nan), ag::GlyphInstanceError::invalid_placement, "em NaN"},
+      {placeOf(keyOf(2), {0.0F, 0.0F}, inf), ag::GlyphInstanceError::invalid_placement, "em inf"},
+      {placeOf(keyOf(2), {0.0F, 0.0F}, 0.0F), ag::GlyphInstanceError::invalid_placement, "em 0"},
+      {placeOf(keyOf(2), {0.0F, 0.0F}, -16.0F), ag::GlyphInstanceError::invalid_placement,
+       "em < 0"},
+      {placeOf(keyOf(2), {0.0F, 0.0F}, 0.001F), ag::GlyphInstanceError::invalid_placement,
        "em below 1/128"},
-      {placeOf(keyOf(2), 0.0F, 0.0F, 1.0e9F), ag::GlyphInstanceError::size_overflow,
+      {placeOf(keyOf(2), {0.0F, 0.0F}, 1.0e9F), ag::GlyphInstanceError::size_overflow,
        "em above the raster range"},
   }};
   for (std::size_t i = 0; i < cases.size(); ++i) {
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 2> placements{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F),
+    const std::array<ag::GlyphPlacement, 2> placements{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F),
                                                        cases.at(i).placement};
     check(hasError(ag::buildGlyphInstances(index, placements, exact, out), cases.at(i).error) &&
               out.empty(),
@@ -568,7 +580,7 @@ void placementTests() {
 
   // Options that are not enumerators.
   std::vector<ag::GlyphInstance> out;
-  const std::array<ag::GlyphPlacement, 1> one{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 1> one{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F)};
   check(hasError(ag::buildGlyphInstances(index, one,
                                          optionsOf(enumFromByte<ag::MissingGlyphPolicy>(9),
                                                    ag::CoverageScalePolicy::exact),
@@ -591,22 +603,21 @@ void appendTests() {
   const ag::GlyphIndex index = indexOf(atlas);
   const auto exact = optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::exact);
   std::vector<ag::GlyphInstance> out;
-  const std::array<ag::GlyphPlacement, 1> first{placeOf(keyOf(2), 1.0F, 2.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 1> first{placeOf(keyOf(2), {1.0F, 2.0F}, 16.0F)};
   check(ag::buildGlyphInstances(index, first, exact, out).has_value() && out.size() == 1,
         "the first call appends one");
   const std::vector<ag::GlyphInstance> before = out;
-  const std::array<ag::GlyphPlacement, 2> second{placeOf(keyOf(3), 5.0F, 6.0F, 16.0F),
-                                                 placeOf(keyOf(2), 7.0F, 8.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 2> second{placeOf(keyOf(3), {5.0F, 6.0F}, 16.0F),
+                                                 placeOf(keyOf(2), {7.0F, 8.0F}, 16.0F)};
   check(ag::buildGlyphInstances(index, second, exact, out).has_value() && out.size() == 3 &&
-            std::memcmp(out.data(), before.data(), sizeof(ag::GlyphInstance)) == 0,
+            sameInstances(std::span(out).first(before.size()), before),
         "a second call appends after the existing instances");
   const std::vector<ag::GlyphInstance> after_two = out;
-  const std::array<ag::GlyphPlacement, 3> failing{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F),
-                                                  placeOf(keyOf(3), 0.0F, 0.0F, 16.0F),
-                                                  placeOf(keyOf(99), 0.0F, 0.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 3> failing{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F),
+                                                  placeOf(keyOf(3), {0.0F, 0.0F}, 16.0F),
+                                                  placeOf(keyOf(99), {0.0F, 0.0F}, 16.0F)};
   check(!ag::buildGlyphInstances(index, failing, exact, out).has_value() &&
-            out.size() == after_two.size() &&
-            std::memcmp(out.data(), after_two.data(), out.size() * sizeof(ag::GlyphInstance)) == 0,
+            out.size() == after_two.size() && sameInstances(out, after_two),
         "a failure leaves out as it was");
   check(ag::buildGlyphInstances(index, {}, exact, out).has_value() && out.size() == 3,
         "no placements append nothing");
@@ -621,9 +632,9 @@ void pageTests() {
   check(index.pageCount() == 3, "three pages are used");
   const auto exact = optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::exact);
   std::vector<ag::GlyphInstance> out;
-  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), 0.0F, 0.0F, 16.0F),
-                                                     placeOf(keyOf(3), 0.0F, 0.0F, 16.0F),
-                                                     placeOf(keyOf(4), 0.0F, 0.0F, 16.0F)};
+  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), {0.0F, 0.0F}, 16.0F),
+                                                     placeOf(keyOf(3), {0.0F, 0.0F}, 16.0F),
+                                                     placeOf(keyOf(4), {0.0F, 0.0F}, 16.0F)};
   check(ag::buildGlyphInstances(index, placements, exact, out).has_value() && out.size() == 3,
         "three glyphs on three pages");
   bool pages_ok = out.size() == 3;
@@ -643,7 +654,7 @@ void rollbackAndSnapTests() {
   const ag::GlyphIndex index = indexOf(atlas);
   {
     std::vector<ag::GlyphInstance> out;
-    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), -4.5F, 11.5F, 16.0F)};
+    const std::array<ag::GlyphPlacement, 1> placements{placeOf(keyOf(2), {-4.5F, 11.5F}, 16.0F)};
     const auto snapped =
         optionsOf(ag::MissingGlyphPolicy::error, ag::CoverageScalePolicy::exact, true);
     check(ag::buildGlyphInstances(index, placements, snapped, out).has_value() && out.size() == 1 &&
@@ -659,9 +670,9 @@ void rollbackAndSnapTests() {
   std::vector<ag::GlyphInstance> out(2);
   out[0].page = 7;
   out[1].page = 9;
-  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), 1.0F, 1.0F, 16.0F),
-                                                     placeOf(keyOf(2), 2.0F, 2.0F, 16.0F),
-                                                     placeOf(keyOf(2), 3.0e38F, 0.0F, 3.2e38F)};
+  const std::array<ag::GlyphPlacement, 3> placements{placeOf(keyOf(2), {1.0F, 1.0F}, 16.0F),
+                                                     placeOf(keyOf(2), {2.0F, 2.0F}, 16.0F),
+                                                     placeOf(keyOf(2), {3.0e38F, 0.0F}, 3.2e38F)};
   check(hasError(ag::buildGlyphInstances(far, placements, exact, out),
                  ag::GlyphInstanceError::size_overflow) &&
             out.size() == 2 && out[0].page == 7 && out[1].page == 9,
@@ -724,9 +735,11 @@ std::uint64_t goldenHash() {
     return static_cast<double>(state >> 11U) / 9007199254740992.0; // 0 .. 1
   };
   for (int i = 0; i < 64; ++i) {
-    ag::GlyphPlacement placement = placeOf(
-        keyOf(i % 2 == 0 ? 2U : 0U), static_cast<float>(next() * 1000.0 - 500.0),
-        static_cast<float>(next() * 1000.0 - 500.0), static_cast<float>(5.0 + next() * 90.0));
+    // Separate statements: the order of the draws must not depend on argument evaluation order.
+    const auto px = static_cast<float>(next() * 1000.0 - 500.0);
+    const auto py = static_cast<float>(next() * 1000.0 - 500.0);
+    const auto em = static_cast<float>(5.0 + next() * 90.0);
+    ag::GlyphPlacement placement = placeOf(keyOf(i % 2 == 0 ? 2U : 0U), {px, py}, em);
     placement.color = {static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(i * 3),
                        static_cast<std::uint8_t>(255 - i), 255};
     placements.push_back(placement);
@@ -746,7 +759,7 @@ void determinismTests() {
   const std::uint64_t first = goldenHash();
   check(first == goldenHash(), "the same inputs give the same bytes");
   // Captured under Nix GCC; the Debian GCC run must give the same value.
-  constexpr std::uint64_t kGolden = 0x3ac4fad1036b3c0fULL;
+  constexpr std::uint64_t kGolden = 0xcfc5fd57867d958eULL;
   std::printf("%s: golden=0x%016llx\n", test_name, static_cast<unsigned long long>(first));
   check(first == kGolden, "the golden FNV-1a hash of the generated instances");
 }
