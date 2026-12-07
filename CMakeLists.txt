@@ -2650,6 +2650,38 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
     endif()
 
+    # #344 part 2: the glyph atlas becomes ONE array image. The plan test is CPU only (every
+    # legal kind x format combination, the layer-major bytes, the errors, synthetic device
+    # support); the GPU test needs the validation layer and a device, uploads a two page atlas in
+    # every format the device supports and reads it back (SKIP per format, never PASS, when the
+    # device lacks one).
+    add_executable(terreate_integration_asset_graphics_glyph_atlas_plan_tests
+      tests/test_integration_asset_graphics_glyph_atlas_plan.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_glyph_atlas_plan_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_glyph_atlas_plan_tests)
+    add_test(NAME integration.asset_graphics.glyph_atlas_plan
+      COMMAND terreate_integration_asset_graphics_glyph_atlas_plan_tests)
+    set_tests_properties(integration.asset_graphics.glyph_atlas_plan PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_atlas_plan: glyph_atlas_plan=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    add_executable(terreate_integration_asset_graphics_glyph_atlas_upload_tests
+      tests/test_integration_asset_graphics_glyph_atlas_upload.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_glyph_atlas_upload_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_glyph_atlas_upload_tests)
+    add_test(NAME integration.asset_graphics.glyph_atlas_upload
+      COMMAND terreate_integration_asset_graphics_glyph_atlas_upload_tests)
+    set_tests_properties(integration.asset_graphics.glyph_atlas_upload PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
     add_executable(terreate_integration_asset_graphics_tests
       tests/test_integration_asset_graphics.cpp)
     target_link_libraries(terreate_integration_asset_graphics_tests PRIVATE

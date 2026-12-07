@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -310,6 +310,11 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/glyph_index.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics glyph_index header")
     endif()
+    foreach(_glyph_upload_header IN ITEMS glyph_atlas_upload glyph_atlas_upload_convenience)
+      if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/${_glyph_upload_header}.hpp")
+        message(FATAL_ERROR "${name} install is missing the public Asset-Graphics ${_glyph_upload_header} header")
+      endif()
+    endforeach()
   elseif(EXISTS "${_prefix}/include/terreate/integration/asset_graphics")
     message(FATAL_ERROR "${name} install has Asset-Graphics headers without both dependencies")
   endif()
@@ -2417,6 +2422,8 @@ set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
 #include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/glyph_index.hpp>
+#include <terreate/integration/asset_graphics/glyph_atlas_upload.hpp>
+#include <terreate/integration/asset_graphics/glyph_atlas_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/glyph_placement.hpp>
 #include <terreate/integration/asset_graphics/image_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
@@ -2546,6 +2553,29 @@ int main() {
       .range_px = 4.0F, .em_pixels = 16.0F, .is_signed = true, .edge_value = 0.5F, .pad_px = 1};
   const auto px_range = ag::screenPxRange(glyph_field, 32.0F);
   if (!px_range || *px_range != 16.0F) return 17;
+  // #344 part 2: the glyph atlas upload plan is CPU only as well (its Vulkan headers compile in
+  // this consumer, no device is created): an atlas without pixels is refused by name and one r8
+  // page becomes a one layer array image.
+  const ag::GlyphAtlasUploadConvenienceDescription upload_description{
+      ag::Rgb8Policy::expand_to_rgba8, 0.5F};
+  const auto no_pixels = ag::planGlyphAtlasUpload(
+      glyph_atlas, ag::toGlyphAtlasUploadDescription(upload_description));
+  if (no_pixels ||
+      no_pixels.error().code() != make_error_code(ag::GlyphAtlasUploadError::no_pixels))
+    return 18;
+  asset::ImageData glyph_page;
+  glyph_page.format = asset::PixelFormat::r8;
+  glyph_page.interpretation = asset::ColorInterpretation::linear;
+  glyph_page.extent = {16, 16, 1};
+  glyph_page.data.assign(256, std::byte{7});
+  glyph_page.subresources.push_back({0, 0, 0, 16, 256});
+  glyph_atlas.pages.push_back(glyph_page);
+  const auto atlas_plan = ag::planGlyphAtlasUpload(
+      glyph_atlas, ag::toGlyphAtlasUploadDescription(upload_description));
+  if (!atlas_plan || atlas_plan->format != vk::Format::eR8Unorm ||
+      atlas_plan->upload.image.array_layers != 1 || atlas_plan->params.page_count != 1 ||
+      ag::glyphAtlasViewDescription(*atlas_plan).view_type != vk::ImageViewType::e2DArray)
+    return 19;
   std::puts("package.asset_graphics: plan=PASS");
   return 0;
 }
