@@ -1,12 +1,13 @@
-// #343 part 1: the CPU glyph distance-field generator (generateGlyphField, kind sdf). This test
-// links Terreate::Asset alone; it needs no Vulkan, no Graphics, no FreeType and no font file: every
-// outline is built by hand, and every expectation is either computed by hand from the documented
-// rules (docs/architecture/asset.md "Glyph distance fields (#343)") or taken from an independent
-// reference in this file that uses libm (atan2, hypot) and a dense polyline.
+// #343 parts 1 and 3a: the CPU glyph distance-field generator (generateGlyphField: sdf, psdf, msdf,
+// mtsdf). This test links Terreate::Asset alone; it needs no Vulkan, no Graphics, no FreeType and
+// no font file: every outline is built by hand, and every expectation is either computed by hand
+// from the documented rules (docs/architecture/asset.md "Glyph distance fields (#343)") or taken
+// from an independent reference in this file that uses libm (atan2, hypot) and a dense polyline.
 #include <terreate/asset/glyph_field.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -939,7 +941,8 @@ void optionRejections() {
        {GlyphRasterKind::psdf, GlyphRasterKind::msdf, GlyphRasterKind::mtsdf}) {
     r = ok;
     r.kind = kind;
-    failsWith(r, FieldError::unsupported_kind, "psdf, msdf and mtsdf are not generated yet");
+    failsWith(r, FieldError::invalid_option,
+              "psdf, msdf and mtsdf need their own members (the sdf request has none set)");
   }
   for (const float bad : {std::numeric_limits<float>::quiet_NaN(), 0.0F, -1.0F,
                           std::numeric_limits<float>::infinity(), 1e-3F, 1e9F}) {
@@ -1297,6 +1300,1499 @@ void determinism() {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Pseudo-distance and multi-channel kinds (psdf, msdf, mtsdf; #343 part 3a)
+// ---------------------------------------------------------------------------------------
+
+// A valid request of a run kind for `outline` at 1 px per font unit: turn threshold 0.5 rad, the
+// simple colouring with seed 0, no error correction, overlap accepted (the shapes of this section
+// that overlap say so).
+FieldRequest runRequest(const GlyphOutline &outline, GlyphRasterKind kind, PixelFormat format) {
+  FieldRequest request = baseRequest(outline);
+  request.kind = kind;
+  request.format = format;
+  request.corner_turn_rad = 0.5F;
+  request.overlap_policy = OverlapPolicy::accept_artifacts;
+  if (kind == GlyphRasterKind::msdf || kind == GlyphRasterKind::mtsdf) {
+    request.edge_coloring = EdgeColoring::simple;
+    request.error_correction = ErrorCorrection::none;
+  }
+  return request;
+}
+
+using Rgba = std::array<double, 4>;
+
+// The stored values (0..1) of a pixel of any format the generator writes; a missing alpha is 1.
+Rgba valuesAt(const GlyphBitmap &bitmap, Pixel px) {
+  const PixelFormat format = bitmap.image.format;
+  const std::size_t components = componentCount(format);
+  const std::size_t size = componentSize(format);
+  const std::size_t index = std::size_t{px.row} * widthOf(bitmap) + px.col;
+  Rgba out{0.0, 0.0, 0.0, 1.0};
+  for (std::size_t c = 0; c < components; ++c) {
+    const std::byte *at = bitmap.image.data.data() + (index * components + c) * size;
+    if (size == 4) {
+      float value = 0.0F;
+      std::memcpy(&value, at, sizeof(float));
+      out[c] = static_cast<double>(value);
+    } else {
+      out[c] = static_cast<double>(std::to_integer<int>(*at)) / 255.0;
+    }
+  }
+  return out;
+}
+
+double median3(const Rgba &v) {
+  return std::max(std::min(v[0], v[1]), std::min(std::max(v[0], v[1]), v[2]));
+}
+
+// The bitmap of a request that must succeed, as a copy; std::nullopt (and a failed check) if not.
+std::optional<GlyphBitmap> fieldOf(const FieldRequest &request, const std::string &what) {
+  const auto result = generateGlyphField(request);
+  const GlyphBitmap *bitmap = bitmapOf(result, what);
+  if (bitmap == nullptr)
+    return std::nullopt;
+  return *bitmap;
+}
+
+// The effective of a request that must succeed.
+std::optional<FieldEffective> effectiveOf(const FieldRequest &request, const std::string &what) {
+  const auto result = generateGlyphField(request);
+  if (!check(result.has_value(), what + ": generation succeeds"))
+    return std::nullopt;
+  return result->effective;
+}
+
+bool sameExtent(const GlyphBitmap &a, const GlyphBitmap &b) {
+  return widthOf(a) == widthOf(b) && heightOf(a) == heightOf(b) &&
+         a.bearing_x_px == b.bearing_x_px && a.bearing_y_px == b.bearing_y_px;
+}
+
+// What holds for EVERY outline and seed (the nearest run N has two or three colour channels and
+// wins its own channels, so the median of an msdf pixel is the pseudo-distance of N, which is the
+// psdf value): the relations between the kinds and formats.
+void checkRelations(const GlyphOutline &outline, const std::string &name, std::uint64_t seed) {
+  FieldRequest request = runRequest(outline, GlyphRasterKind::sdf, PixelFormat::r32f);
+  request.corner_turn_rad = 0.0F;
+  const auto sdf = fieldOf(request, name + " sdf");
+  request = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r32f);
+  const auto psdf = fieldOf(request, name + " psdf");
+  request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+  request.edge_color_seed = seed;
+  const auto msdf = fieldOf(request, name + " msdf");
+  request.kind = GlyphRasterKind::mtsdf;
+  const auto mtsdf = fieldOf(request, name + " mtsdf");
+  request.kind = GlyphRasterKind::msdf;
+  request.format = PixelFormat::rgba8;
+  const auto msdf8 = fieldOf(request, name + " msdf rgba8");
+  request.format = PixelFormat::rgb8;
+  const auto msdf_rgb = fieldOf(request, name + " msdf rgb8");
+  if (!sdf || !psdf || !msdf || !mtsdf || !msdf8 || !msdf_rgb)
+    return;
+  check(msdf->kind == GlyphRasterKind::msdf && mtsdf->kind == GlyphRasterKind::mtsdf &&
+            psdf->kind == GlyphRasterKind::psdf && sdf->kind == GlyphRasterKind::sdf,
+        name + ": the bitmap names the requested kind");
+  check(validate(*msdf).has_value() && validate(*mtsdf).has_value() &&
+            validate(*psdf).has_value() && validate(*msdf_rgb).has_value(),
+        name + ": the bitmaps validate");
+  check(msdf_rgb->image.data.size() == std::size_t{3} * widthOf(*msdf_rgb) * heightOf(*msdf_rgb),
+        name + ": rgb8 is tightly packed, 3 bytes per pixel");
+  check(sameExtent(*sdf, *psdf) && sameExtent(*sdf, *msdf) && sameExtent(*sdf, *msdf_rgb),
+        name + ": every kind has the extent of the sdf");
+  std::size_t median_differs = 0;
+  std::size_t alpha_differs = 0;
+  std::size_t rgb_differs = 0;
+  std::size_t quantised_differs = 0;
+  std::size_t magnitude_larger = 0;
+  for (std::uint32_t row = 0; row < heightOf(*sdf); ++row) {
+    for (std::uint32_t col = 0; col < widthOf(*sdf); ++col) {
+      const Pixel px{col, row};
+      const Rgba m = valuesAt(*msdf, px);
+      const Rgba t = valuesAt(*mtsdf, px);
+      const double p = valuesAt(*psdf, px)[0];
+      const double s = valuesAt(*sdf, px)[0];
+      median_differs += median3(m) != p ? 1U : 0U;
+      alpha_differs += (m[3] != 1.0 || t[3] != s) ? 1U : 0U;
+      rgb_differs += (m[0] != t[0] || m[1] != t[1] || m[2] != t[2]) ? 1U : 0U;
+      // The pseudo-distance is never farther from the edge than the true distance (in float).
+      magnitude_larger += std::fabs(p - 0.5) > std::fabs(s - 0.5) + 1e-6 ? 1U : 0U;
+      const Rgba c8 = valuesAt(*msdf8, px);
+      const Rgba c3 = valuesAt(*msdf_rgb, px);
+      for (std::size_t c = 0; c < 4; ++c) {
+        const double expected = std::floor(m[c] * 255.0 + 0.5) / 255.0;
+        quantised_differs += c8[c] != expected ? 1U : 0U;
+        quantised_differs += (c < 3 && c3[c] != expected) ? 1U : 0U;
+      }
+    }
+  }
+  check(median_differs == 0, name + ": the median of the msdf is the psdf at every pixel");
+  check(alpha_differs == 0, name + ": the msdf alpha is 1, the mtsdf alpha is the sdf value");
+  check(rgb_differs == 0, name + ": the mtsdf RGB equals the msdf RGB");
+  check(quantised_differs == 0, name + ": rgba8 and rgb8 are the quantised rgba32f");
+  check(magnitude_larger == 0,
+        name + ": |psdf| never exceeds |sdf| (the pseudo-distance replaces)");
+}
+
+// ---------------------------------------------------------------------------------------
+// The validation matrix
+// ---------------------------------------------------------------------------------------
+
+// A request that must be refused with invalid_option, its detail naming `field`.
+void refusedNaming(const FieldRequest &request, const std::string &field, const std::string &what) {
+  if (!failsWith(request, FieldError::invalid_option, what))
+    return;
+  check(detailOf(request).find(field) != std::string::npos,
+        what + ": the message names " + field + " (" + detailOf(request) + ")");
+}
+
+bool succeeds(const FieldRequest &request, const std::string &what) {
+  const auto result = generateGlyphField(request);
+  return check(result.has_value(),
+               what + " (" + (result ? std::string("ok") : result.error().detail()) + ")");
+}
+
+void validationMatrix() {
+  const GlyphOutline outline = squareOutline();
+  const float half_pi = static_cast<float>(pi / 2.0);
+  const std::array<float, 6> bad_turns{
+      0.0F,  -0.1F, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+      1.58F, 3.2F};
+  const EdgeColoring other_coloring = std::bit_cast<EdgeColoring>(std::uint8_t{2});
+  const ErrorCorrection other_correction = std::bit_cast<ErrorCorrection>(std::uint8_t{2});
+
+  // sdf: nothing of the new members.
+  FieldRequest sdf = baseRequest(outline);
+  succeeds(sdf, "sdf with the new members left at 0");
+  sdf.is_signed = false;
+  succeeds(sdf, "sdf may be unsigned");
+  sdf = baseRequest(outline);
+  sdf.corner_turn_rad = 0.5F;
+  refusedNaming(sdf, "corner_turn_rad", "sdf with a corner_turn_rad");
+  sdf = baseRequest(outline);
+  sdf.edge_coloring = EdgeColoring::simple;
+  refusedNaming(sdf, "edge_coloring", "sdf with an edge_coloring");
+  sdf = baseRequest(outline);
+  sdf.edge_color_seed = 1;
+  refusedNaming(sdf, "edge_color_seed", "sdf with a seed");
+  sdf = baseRequest(outline);
+  sdf.error_correction = ErrorCorrection::none;
+  refusedNaming(sdf, "error_correction", "sdf with an error_correction");
+  sdf = baseRequest(outline);
+  sdf.format = PixelFormat::r32f;
+  succeeds(sdf, "sdf r32f");
+  sdf.format = PixelFormat::rgb8;
+  failsWith(sdf, FieldError::format_not_allowed, "sdf in rgb8");
+
+  // psdf: the turn, no colouring, no correction, signed, r8 / r32f.
+  FieldRequest psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+  succeeds(psdf, "psdf r8");
+  psdf.format = PixelFormat::r32f;
+  succeeds(psdf, "psdf r32f");
+  psdf.corner_turn_rad = half_pi;
+  succeeds(psdf, "psdf with a turn of the float pi / 2 (the largest)");
+  psdf.corner_turn_rad = 1e-6F;
+  succeeds(psdf, "psdf with a tiny positive turn");
+  for (const float bad : bad_turns) {
+    psdf.corner_turn_rad = bad;
+    refusedNaming(psdf, "corner_turn_rad", "psdf with a turn of " + std::to_string(bad));
+  }
+  psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+  psdf.edge_coloring = EdgeColoring::simple;
+  refusedNaming(psdf, "edge_coloring", "psdf with an edge_coloring");
+  psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+  psdf.edge_color_seed = 7;
+  refusedNaming(psdf, "edge_color_seed", "psdf with a seed");
+  psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+  psdf.error_correction = ErrorCorrection::none;
+  refusedNaming(psdf, "error_correction", "psdf with an error_correction");
+  psdf = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r8);
+  psdf.is_signed = false;
+  refusedNaming(psdf, "is_signed", "an unsigned psdf");
+  psdf.is_signed = true;
+  psdf.format = PixelFormat::rgba8;
+  failsWith(psdf, FieldError::format_not_allowed, "psdf in rgba8");
+
+  // msdf and mtsdf: the turn, the colouring (the seed is free), the correction, signed, formats.
+  for (const GlyphRasterKind kind : {GlyphRasterKind::msdf, GlyphRasterKind::mtsdf}) {
+    const std::string name = kind == GlyphRasterKind::msdf ? "msdf" : "mtsdf";
+    FieldRequest r = runRequest(outline, kind, PixelFormat::rgba8);
+    succeeds(r, name + " rgba8");
+    r.format = PixelFormat::rgba32f;
+    succeeds(r, name + " rgba32f");
+    for (const std::uint64_t seed : {std::uint64_t{0}, std::uint64_t{1}, ~std::uint64_t{0}}) {
+      r.edge_color_seed = seed;
+      succeeds(r, name + " with seed " + std::to_string(seed));
+    }
+    r.edge_color_seed = 0;
+    r.corner_turn_rad = half_pi;
+    succeeds(r, name + " with a turn of pi / 2");
+    for (const float bad : bad_turns) {
+      r.corner_turn_rad = bad;
+      refusedNaming(r, "corner_turn_rad", name + " with a turn of " + std::to_string(bad));
+    }
+    r = runRequest(outline, kind, PixelFormat::rgba8);
+    r.edge_coloring = EdgeColoring{};
+    refusedNaming(r, "edge_coloring", name + " without an edge_coloring");
+    r.edge_coloring = other_coloring;
+    refusedNaming(r, "edge_coloring", name + " with an edge_coloring that is no enumerator");
+    r = runRequest(outline, kind, PixelFormat::rgba8);
+    r.error_correction = ErrorCorrection{};
+    refusedNaming(r, "error_correction", name + " without an error_correction");
+    r.error_correction = other_correction;
+    refusedNaming(r, "error_correction", name + " with an error_correction that is no enumerator");
+    r = runRequest(outline, kind, PixelFormat::rgba8);
+    r.is_signed = false;
+    refusedNaming(r, "is_signed", "an unsigned " + name);
+    r.is_signed = true;
+    r.format = PixelFormat::r8;
+    failsWith(r, FieldError::format_not_allowed, name + " in r8");
+    r.format = PixelFormat::r32f;
+    failsWith(r, FieldError::format_not_allowed, name + " in r32f");
+    r.format = PixelFormat::rgba16;
+    failsWith(r, FieldError::format_not_allowed, name + " in rgba16");
+  }
+  FieldRequest rgb = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgb8);
+  succeeds(rgb, "msdf rgb8");
+  rgb.kind = GlyphRasterKind::mtsdf;
+  failsWith(rgb, FieldError::format_not_allowed, "mtsdf in rgb8 (it needs the alpha)");
+
+  // The kinds that are no distance field stay invalid_option, whatever else is set.
+  for (const GlyphRasterKind kind : {GlyphRasterKind::coverage, GlyphRasterKind::color_bgra}) {
+    FieldRequest r = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+    r.kind = kind;
+    failsWith(r, FieldError::invalid_option, "a kind that is no distance field");
+  }
+  // The appended members keep their meaning "not applicable" at their default.
+  const FieldRequest fresh{};
+  check(fresh.corner_turn_rad == 0.0F && fresh.edge_coloring == EdgeColoring{} &&
+            fresh.edge_color_seed == 0 && fresh.error_correction == ErrorCorrection{},
+        "the appended request members default to 0 (not applicable)");
+  check(static_cast<int>(EdgeColoring::simple) == 1 && static_cast<int>(ErrorCorrection::none) == 1,
+        "the enumerators start at 1");
+  const FieldEffective none{};
+  check(none.corner_sin2 == 0.0 && none.corners == 0 && none.runs == 0 && none.teardrops == 0 &&
+            none.texels_sign_corrected == 0 && none.texels_clash_corrected == 0 &&
+            none.texels_protected == 0 && none.contour_sign_fallbacks == 0,
+        "the appended effective members are zero-initialised");
+}
+
+// ---------------------------------------------------------------------------------------
+// The square corner: the reason for multi-channel fields
+// ---------------------------------------------------------------------------------------
+
+// A square [2.25, 10.25]^2 px: 0.25 px per font unit (grid 64, 16 px per em), coordinates 9 .. 41.
+GlyphOutline fractionalSquare() { return outlineOf({rectContour({9, 9, 32, 32}, false)}); }
+
+FieldRequest fractionalRequest(const GlyphOutline &outline, GlyphRasterKind kind,
+                               PixelFormat format) {
+  FieldRequest request = runRequest(outline, kind, format);
+  request.em_pixels = 16.0F;
+  request.pad_px = 2;
+  return request;
+}
+
+void squareCorner() {
+  const GlyphOutline outline = fractionalSquare();
+  // The pixel (10, 10) of the bitmap (left = floor(2.25) - 2 = 0) is centred at (10.5, 10.5): 0.25
+  // outside both edges of the corner (10.25, 10.25), 0.3536 from the vertex.
+  const Pixel diagonal{10, 10};
+  FieldRequest sdf_request = fractionalRequest(outline, GlyphRasterKind::sdf, PixelFormat::r8);
+  sdf_request.corner_turn_rad = 0.0F;
+  const auto sdf_field = fieldOf(sdf_request, "square corner sdf");
+  sdf_request.format = PixelFormat::r32f;
+  const auto sdf32 = fieldOf(sdf_request, "square corner sdf r32f");
+  std::set<std::uint64_t> rgb_hashes;
+  for (const std::uint64_t seed : {0ULL, 1ULL, 2ULL, 12345ULL}) {
+    FieldRequest r = fractionalRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    r.edge_color_seed = seed;
+    const auto f32 = fieldOf(r, "square corner msdf rgba32f");
+    r.format = PixelFormat::rgb8;
+    const auto f8 = fieldOf(r, "square corner msdf rgb8");
+    if (!f32 || !f8 || !sdf32 || !sdf_field)
+      return;
+    const Rgba v = valuesAt(*f32, diagonal);
+    check(median3(v) == 0.5 + (-0.25) / 8.0,
+          "seed " + std::to_string(seed) +
+              ": the median at the diagonal is edge - 0.25 / 8, exact");
+    check(v[0] == v[1] && v[1] == v[2], "all three channels agree at the diagonal of a corner");
+    const Rgba v8 = valuesAt(*f8, diagonal);
+    check(median3(v8) * 255.0 == 120.0, "the rgb8 median is 120 (0.46875 * 255 + 0.5 floored)");
+    check(valuesAt(*sdf_field, diagonal)[0] * 255.0 == 116.0,
+          "the sdf there is the rounded corner value 0.5 - 0.3536 / 8 -> 116");
+    check(median3(v8) != valuesAt(*sdf_field, diagonal)[0], "msdf and sdf differ at the corner");
+    check(valuesAt(*sdf32, diagonal)[0] != median3(v), "in r32f too");
+    // The median of the whole bitmap does not depend on the seed (every run has two channels).
+    FieldRequest psdf_request =
+        fractionalRequest(outline, GlyphRasterKind::psdf, PixelFormat::r32f);
+    const auto psdf = fieldOf(psdf_request, "square corner psdf");
+    if (!psdf)
+      return;
+    std::size_t differs = 0;
+    for (std::uint32_t row = 0; row < heightOf(*f32); ++row)
+      for (std::uint32_t col = 0; col < widthOf(*f32); ++col)
+        differs += median3(valuesAt(*f32, Pixel{col, row})) != valuesAt(*psdf, Pixel{col, row})[0]
+                       ? 1U
+                       : 0U;
+    check(differs == 0, "seed " + std::to_string(seed) + ": the whole median is the psdf");
+    rgb_hashes.insert(bitmapHash(*f8));
+  }
+  check(rgb_hashes.size() >= 2, "the colours depend on the seed (the RGB bytes differ)");
+}
+
+// ---------------------------------------------------------------------------------------
+// The reference of polygons whose every vertex is a corner
+// ---------------------------------------------------------------------------------------
+
+// A closed polygon contour in pixels (the font units at 1 px per unit) with the side factor of its
+// contour: +1 when the material is on the cross >= 0 side of its edges (see the documentation),
+// -1 otherwise.
+struct RefContour {
+  Poly points;
+  double sigma = 1.0;
+};
+
+// The candidates of the psdf at p: when every vertex is a corner each edge is a run, whose value
+// is the signed distance to the INFINITE line of the edge (a point whose nearest point is an end
+// vertex is outside the tangent exactly when it lies beyond the end, and then the pseudo-distance
+// is the distance to the line; inside the slab it is the true distance, also the line distance).
+// Edges within 1e-9 of the smallest distance are all candidates (the generator picks one of them
+// by its documented tie rule).
+std::vector<double> refPseudoCandidates(const std::vector<RefContour> &contours, const P &p) {
+  double best = std::numeric_limits<double>::infinity();
+  struct Candidate {
+    double distance;
+    double signed_value;
+  };
+  std::vector<Candidate> all;
+  for (const RefContour &contour : contours) {
+    for (std::size_t i = 0; i < contour.points.size(); ++i) {
+      const P &a = contour.points[i];
+      const P &b = contour.points[(i + 1) % contour.points.size()];
+      const double d = refSegmentDistance(p, a, b);
+      const double ex = b.x - a.x;
+      const double ey = b.y - a.y;
+      const double cross = ex * (p.y - a.y) - ey * (p.x - a.x);
+      all.push_back({d, contour.sigma * cross / std::hypot(ex, ey)});
+      best = std::min(best, d);
+    }
+  }
+  std::vector<double> candidates;
+  for (const Candidate &c : all)
+    if (c.distance <= best + 1e-9)
+      candidates.push_back(c.signed_value);
+  return candidates;
+}
+
+// The number of pixels of a psdf r32f field that match none of the candidates of the reference
+// (within `tolerance` in value), and the number of pixels compared.
+struct Mismatch {
+  std::size_t mismatches = 0;
+  std::size_t compared = 0;
+};
+
+Mismatch compareToPolygons(const GlyphBitmap &field, const std::vector<RefContour> &contours,
+                           const FieldRequest &request, double tolerance) {
+  Mismatch out;
+  const double edge = static_cast<double>(request.edge_value);
+  const double range = static_cast<double>(request.range_px);
+  for (std::uint32_t row = 0; row < heightOf(field); ++row) {
+    for (std::uint32_t col = 0; col < widthOf(field); ++col) {
+      const P centre{static_cast<double>(field.bearing_x_px) + col + 0.5,
+                     static_cast<double>(field.bearing_y_px) + row + 0.5};
+      const double actual = valuesAt(field, Pixel{col, row})[0];
+      bool matches = false;
+      for (const double s : refPseudoCandidates(contours, centre)) {
+        const double expected = std::clamp(edge + s / (2.0 * range), 0.0, 1.0);
+        matches = matches || std::fabs(actual - expected) <= tolerance;
+      }
+      ++out.compared;
+      out.mismatches += matches ? 0U : 1U;
+    }
+  }
+  return out;
+}
+
+// The polygon of a contour of lines as pixel points, and its signed area (twice).
+Poly polyOf(const OutlineContour &contour) {
+  Poly poly{toRef(contour.start, 1.0)};
+  for (const OutlineSegment &segment : contour.segments)
+    poly.push_back(toRef(segment.end, 1.0));
+  return poly;
+}
+
+double areaOf(const Poly &poly) {
+  double area = 0.0;
+  for (std::size_t i = 0; i < poly.size(); ++i) {
+    const P &a = poly[i];
+    const P &b = poly[(i + 1) % poly.size()];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area;
+}
+
+void psdfAgainstPolygon(const GlyphOutline &outline, const std::vector<RefContour> &contours,
+                        const std::string &name) {
+  FieldRequest request = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r32f);
+  request.pad_px = 3;
+  const auto field = fieldOf(request, name + " psdf");
+  if (!field)
+    return;
+  const Mismatch m = compareToPolygons(*field, contours, request, 1e-6);
+  check(m.mismatches == 0 && m.compared > 0,
+        name + ": the psdf equals the signed distance to the line of the nearest edge (" +
+            std::to_string(m.mismatches) + " of " + std::to_string(m.compared) + " differ)");
+}
+
+void trianglesAndPolygons() {
+  struct Case {
+    const char *name;
+    std::vector<OutlinePoint> points;
+    std::uint64_t corners;
+  };
+  const std::array<Case, 4> cases{
+      Case{"acute triangle", {{6, 24}, {26, 24}, {14, 4}}, 3},
+      Case{"obtuse triangle", {{4, 20}, {28, 20}, {10, 16}}, 3},
+      Case{"right triangle", {{6, 6}, {26, 6}, {6, 22}}, 3},
+      Case{"L shape", {{0, 0}, {8, 0}, {8, 4}, {4, 4}, {4, 8}, {0, 8}}, 6}};
+  for (const Case &c : cases) {
+    const GlyphOutline outline = outlineOf({polygonContour(c.points)});
+    const Poly poly = polyOf(outline.contours[0]);
+    // The side factor: the material is on the cross >= 0 side of the edges when the area is > 0.
+    const std::vector<RefContour> contours{{poly, areaOf(poly) > 0.0 ? 1.0 : -1.0}};
+    psdfAgainstPolygon(outline, contours, c.name);
+    checkRelations(outline, c.name, 0);
+    checkRelations(outline, c.name, 99);
+    FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+    const auto effective = effectiveOf(request, c.name);
+    if (effective) {
+      check(effective->corners == c.corners && effective->runs == c.corners &&
+                effective->teardrops == 0 && effective->contour_sign_fallbacks == 0 &&
+                effective->segments_flattened == c.points.size(),
+            std::string(c.name) + ": every vertex is a corner and every edge a run");
+      const auto bitmap = fieldOf(request, c.name);
+      if (bitmap) {
+        const std::uint64_t pixels = std::uint64_t{widthOf(*bitmap)} * heightOf(*bitmap);
+        check(effective->work == pixels * effective->segments_flattened * 2U,
+              std::string(c.name) + ": work is pixels x segments x 2");
+      }
+    }
+  }
+}
+
+// The reflex vertex of the L: the sign of the pseudo-distance agrees with the sdf everywhere.
+void lShapeSigns() {
+  const GlyphOutline outline =
+      outlineOf({polygonContour({{0, 0}, {8, 0}, {8, 4}, {4, 4}, {4, 8}, {0, 8}})});
+  FieldRequest request = runRequest(outline, GlyphRasterKind::psdf, PixelFormat::r32f);
+  request.pad_px = 3;
+  const auto psdf = fieldOf(request, "L psdf");
+  request.kind = GlyphRasterKind::sdf;
+  request.corner_turn_rad = 0.0F;
+  const auto sdf = fieldOf(request, "L sdf");
+  if (!psdf || !sdf)
+    return;
+  std::size_t flipped = 0;
+  for (std::uint32_t row = 0; row < heightOf(*sdf); ++row)
+    for (std::uint32_t col = 0; col < widthOf(*sdf); ++col)
+      flipped +=
+          (valuesAt(*psdf, Pixel{col, row})[0] - 0.5) * (valuesAt(*sdf, Pixel{col, row})[0] - 0.5) <
+                  -1e-12
+              ? 1U
+              : 0U;
+  check(flipped == 0, "L: the pseudo-distance and the true distance never have opposite signs");
+  // Beside the reflex vertex (4, 4): the pixel (3, 3) (centre (3.5, 3.5), bitmap (6, 6)) is inside,
+  // 0.5 from both arms' lines: +0.5 (the true distance, 0.7071, is farther).
+  check(valuesAt(*psdf, Pixel{6, 6})[0] == 0.5 + 0.5 / 8.0,
+        "inside beside the reflex vertex: +0.5");
+  check(valuesAt(*sdf, Pixel{6, 6})[0] > valuesAt(*psdf, Pixel{6, 6})[0],
+        "and the sdf is farther inside there: 0.7071");
+  // And outside beside it: pixel (4, 4), centre (4.5, 4.5): -0.5 from both lines.
+  check(valuesAt(*psdf, Pixel{7, 7})[0] == 0.5 - 0.5 / 8.0,
+        "outside beside the reflex vertex: -0.5");
+}
+
+// Holes in both orientations and the declared directions.
+void holesRuns() {
+  const OutlineBox outer{0, 0, 12, 12};
+  const OutlineBox inner{4, 4, 4, 4};
+  const GlyphOutline truetype = outlineOf({rectContour(outer, false), rectContour(inner, true)});
+  const GlyphOutline cff = outlineOf({rectContour(outer, true), rectContour(inner, false)});
+  const auto refOf = [](const GlyphOutline &o, double sigma) {
+    std::vector<RefContour> contours;
+    contours.reserve(o.contours.size());
+    for (const OutlineContour &contour : o.contours)
+      contours.push_back({polyOf(contour), sigma});
+    return contours;
+  };
+  // TrueType: the material is on the left (cross >= 0) of every contour, CFF on the right.
+  psdfAgainstPolygon(truetype, refOf(truetype, 1.0), "hole, TrueType orientation");
+  psdfAgainstPolygon(cff, refOf(cff, -1.0), "hole, CFF orientation");
+  checkRelations(truetype, "hole, TrueType", 0);
+  checkRelations(cff, "hole, CFF", 3);
+  // The true distance (the mtsdf alpha) is the same field for both orientations.
+  FieldRequest request = runRequest(truetype, GlyphRasterKind::mtsdf, PixelFormat::rgba32f);
+  const auto a = fieldOf(request, "hole mtsdf");
+  request.outline = &cff;
+  const auto b = fieldOf(request, "hole mtsdf, reversed");
+  if (a && b) {
+    bool same_alpha = sameExtent(*a, *b);
+    for (std::uint32_t row = 0; same_alpha && row < heightOf(*a); ++row)
+      for (std::uint32_t col = 0; col < widthOf(*a); ++col)
+        same_alpha =
+            same_alpha && valuesAt(*a, Pixel{col, row})[3] == valuesAt(*b, Pixel{col, row})[3];
+    check(same_alpha, "hole: the alpha (true sdf) is identical for both orientations");
+  }
+  // The declared direction does not change a byte when the probe answers, whatever it says: the
+  // right one, the wrong one, or the one read from the largest contour.
+  for (const GlyphOutline *outline : {&truetype, &cff}) {
+    std::vector<std::vector<std::byte>> bytes;
+    for (const ContourDirection direction :
+         {ContourDirection::outer_area_positive, ContourDirection::outer_area_negative,
+          ContourDirection::from_largest_contour}) {
+      FieldRequest r = runRequest(*outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+      r.contour_direction = direction;
+      r.overlap_policy = OverlapPolicy::reject;
+      const auto field = fieldOf(r, "hole msdf");
+      const auto effective = effectiveOf(r, "hole msdf");
+      if (!field || !effective)
+        return;
+      bytes.push_back(field->image.data);
+      check(effective->contour_sign_fallbacks == 0, "the probe answers for every hole contour");
+    }
+    check(bytes[0] == bytes[1] && bytes[1] == bytes[2],
+          "the declared direction does not change the bytes when the probe answers");
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Curves: a run with a curve is flattened, its pseudo-distance uses the exact tangent
+// ---------------------------------------------------------------------------------------
+
+// A run of the reference: a dense polyline with the exact (integer) tangents at its two ends.
+struct RefRun {
+  Poly points;
+  P u_start{};
+  P u_end{};
+  double sigma = 1.0;
+};
+
+P unitOfInts(OutlinePoint from, OutlinePoint to) {
+  const double x = static_cast<double>(to.x) - static_cast<double>(from.x);
+  const double y = static_cast<double>(to.y) - static_cast<double>(from.y);
+  const double length = std::hypot(x, y);
+  return P{x / length, y / length};
+}
+
+struct RunValue {
+  double distance = std::numeric_limits<double>::infinity();
+  double signed_value = 0.0;
+};
+
+// The signed value of the run at p: the true signed distance, or the signed distance to the
+// tangent line beyond an end of the run.
+RunValue refRunValue(const RefRun &run, const P &p) {
+  RunValue best;
+  std::size_t best_segment = 0;
+  double best_t = 0.0;
+  double best_cross = 0.0;
+  for (std::size_t i = 0; i + 1 < run.points.size(); ++i) {
+    const P &a = run.points[i];
+    const P &b = run.points[i + 1];
+    const double d = refSegmentDistance(p, a, b);
+    if (d < best.distance) {
+      best.distance = d;
+      best_segment = i;
+      const double ex = b.x - a.x;
+      const double ey = b.y - a.y;
+      best_t = ((p.x - a.x) * ex + (p.y - a.y) * ey) / (ex * ex + ey * ey);
+      best_cross = ex * (p.y - a.y) - ey * (p.x - a.x);
+    }
+  }
+  best.signed_value = run.sigma * (best_cross >= 0.0 ? 1.0 : -1.0) * best.distance;
+  const std::size_t last = run.points.size() - 2;
+  if (best_segment == 0 && best_t <= 0.0) {
+    const P w{p.x - run.points.front().x, p.y - run.points.front().y};
+    if (w.x * run.u_start.x + w.y * run.u_start.y < 0.0)
+      best.signed_value = run.sigma * (run.u_start.x * w.y - run.u_start.y * w.x);
+  }
+  if (best_segment == last && best_t >= 1.0) {
+    const P w{p.x - run.points.back().x, p.y - run.points.back().y};
+    if (w.x * run.u_end.x + w.y * run.u_end.y > 0.0)
+      best.signed_value = run.sigma * (run.u_end.x * w.y - run.u_end.y * w.x);
+  }
+  return best;
+}
+
+// The largest difference between the psdf of `request` and the reference runs, and how many
+// pixels were compared (pixels where two runs are within 1e-6 of each other are skipped: which one
+// the flattened and the dense polyline pick may differ there).
+Mismatch psdfAgainstRuns(const FieldRequest &request, const std::vector<RefRun> &runs,
+                         double tolerance, const std::string &name) {
+  Mismatch out;
+  FieldRequest r = request;
+  r.kind = GlyphRasterKind::psdf;
+  r.format = PixelFormat::r32f;
+  const auto field = fieldOf(r, name);
+  if (!field)
+    return out;
+  const double edge = static_cast<double>(request.edge_value);
+  const double range = static_cast<double>(request.range_px);
+  for (std::uint32_t row = 0; row < heightOf(*field); ++row) {
+    for (std::uint32_t col = 0; col < widthOf(*field); ++col) {
+      const P centre{static_cast<double>(field->bearing_x_px) + col + 0.5,
+                     static_cast<double>(field->bearing_y_px) + row + 0.5};
+      std::vector<RunValue> values;
+      values.reserve(runs.size());
+      for (const RefRun &run : runs)
+        values.push_back(refRunValue(run, centre));
+      double nearest = std::numeric_limits<double>::infinity();
+      for (const RunValue &v : values)
+        nearest = std::min(nearest, v.distance);
+      std::size_t close = 0;
+      for (const RunValue &v : values)
+        close += v.distance <= nearest + 1e-6 ? 1U : 0U;
+      if (close > 1)
+        continue;
+      for (const RunValue &v : values) {
+        if (v.distance > nearest)
+          continue;
+        const double expected = std::clamp(edge + v.signed_value / (2.0 * range), 0.0, 1.0);
+        ++out.compared;
+        out.mismatches +=
+            std::fabs(valuesAt(*field, Pixel{col, row})[0] - expected) > tolerance ? 1U : 0U;
+      }
+    }
+  }
+  return out;
+}
+
+// The dense polyline of the segments `from` .. `to` (inclusive) of contour 0 of `outline`, then
+// extended by nothing: a run of the reference with the tangents of its first and last segment.
+Poly densePolyOfSegments(const OutlineContour &contour, const std::array<std::size_t, 2> &range) {
+  const std::size_t from = range[0];
+  const std::size_t to = range[1];
+  Poly poly;
+  OutlinePoint start = contour.start;
+  for (std::size_t i = 0; i < from; ++i)
+    start = contour.segments[i].end;
+  P current = toRef(start, 1.0);
+  poly.push_back(current);
+  for (std::size_t i = from; i <= to; ++i) {
+    const OutlineSegment &segment = contour.segments[i];
+    std::vector<P> control{current};
+    if (segment.kind != OutlineSegmentKind::line)
+      control.push_back(toRef(segment.c1, 1.0));
+    if (segment.kind == OutlineSegmentKind::cubic)
+      control.push_back(toRef(segment.c2, 1.0));
+    control.push_back(toRef(segment.end, 1.0));
+    const int count = segment.kind == OutlineSegmentKind::line ? 1 : dense_steps;
+    for (int step = 1; step <= count; ++step)
+      poly.push_back(count == 1 ? control.back()
+                                : deCasteljau(control, static_cast<double>(step) / count));
+    current = control.back();
+  }
+  return poly;
+}
+
+void curveRuns() {
+  // The quadratic: run 0 is the curve (corner at both ends), run 1 the closing line.
+  const GlyphOutline quad = quadOutline();
+  FieldRequest request = runRequest(quad, GlyphRasterKind::psdf, PixelFormat::r32f);
+  request.pad_px = 3;
+  request.flatten_tolerance_px = 0.01F;
+  {
+    const OutlineContour &c = quad.contours[0];
+    RefRun curve{densePolyOfSegments(c, {0, 0}), unitOfInts(c.start, c.segments[0].c1),
+                 unitOfInts(c.segments[0].c1, c.segments[0].end), 1.0};
+    RefRun closing{Poly{toRef(c.segments[0].end, 1.0), toRef(c.start, 1.0)},
+                   unitOfInts(c.segments[0].end, c.start), unitOfInts(c.segments[0].end, c.start),
+                   1.0};
+    const Mismatch m = psdfAgainstRuns(request, {curve, closing}, 0.01 / 4.0 + 1e-6, "quad");
+    check(m.mismatches == 0 && m.compared > 100,
+          "quadratic: the psdf is within tol / range of the dense reference with exact tangents (" +
+              std::to_string(m.mismatches) + " of " + std::to_string(m.compared) + ")");
+    const auto effective =
+        effectiveOf(runRequest(quad, GlyphRasterKind::msdf, PixelFormat::rgba8), "quad counters");
+    check(effective && effective->corners == 2 && effective->runs == 2 && effective->teardrops == 0,
+          "quadratic: two corners, two runs");
+    checkRelations(quad, "quadratic", 4);
+  }
+  // The cubic with a line: the closing line is one run, the cubic and the line after it the other
+  // (no corner between them: the tangents are parallel), so a run can hold a curve and a line.
+  const GlyphOutline cubic = cubicOutline();
+  request.outline = &cubic;
+  {
+    const OutlineContour &c = cubic.contours[0];
+    RefRun chain{densePolyOfSegments(c, {0, 1}), unitOfInts(c.start, c.segments[0].c1),
+                 unitOfInts(c.segments[0].end, c.segments[1].end), 1.0};
+    RefRun closing{Poly{toRef(c.segments[1].end, 1.0), toRef(c.start, 1.0)},
+                   unitOfInts(c.segments[1].end, c.start), unitOfInts(c.segments[1].end, c.start),
+                   1.0};
+    const Mismatch m = psdfAgainstRuns(request, {chain, closing}, 0.01 / 4.0 + 1e-6, "cubic");
+    check(m.mismatches == 0 && m.compared > 100,
+          "cubic + line: the psdf is within tol / range of the dense reference (" +
+              std::to_string(m.mismatches) + " of " + std::to_string(m.compared) + ")");
+    const auto effective =
+        effectiveOf(runRequest(cubic, GlyphRasterKind::msdf, PixelFormat::rgba8), "cubic counters");
+    check(effective && effective->corners == 2 && effective->runs == 2,
+          "cubic + line: the smooth joint of the cubic and the line is no corner");
+    checkRelations(cubic, "cubic", 5);
+  }
+}
+
+// The flattened joints of a curve must not create false corners: a quarter circle of two quadratics
+// per quadrant is smooth, however coarsely it is flattened.
+GlyphOutline circleOutline() {
+  // Four cubics (kappa 0.5523) of a circle of radius 16 around (20, 20): the tangents at the four
+  // joints are exactly collinear (integers).
+  OutlineContour contour;
+  contour.start = {36, 20};
+  contour.segments.push_back(
+      OutlineSegment{OutlineSegmentKind::cubic, {36, 29}, {29, 36}, {20, 36}});
+  contour.segments.push_back(OutlineSegment{OutlineSegmentKind::cubic, {11, 36}, {4, 29}, {4, 20}});
+  contour.segments.push_back(OutlineSegment{OutlineSegmentKind::cubic, {4, 11}, {11, 4}, {20, 4}});
+  contour.segments.push_back(
+      OutlineSegment{OutlineSegmentKind::cubic, {29, 4}, {36, 11}, {36, 20}});
+  return outlineOf({contour});
+}
+
+// A regular polygon of `count` vertices around (20, 20) with radius 16 in pixels: every turn is
+// 2 pi / count.
+GlyphOutline regularPolygon(int count) {
+  std::vector<OutlinePoint> points;
+  for (int k = 0; k < count; ++k) {
+    const double angle = 2.0 * pi * k / count;
+    points.push_back({static_cast<std::int32_t>(std::lround(20.0 + 16.0 * std::cos(angle))),
+                      static_cast<std::int32_t>(std::lround(20.0 + 16.0 * std::sin(angle)))});
+  }
+  return outlineOf({polygonContour(points)});
+}
+
+void smoothContours() {
+  const GlyphOutline circle = circleOutline();
+  const GlyphOutline gon = regularPolygon(32);
+  for (const GlyphOutline *outline : {&circle, &gon}) {
+    const std::string name = outline == &circle ? "four cubics" : "32-gon";
+    FieldRequest request = runRequest(*outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    request.flatten_tolerance_px = 0.5F; // coarse: the flattened joints turn visibly
+    const auto effective = effectiveOf(request, name);
+    check(effective && effective->corners == 0 && effective->runs == 1 && effective->teardrops == 0,
+          name + ": no corner, one closed run (flattened joints are no corners)");
+    const auto msdf = fieldOf(request, name + " msdf");
+    FieldRequest sdf_request = request;
+    sdf_request.kind = GlyphRasterKind::sdf;
+    sdf_request.format = PixelFormat::r32f;
+    sdf_request.corner_turn_rad = 0.0F;
+    sdf_request.edge_coloring = EdgeColoring{};
+    sdf_request.error_correction = ErrorCorrection{};
+    const auto sdf = fieldOf(sdf_request, name + " sdf");
+    if (!msdf || !sdf)
+      continue;
+    std::size_t differs = 0;
+    for (std::uint32_t row = 0; row < heightOf(*sdf); ++row) {
+      for (std::uint32_t col = 0; col < widthOf(*sdf); ++col) {
+        const Rgba v = valuesAt(*msdf, Pixel{col, row});
+        const double s = valuesAt(*sdf, Pixel{col, row})[0];
+        differs += (v[0] != s || v[1] != s || v[2] != s) ? 1U : 0U;
+      }
+    }
+    check(differs == 0, name + ": msdf equals the sdf in all three channels (closed white run)");
+    checkRelations(*outline, name, 1);
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Colouring: the documented rules, read back from the pixels
+// ---------------------------------------------------------------------------------------
+
+// The colours of `count` runs of contour `contour` by the documented rule, re-derived here
+// (SplitMix64, palette cyan 6, magenta 5, yellow 3; bits R = 1, G = 2, B = 4).
+std::uint64_t splitMix64(std::uint64_t state) {
+  std::uint64_t z = state + 0x9E3779B97F4A7C15ULL;
+  z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31U);
+}
+
+struct ColourKey {
+  std::uint64_t seed;
+  std::uint64_t contour;
+};
+
+std::vector<int> documentedColours(std::size_t count, const ColourKey &key) {
+  const std::uint64_t seed = key.seed;
+  const std::uint64_t contour = key.contour;
+  const std::array<int, 3> palette{6, 5, 3};
+  std::vector<int> colours;
+  std::uint64_t h = splitMix64(seed ^ (contour * 0x9E3779B97F4A7C15ULL));
+  colours.push_back(palette[h % 3]);
+  for (std::size_t k = 1; k < count; ++k) {
+    h = splitMix64(h);
+    std::vector<int> candidates;
+    for (const int colour : palette) {
+      if (colour == colours[k - 1])
+        continue;
+      if (k + 1 == count && count >= 3 && colour == colours[0])
+        continue;
+      candidates.push_back(colour);
+    }
+    colours.push_back(candidates[h % candidates.size()]);
+  }
+  return colours;
+}
+
+int popcount3(int mask) { return (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1); }
+
+// The colour mask of the run of edge `edge` of the polygon `poly`, read from the first pixel that
+// is nearest to that edge alone, inside its slab, 0.8 .. 2.5 px outside, and whose line distance
+// differs by more than 0.2 from the line distance of every other edge: the channels whose value
+// equals the psdf value there are the channels of the run. -1 if no such pixel exists.
+struct EdgeProbe {
+  std::size_t edge;
+  double sigma;
+};
+
+int maskOfEdge(const GlyphBitmap &psdf, const GlyphBitmap &msdf, const Poly &poly,
+               const EdgeProbe &probe) {
+  const std::size_t edge = probe.edge;
+  const double sigma = probe.sigma;
+  for (std::uint32_t row = 0; row < heightOf(psdf); ++row) {
+    for (std::uint32_t col = 0; col < widthOf(psdf); ++col) {
+      const P centre{static_cast<double>(psdf.bearing_x_px) + col + 0.5,
+                     static_cast<double>(psdf.bearing_y_px) + row + 0.5};
+      double own_distance = 0.0;
+      double own_line = 0.0;
+      double own_t = 0.0;
+      bool clear = true;
+      for (std::size_t j = 0; j < poly.size() && clear; ++j) {
+        const P &a = poly[j];
+        const P &b = poly[(j + 1) % poly.size()];
+        const double ex = b.x - a.x;
+        const double ey = b.y - a.y;
+        const double length = std::hypot(ex, ey);
+        const double distance = refSegmentDistance(centre, a, b);
+        const double line = sigma * (ex * (centre.y - a.y) - ey * (centre.x - a.x)) / length;
+        if (j == edge) {
+          own_distance = distance;
+          own_line = line;
+          own_t = ((centre.x - a.x) * ex + (centre.y - a.y) * ey) / (length * length);
+        }
+      }
+      for (std::size_t j = 0; j < poly.size() && clear; ++j) {
+        if (j == edge)
+          continue;
+        const P &a = poly[j];
+        const P &b = poly[(j + 1) % poly.size()];
+        const double ex = b.x - a.x;
+        const double ey = b.y - a.y;
+        const double line =
+            sigma * (ex * (centre.y - a.y) - ey * (centre.x - a.x)) / std::hypot(ex, ey);
+        clear = refSegmentDistance(centre, a, b) > own_distance + 0.5 &&
+                std::fabs(line - own_line) > 0.2;
+      }
+      if (!clear || own_t <= 0.0 || own_t >= 1.0 || own_distance < 0.8 || own_distance > 2.5 ||
+          own_line >= 0.0)
+        continue;
+      const double reference = valuesAt(psdf, Pixel{col, row})[0];
+      const Rgba v = valuesAt(msdf, Pixel{col, row});
+      int mask = 0;
+      for (int k = 0; k < 3; ++k)
+        mask |= std::fabs(v[static_cast<std::size_t>(k)] - reference) <= 1e-6 ? (1 << k) : 0;
+      return mask;
+    }
+  }
+  return -1;
+}
+
+// Colours of the convex polygon contours of `outline`, edge by edge, for one seed.
+std::vector<std::vector<int>> readMasks(const GlyphOutline &outline, std::uint64_t seed,
+                                        const std::string &name) {
+  std::vector<std::vector<int>> masks;
+  FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+  request.edge_color_seed = seed;
+  request.pad_px = 3;
+  const auto msdf = fieldOf(request, name + " msdf");
+  request.kind = GlyphRasterKind::psdf;
+  request.format = PixelFormat::r32f;
+  request.edge_coloring = EdgeColoring{};
+  request.error_correction = ErrorCorrection{};
+  request.edge_color_seed = 0;
+  const auto psdf = fieldOf(request, name + " psdf");
+  if (!msdf || !psdf)
+    return masks;
+  for (const OutlineContour &contour : outline.contours) {
+    const Poly poly = polyOf(contour);
+    const double sigma = areaOf(poly) > 0.0 ? 1.0 : -1.0;
+    std::vector<int> row;
+    row.reserve(poly.size());
+    for (std::size_t e = 0; e < poly.size(); ++e)
+      row.push_back(maskOfEdge(*psdf, *msdf, poly, EdgeProbe{e, sigma}));
+    masks.push_back(row);
+  }
+  return masks;
+}
+
+void colouring() {
+  const std::array<std::uint64_t, 5> seeds{0, 1, 2, 12345, ~std::uint64_t{0}};
+  const std::array<GlyphOutline, 4> shapes{
+      outlineOf({polygonContour({{6, 24}, {26, 24}, {14, 4}})}),
+      outlineOf({rectContour({4, 4, 24, 24}, false)}),
+      outlineOf({polygonContour({{20, 4}, {36, 14}, {30, 34}, {10, 34}, {4, 14}})}),
+      outlineOf({polygonContour({{20, 2}, {35, 10}, {35, 28}, {20, 36}, {5, 28}, {5, 10}})})};
+  for (const GlyphOutline &outline : shapes) {
+    const std::size_t m = outline.contours[0].segments.size() + 1;
+    const std::string name = std::to_string(m) + " corners";
+    for (const std::uint64_t seed : seeds) {
+      const auto masks = readMasks(outline, seed, name);
+      if (masks.empty())
+        continue;
+      const std::vector<int> &edges = masks[0];
+      bool read = true;
+      for (const int mask : edges)
+        read = read && mask >= 0;
+      if (!check(read, name + ": a probe pixel was found for every edge"))
+        continue;
+      // Edge e is run (e - 1 mod m): the first run starts after the first corner (the end of edge
+      // 0).
+      const std::vector<int> expected = documentedColours(m, {seed, 0});
+      bool same = true;
+      bool two_channels = true;
+      bool adjacent_differ = true;
+      bool pairs_cover = true;
+      for (std::size_t e = 0; e < m; ++e) {
+        same = same && edges[e] == expected[(e + m - 1) % m];
+        two_channels = two_channels && popcount3(edges[e]) == 2;
+        adjacent_differ = adjacent_differ && edges[e] != edges[(e + 1) % m];
+        for (std::size_t f = e + 1; f < m; ++f)
+          pairs_cover = pairs_cover && (edges[e] == edges[f] || (edges[e] | edges[f]) == 7);
+      }
+      const std::string at = name + ", seed " + std::to_string(seed);
+      check(same, at + ": the colours are the documented SplitMix64 sequence");
+      check(two_channels, at + ": every colour is cyan, magenta or yellow");
+      check(adjacent_differ, at + ": adjacent runs differ, the last and the first included");
+      check(pairs_cover,
+            at + ": the union of any two different colours covers red, green and blue");
+    }
+  }
+  // Two contours: the contour index is mixed into the seed.
+  const GlyphOutline two =
+      outlineOf({rectContour({2, 2, 10, 10}, false), rectContour({20, 2, 10, 10}, false)});
+  for (const std::uint64_t seed : seeds) {
+    const auto masks = readMasks(two, seed, "two squares");
+    if (masks.size() != 2)
+      continue;
+    for (std::uint64_t c = 0; c < 2; ++c) {
+      const std::vector<int> expected = documentedColours(4, {seed, c});
+      bool same = true;
+      for (std::size_t e = 0; e < 4; ++e)
+        same = same && masks[c][e] == expected[(e + 3) % 4];
+      check(same, "two squares, seed " + std::to_string(seed) + ", contour " + std::to_string(c) +
+                      ": the contour index is part of the colour hash");
+    }
+  }
+  // Two corners: a lens of two quadratics; the two runs differ.
+  OutlineContour lens;
+  lens.start = {4, 16};
+  lens.segments.push_back(OutlineSegment{OutlineSegmentKind::quadratic, {16, 2}, {}, {28, 16}});
+  lens.segments.push_back(OutlineSegment{OutlineSegmentKind::quadratic, {16, 30}, {}, {4, 16}});
+  const GlyphOutline lens_outline = outlineOf({lens});
+  FieldRequest lens_request = runRequest(lens_outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+  lens_request.pad_px = 3;
+  for (const std::uint64_t seed : seeds) {
+    lens_request.edge_color_seed = seed;
+    lens_request.kind = GlyphRasterKind::msdf;
+    lens_request.format = PixelFormat::rgba32f;
+    const auto msdf = fieldOf(lens_request, "lens msdf");
+    const auto effective = effectiveOf(lens_request, "lens");
+    FieldRequest p = lens_request;
+    p.kind = GlyphRasterKind::psdf;
+    p.format = PixelFormat::r32f;
+    p.edge_coloring = EdgeColoring{};
+    p.error_correction = ErrorCorrection{};
+    p.edge_color_seed = 0;
+    const auto psdf = fieldOf(p, "lens psdf");
+    if (!msdf || !psdf || !effective)
+      continue;
+    check(effective->corners == 2 && effective->runs == 2 && effective->teardrops == 0,
+          "lens: two corners and two runs");
+    // The apexes of the two arcs are at (16, 9) and (16, 23); the pixels (16, 6) and (16, 26)
+    // (bitmap column 16 + 3 - 0... the bearing is 4 - 3 = 1) are nearest to one arc each.
+    const auto maskAt = [&](std::uint32_t col, std::uint32_t row) {
+      const double reference = valuesAt(*psdf, Pixel{col, row})[0];
+      const Rgba v = valuesAt(*msdf, Pixel{col, row});
+      int mask = 0;
+      for (int k = 0; k < 3; ++k)
+        mask |= std::fabs(v[static_cast<std::size_t>(k)] - reference) <= 1e-6 ? (1 << k) : 0;
+      return mask;
+    };
+    const int upper = maskAt(static_cast<std::uint32_t>(16 - psdf->bearing_x_px),
+                             static_cast<std::uint32_t>(6 - psdf->bearing_y_px));
+    const int lower = maskAt(static_cast<std::uint32_t>(16 - psdf->bearing_x_px),
+                             static_cast<std::uint32_t>(26 - psdf->bearing_y_px));
+    const std::vector<int> expected = documentedColours(2, {seed, 0});
+    // Run 0 starts after the first corner (the end of segment 0): it is the lower arc (segment 1).
+    check(lower == expected[0] && upper == expected[1] && upper != lower,
+          "lens, seed " + std::to_string(seed) + ": two runs, two different colours (" +
+              std::to_string(upper) + ", " + std::to_string(lower) + ")");
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// The teardrop: one corner
+// ---------------------------------------------------------------------------------------
+
+// A 12-gon of radius 24 px around (48, 48) at 0.1 px per unit with the vertex at angle 0 pushed out
+// to 1.9 times the radius: one sharp tip, every other turn 30 degrees (or 19 at the neighbours).
+GlyphOutline spikePolygon() {
+  std::vector<OutlinePoint> points;
+  for (int k = 0; k < 12; ++k) {
+    const double angle = 2.0 * pi * k / 12.0;
+    const double radius = k == 0 ? 456.0 : 240.0;
+    points.push_back({static_cast<std::int32_t>(std::lround(480.0 + radius * std::cos(angle))),
+                      static_cast<std::int32_t>(std::lround(480.0 + radius * std::sin(angle)))});
+  }
+  return outlineOf({polygonContour(points)});
+}
+
+void teardropSplit() {
+  const GlyphOutline outline = spikePolygon();
+  for (const std::uint64_t seed : {0ULL, 1ULL, 2ULL, 12345ULL}) {
+    FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    request.units = FontUnits{640};
+    request.em_pixels = 64.0F; // 0.1 px per unit
+    request.edge_color_seed = seed;
+    request.pad_px = 3;
+    request.corner_turn_rad = 0.7F;
+    const auto effective = effectiveOf(request, "teardrop");
+    const auto msdf = fieldOf(request, "teardrop msdf");
+    request.kind = GlyphRasterKind::psdf;
+    request.format = PixelFormat::r32f;
+    request.edge_coloring = EdgeColoring{};
+    request.error_correction = ErrorCorrection{};
+    request.edge_color_seed = 0;
+    const auto psdf = fieldOf(request, "teardrop psdf");
+    if (!effective || !msdf || !psdf)
+      return;
+    check(effective->corners == 1 && effective->teardrops == 1 && effective->runs == 3 &&
+              effective->segments_flattened == 12,
+          "teardrop: one corner, three runs, the chords are not subdivided (12 >= 3)");
+    // The edges 0..3 are the first third, 4..7 the white one, 8..11 the last third.
+    Poly poly;
+    for (const OutlineSegment &s : outline.contours[0].segments)
+      poly.push_back(toRef(s.end, 0.1));
+    poly.insert(poly.begin(), toRef(outline.contours[0].start, 0.1));
+    const double sigma = areaOf(poly) > 0.0 ? 1.0 : -1.0;
+    const std::vector<int> ends = documentedColours(2, {seed, 0});
+    const std::string at = "teardrop, seed " + std::to_string(seed);
+    check(ends[0] != ends[1], at + ": the two end colours differ");
+    for (std::size_t e = 0; e < 12; ++e) {
+      const int expected = e < 4 ? ends[0] : (e < 8 ? 7 : ends[1]);
+      const int mask = maskOfEdge(*psdf, *msdf, poly, EdgeProbe{e, sigma});
+      check(mask == expected, at + ": edge " + std::to_string(e) + " is " +
+                                  std::to_string(expected) + " (read " + std::to_string(mask) +
+                                  ")");
+    }
+    checkRelations(outline, "teardrop", seed);
+  }
+}
+
+// Two chords only: the single run is first subdivided in thirds (6 chords), then split in three.
+void teardropFewChords() {
+  OutlineContour contour;
+  contour.start = {16, 2};
+  contour.segments.push_back(
+      OutlineSegment{OutlineSegmentKind::cubic, {30, 10}, {30, 30}, {16, 30}});
+  contour.segments.push_back(OutlineSegment{OutlineSegmentKind::cubic, {2, 30}, {2, 10}, {16, 2}});
+  const GlyphOutline outline = outlineOf({contour});
+  FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+  request.flatten_tolerance_px = 1000.0F; // one chord per cubic
+  const auto effective = effectiveOf(request, "two-chord teardrop");
+  if (!effective)
+    return;
+  check(effective->corners == 1 && effective->teardrops == 1 && effective->runs == 3 &&
+            effective->segments_flattened == 6,
+        "a teardrop of two chords is subdivided in thirds first: 6 chords, 3 runs");
+  check(effective->contour_sign_fallbacks == 1,
+        "its zero area is outside the guarantee: the probe falls back to the declared direction");
+  // The normal case of the same shape: smooth flattening has more chords and the same corner.
+  request.flatten_tolerance_px = 0.05F;
+  const auto fine = effectiveOf(request, "teardrop of cubics");
+  check(fine && fine->corners == 1 && fine->teardrops == 1 && fine->runs == 3 &&
+            fine->segments_flattened > 6 && fine->contour_sign_fallbacks == 0,
+        "the two-cubic teardrop: one corner at the tip, the bottom joint is smooth");
+  checkRelations(outline, "two-cubic teardrop", 3);
+}
+
+// Degenerate contours: counted, never a crash, and outside the guarantee.
+void degenerateContours() {
+  // One segment: the line and its closing line, two 180 degree corners, zero area.
+  const GlyphOutline line = outlineOf({polygonContour({{4, 4}, {28, 10}})});
+  const auto effective =
+      effectiveOf(runRequest(line, GlyphRasterKind::msdf, PixelFormat::rgba8), "one segment");
+  check(effective && effective->corners == 2 && effective->runs == 2 &&
+            effective->contour_sign_fallbacks == 1,
+        "a contour of one segment is two edges and two corners (zero area: a fallback)");
+  checkRelations(line, "one segment", 0);
+  // A zero-length segment is dropped: the square with a repeated vertex has 4 corners.
+  OutlineContour repeated = rectContour({4, 4, 16, 16}, false);
+  repeated.segments.insert(repeated.segments.begin() + 1, lineTo(repeated.segments.front().end));
+  const auto dropped = effectiveOf(
+      runRequest(outlineOf({repeated}), GlyphRasterKind::msdf, PixelFormat::rgba8), "repeated");
+  check(dropped && dropped->corners == 4 && dropped->runs == 4,
+        "a zero-length segment is dropped before the corners are found");
+  // An explicit closing point (last end == start) adds no edge.
+  OutlineContour closed = rectContour({4, 4, 16, 16}, false);
+  closed.segments.push_back(lineTo(closed.start));
+  const auto explicit_close = effectiveOf(
+      runRequest(outlineOf({closed}), GlyphRasterKind::msdf, PixelFormat::rgba8), "closed");
+  check(explicit_close && explicit_close->corners == 4 && explicit_close->runs == 4,
+        "an explicit closing point is the same square");
+}
+
+// ---------------------------------------------------------------------------------------
+// Direction, fill rules and overlap
+// ---------------------------------------------------------------------------------------
+
+// Whether two kinds of requests with every declared direction give the same bytes.
+void directionIndependence(const GlyphOutline &outline, const std::string &name,
+                           std::uint64_t expected_fallbacks) {
+  std::vector<std::vector<std::byte>> bytes;
+  for (const ContourDirection direction :
+       {ContourDirection::outer_area_positive, ContourDirection::outer_area_negative,
+        ContourDirection::from_largest_contour}) {
+    FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+    request.contour_direction = direction;
+    const auto field = fieldOf(request, name);
+    const auto effective = effectiveOf(request, name);
+    if (!field || !effective)
+      return;
+    check(effective->contour_sign_fallbacks == expected_fallbacks,
+          name + ": the number of contours that fell back to the declared direction");
+    bytes.push_back(field->image.data);
+  }
+  const bool same = bytes[0] == bytes[1] && bytes[1] == bytes[2];
+  check(same == (expected_fallbacks == 0),
+        name + (expected_fallbacks == 0 ? ": the declared direction changes no byte"
+                                        : ": an ambiguous contour follows the declared direction"));
+}
+
+void directionsAndFillRules() {
+  // The same square with both traversal directions: TrueType and CFF conventions, and a wrong
+  // declaration, give the same bytes for the same traversal; the true distance is the same for
+  // both.
+  const GlyphOutline forward = outlineOf({rectContour({4, 4, 16, 16}, false)});
+  const GlyphOutline backward = outlineOf({rectContour({4, 4, 16, 16}, true)});
+  directionIndependence(forward, "square, S > 0", 0);
+  directionIndependence(backward, "square, S < 0", 0);
+  const GlyphOutline star_eo = pentagram(OutlineFillRule::even_odd);
+  directionIndependence(star_eo, "pentagram, even_odd", 0);
+  const GlyphOutline reversed_star = outlineOf(
+      {polygonContour({{6, 20}, {22, 9}, {2, 9}, {18, 20}, {12, 2}})}, OutlineFillRule::even_odd);
+  directionIndependence(reversed_star, "reversed pentagram, even_odd", 0);
+  // Reversing the traversal changes which run is first, so the colours (and the pixels where two
+  // runs tie) may differ; the psdf agrees with the reference for both, and the true distance is
+  // identical.
+  FieldRequest request = runRequest(forward, GlyphRasterKind::mtsdf, PixelFormat::rgba32f);
+  const auto a = fieldOf(request, "forward");
+  request.outline = &backward;
+  const auto b = fieldOf(request, "backward");
+  if (a && b) {
+    bool alpha_same = sameExtent(*a, *b);
+    for (std::uint32_t row = 0; alpha_same && row < heightOf(*a); ++row)
+      for (std::uint32_t col = 0; col < widthOf(*a); ++col)
+        alpha_same =
+            alpha_same && valuesAt(*a, Pixel{col, row})[3] == valuesAt(*b, Pixel{col, row})[3];
+    check(alpha_same, "reversing a contour does not change the true distance (mtsdf alpha)");
+  }
+  psdfAgainstPolygon(forward, {{polyOf(forward.contours[0]), 1.0}}, "square forward");
+  psdfAgainstPolygon(backward, {{polyOf(backward.contours[0]), -1.0}}, "square backward");
+  // even_odd and non_zero of the same star are different shapes but both are consistent.
+  checkRelations(star_eo, "pentagram even_odd", 0);
+  checkRelations(pentagram(OutlineFillRule::non_zero), "pentagram non_zero", 0);
+}
+
+void overlapRuns() {
+  const GlyphOutline overlapping =
+      outlineOf({rectContour({2, 2, 4, 4}, false), rectContour({5, 3, 4, 4}, false)});
+  for (const GlyphRasterKind kind :
+       {GlyphRasterKind::psdf, GlyphRasterKind::msdf, GlyphRasterKind::mtsdf}) {
+    const PixelFormat format = kind == GlyphRasterKind::psdf ? PixelFormat::r8 : PixelFormat::rgba8;
+    FieldRequest request = runRequest(overlapping, kind, format);
+    request.overlap_policy = OverlapPolicy::reject;
+    failsWith(request, FieldError::overlap_detected, "overlapping contours with reject");
+    request.overlap_policy = OverlapPolicy::accept_artifacts;
+    const auto effective = effectiveOf(request, "overlap accepted");
+    check(effective && effective->overlap_detected, "overlap accepted and reported");
+  }
+  // The true sign is right: the mtsdf alpha is the sdf, which follows the winding number.
+  FieldRequest request = runRequest(overlapping, GlyphRasterKind::mtsdf, PixelFormat::rgba32f);
+  const auto mtsdf = fieldOf(request, "overlap mtsdf");
+  FieldRequest sdf_request = runRequest(overlapping, GlyphRasterKind::sdf, PixelFormat::r32f);
+  sdf_request.corner_turn_rad = 0.0F;
+  const auto sdf = fieldOf(sdf_request, "overlap sdf");
+  if (mtsdf && sdf) {
+    bool same = true;
+    for (std::uint32_t row = 0; row < heightOf(*sdf); ++row)
+      for (std::uint32_t col = 0; col < widthOf(*sdf); ++col)
+        same = same && valuesAt(*mtsdf, Pixel{col, row})[3] == valuesAt(*sdf, Pixel{col, row})[0];
+    check(same, "under overlap the alpha is the true sdf (the winding sign)");
+  }
+  checkRelations(overlapping, "overlapping rectangles", 0);
+  // The probe of the second contour: its first chord's midpoint (5, 3) is outside the first
+  // rectangle, so both answer. A contour that starts inside the other is ambiguous (both sides are
+  // material under non_zero): it follows the declared direction, which then matters.
+  directionIndependence(overlapping, "overlapping rectangles", 0);
+  const GlyphOutline nested =
+      outlineOf({rectContour({2, 2, 8, 8}, false), rectContour({4, 4, 4, 2}, false)});
+  FieldRequest pos = runRequest(nested, GlyphRasterKind::mtsdf, PixelFormat::rgba32f);
+  pos.contour_direction = ContourDirection::outer_area_positive;
+  FieldRequest neg = pos;
+  neg.contour_direction = ContourDirection::outer_area_negative;
+  const auto p = fieldOf(pos, "nested positive");
+  const auto n = fieldOf(neg, "nested negative");
+  const auto effective = effectiveOf(pos, "nested");
+  if (p && n && effective) {
+    check(effective->contour_sign_fallbacks == 1,
+          "a contour starting inside another of the same direction is ambiguous: one fallback");
+    check(p->image.data != n->image.data,
+          "the declared direction matters for the ambiguous contour");
+    bool alpha_same = true;
+    for (std::uint32_t row = 0; row < heightOf(*p); ++row)
+      for (std::uint32_t col = 0; col < widthOf(*p); ++col)
+        alpha_same =
+            alpha_same && valuesAt(*p, Pixel{col, row})[3] == valuesAt(*n, Pixel{col, row})[3];
+    check(alpha_same, "but the true sdf (alpha) never depends on it");
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Work, limits and the work formula
+// ---------------------------------------------------------------------------------------
+
+void runLimits() {
+  const GlyphOutline outline = squareOutline();
+  FieldRequest request = runRequest(outline, GlyphRasterKind::msdf, PixelFormat::rgba8);
+  const auto effective = effectiveOf(request, "square work");
+  // The square at pad 2 is 8 x 8 = 64 pixels, 4 segments, weight 2.
+  check(effective && effective->work == std::uint64_t{64} * 4 * 2 &&
+            effective->segments_flattened == 4,
+        "work is pixels x segments x 2 for the run kinds");
+  check(effective && effective->corner_sin2 > 0.2297 && effective->corner_sin2 < 0.2299,
+        "corner_sin2 is sin^2 of 0.5 rad: 0.22985");
+  // The pixel bound is pixels x (segments + the teardrop reserve of 4 per contour) x 2.
+  const std::uint64_t bound = 4 + 4;
+  request.limits.max_work = std::uint64_t{64} * bound * 2;
+  check(generateGlyphField(request).has_value(), "work at pixels x bound x 2 passes");
+  request.limits.max_work -= 1;
+  failsWith(request, FieldError::work_limit_exceeded, "one below pixels x bound x 2");
+  // The same limit is plenty for sdf (weight 1, no reserve).
+  FieldRequest sdf = baseRequest(outline);
+  sdf.limits.max_work = std::uint64_t{64} * 4;
+  check(generateGlyphField(sdf).has_value(), "the sdf needs only pixels x segments");
+  sdf.limits.max_work -= 1;
+  failsWith(sdf, FieldError::work_limit_exceeded, "and one below fails");
+  // The probe is bounded together with the segment pairs: 60 identical squares are 240 chords
+  // (bound 480 with the reserve): 114960 pairs and 28800 probe evaluations; the pixel work of the
+  // 8 x 8 bitmap, 61440, is smaller.
+  std::vector<OutlineContour> many;
+  many.reserve(60);
+  for (std::int32_t i = 0; i < 60; ++i)
+    many.push_back(rectContour({2, 2, 4, 4}, false));
+  const GlyphOutline crowd = outlineOf(many);
+  FieldRequest crowded = runRequest(crowd, GlyphRasterKind::psdf, PixelFormat::r8);
+  crowded.limits.max_work = 114960U + 28800U;
+  check(generateGlyphField(crowded).has_value(), "pairs + probe at the limit passes");
+  crowded.limits.max_work -= 1;
+  failsWith(crowded, FieldError::work_limit_exceeded, "pairs + probe one above the limit");
+  // The same crowd as an sdf has no probe and no reserve: 240 chords, 28680 pairs.
+  FieldRequest crowd_sdf = baseRequest(crowd);
+  crowd_sdf.overlap_policy = OverlapPolicy::accept_artifacts;
+  crowd_sdf.limits.max_work = 240U * 239U / 2U;
+  check(generateGlyphField(crowd_sdf).has_value(), "the sdf pairs bound is the pairs alone");
+}
+
+// ---------------------------------------------------------------------------------------
+// Reconstruction at 4x: what a shader does with the field
+// ---------------------------------------------------------------------------------------
+
+// The bilinear sample of the three colour channels at (x, y), in outline pixels: the texel centres
+// are at (bearing + column + 0.5, bearing + row + 0.5); outside the centres the edge texels repeat.
+Rgba bilinearAt(const GlyphBitmap &field, const P &at) {
+  const double x = at.x;
+  const double y = at.y;
+  const double u = x - static_cast<double>(field.bearing_x_px) - 0.5;
+  const double v = y - static_cast<double>(field.bearing_y_px) - 0.5;
+  const double fu = std::floor(u);
+  const double fv = std::floor(v);
+  const double tx = u - fu;
+  const double ty = v - fv;
+  const auto texel = [&](double c, double r) {
+    const auto col =
+        static_cast<std::uint32_t>(std::clamp(c, 0.0, static_cast<double>(widthOf(field) - 1)));
+    const auto row =
+        static_cast<std::uint32_t>(std::clamp(r, 0.0, static_cast<double>(heightOf(field) - 1)));
+    return valuesAt(field, Pixel{col, row});
+  };
+  const Rgba a = texel(fu, fv);
+  const Rgba b = texel(fu + 1.0, fv);
+  const Rgba c = texel(fu, fv + 1.0);
+  const Rgba d = texel(fu + 1.0, fv + 1.0);
+  Rgba out{};
+  for (std::size_t k = 0; k < 4; ++k)
+    out[k] = (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
+  return out;
+}
+
+struct Reconstruction {
+  std::size_t samples = 0;
+  std::size_t mismatches = 0;
+  double farthest = 0.0; // the largest distance of a mismatching sample from the outline
+};
+
+// Samples the field on a grid 4 times finer than the pixels and compares the thresholded value
+// (the median of the three channels, or the single channel of the sdf) with the exact coverage of
+// the polygon (winding number).
+Reconstruction reconstruct(const GlyphBitmap &field, const std::vector<Poly> &polys, bool median) {
+  Reconstruction out;
+  const double left = static_cast<double>(field.bearing_x_px);
+  const double top = static_cast<double>(field.bearing_y_px);
+  const std::uint32_t steps_x = widthOf(field) * 4;
+  const std::uint32_t steps_y = heightOf(field) * 4;
+  for (std::uint32_t j = 0; j < steps_y; ++j) {
+    for (std::uint32_t i = 0; i < steps_x; ++i) {
+      const P q{left + (i + 0.5) / 4.0, top + (j + 0.5) / 4.0};
+      const Rgba v = bilinearAt(field, q);
+      const double value = median ? median3(v) : v[0];
+      const bool inside_field = value > 0.5;
+      const bool inside_true = refWinding(polys, q) != 0;
+      ++out.samples;
+      if (inside_field != inside_true) {
+        ++out.mismatches;
+        out.farthest = std::max(out.farthest, refDistance(polys, q));
+      }
+    }
+  }
+  return out;
+}
+
+void reconstruction() {
+  // 0.25 px per font unit. "fractional" has vertices between the texel corners, "aligned" has
+  // every vertex at a texel corner (integer pixels), where the plain sdf rounds a corner most.
+  struct Shape {
+    const char *name;
+    GlyphOutline outline;
+  };
+  const std::array<Shape, 6> shapes{
+      Shape{"square, fractional", outlineOf({rectContour({9, 9, 32, 32}, false)})},
+      Shape{"triangle, fractional", outlineOf({polygonContour({{10, 30}, {62, 34}, {30, 5}})})},
+      Shape{"L shape, fractional",
+            outlineOf({polygonContour({{9, 9}, {57, 9}, {57, 33}, {33, 33}, {33, 57}, {9, 57}})})},
+      Shape{"square, aligned", outlineOf({rectContour({12, 12, 32, 32}, false)})},
+      Shape{"triangle, aligned", outlineOf({polygonContour({{8, 32}, {60, 32}, {32, 4}})})},
+      Shape{"L shape, aligned",
+            outlineOf({polygonContour({{8, 8}, {56, 8}, {56, 32}, {32, 32}, {32, 56}, {8, 56}})})}};
+  double control_square = 0.0;
+  double control_triangle = 0.0;
+  double control_l = 0.0;
+  for (const Shape &shape : shapes) {
+    const std::string name = shape.name;
+    FieldRequest request =
+        fractionalRequest(shape.outline, GlyphRasterKind::msdf, PixelFormat::rgba32f);
+    request.pad_px = 4;
+    request.corner_turn_rad = 0.14159F;
+    const auto msdf = fieldOf(request, name + " msdf");
+    FieldRequest sdf_request = request;
+    sdf_request.kind = GlyphRasterKind::sdf;
+    sdf_request.format = PixelFormat::r32f;
+    sdf_request.corner_turn_rad = 0.0F;
+    sdf_request.edge_coloring = EdgeColoring{};
+    sdf_request.error_correction = ErrorCorrection{};
+    const auto sdf = fieldOf(sdf_request, name + " sdf");
+    if (!msdf || !sdf)
+      continue;
+    const std::vector<Poly> polys = densePolys(shape.outline, 0.25);
+    const Reconstruction a = reconstruct(*msdf, polys, true);
+    const Reconstruction control = reconstruct(*sdf, polys, false);
+    std::printf("%s: reconstruction, %s: msdf %zu of %zu samples differ, farthest %.4f px; "
+                "sdf control %zu differ, farthest %.4f px\n",
+                test_name, shape.name, a.mismatches, a.samples, a.farthest, control.mismatches,
+                control.farthest);
+    check(a.farthest <= 0.3,
+          name + ": every mismatching msdf sample is within 0.3 px of the outline");
+    check(a.mismatches * 1000 <= a.samples * 5,
+          name + ": at most 0.5% of the msdf samples mismatch");
+    check(control.mismatches > 0,
+          name + ": the plain sdf control does mismatch (the test discriminates)");
+    double &worst = name.starts_with("square")     ? control_square
+                    : name.starts_with("triangle") ? control_triangle
+                                                   : control_l;
+    worst = std::max(worst, control.farthest);
+  }
+  // Measured: a right-angle corner at a texel corner rounds by about 0.18 px (0.125 on this
+  // 0.25 px grid), the acute vertex of the triangle by 0.31 px.
+  check(
+      control_square >= 0.125 && control_l >= 0.125 && control_triangle > 0.2,
+      "the plain sdf rounds a convex corner: mismatches 0.125 px from a right angle and more than "
+      "0.2 px from the acute vertex");
+}
+
+// ---------------------------------------------------------------------------------------
+// Golden hashes of the multi-channel kinds
+// ---------------------------------------------------------------------------------------
+
+void runDeterminism() {
+  const GlyphOutline l_shape =
+      outlineOf({polygonContour({{0, 0}, {8, 0}, {8, 4}, {4, 4}, {4, 8}, {0, 8}})});
+  const GlyphOutline square = fractionalSquare();
+  const GlyphOutline cubic = cubicOutline();
+  const GlyphOutline quad = quadOutline();
+  const GlyphOutline spike = spikePolygon();
+  const GlyphOutline hole =
+      outlineOf({rectContour({0, 0, 12, 12}, false), rectContour({4, 4, 4, 4}, true)});
+
+  struct Run {
+    const char *name;
+    const GlyphOutline *outline;
+    GlyphRasterKind kind;
+    PixelFormat format;
+    float em;
+    std::uint16_t units;
+    std::uint64_t seed;
+    std::uint64_t golden;
+  };
+  const std::array<Run, 6> runs{Run{"psdf r8, L shape", &l_shape, GlyphRasterKind::psdf,
+                                    PixelFormat::r8, 64.0F, 64, 0, 0x73387a5698b0de05ULL},
+                                Run{"msdf rgb8, fractional square", &square, GlyphRasterKind::msdf,
+                                    PixelFormat::rgb8, 16.0F, 64, 12345, 0x28b5cf076209a69fULL},
+                                Run{"msdf rgba32f, cubic", &cubic, GlyphRasterKind::msdf,
+                                    PixelFormat::rgba32f, 64.0F, 64, 7, 0xca103c394793cad1ULL},
+                                Run{"mtsdf rgba8, quadratic", &quad, GlyphRasterKind::mtsdf,
+                                    PixelFormat::rgba8, 37.25F, 64, 1, 0x28e64ce8aae5ac39ULL},
+                                Run{"msdf rgba8, teardrop", &spike, GlyphRasterKind::msdf,
+                                    PixelFormat::rgba8, 64.0F, 640, 5, 0x80f439d4e6cf8245ULL},
+                                Run{"msdf rgb8, hole at 21.5 px/em", &hole, GlyphRasterKind::msdf,
+                                    PixelFormat::rgb8, 21.5F, 64, 0, 0xd955d8179191f508ULL}};
+  for (const Run &run : runs) {
+    FieldRequest request = runRequest(*run.outline, run.kind, run.format);
+    request.em_pixels = run.em;
+    request.units = FontUnits{run.units};
+    request.edge_color_seed = run.kind == GlyphRasterKind::psdf ? 0 : run.seed;
+    request.flatten_tolerance_px = 0.01F;
+    const auto first = generateGlyphField(request);
+    const auto second = generateGlyphField(request);
+    const GlyphBitmap *a = bitmapOf(first, run.name);
+    const GlyphBitmap *b = bitmapOf(second, run.name);
+    if (a == nullptr || b == nullptr)
+      continue;
+    check(a->image.data == b->image.data && first->effective.corners == second->effective.corners,
+          std::string(run.name) + ": two calls give identical bitmaps");
+    const std::uint64_t hash = bitmapHash(*a);
+    if (!check(hash == run.golden, std::string(run.name) + ": golden hash"))
+      std::fprintf(stderr, "%s: golden %s actual 0x%016llxULL\n", test_name, run.name,
+                   static_cast<unsigned long long>(hash));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1321,6 +2817,22 @@ int main() {
   limits();
   hostile();
   determinism();
+  validationMatrix();
+  squareCorner();
+  trianglesAndPolygons();
+  lShapeSigns();
+  holesRuns();
+  curveRuns();
+  smoothContours();
+  colouring();
+  teardropSplit();
+  teardropFewChords();
+  degenerateContours();
+  directionsAndFillRules();
+  overlapRuns();
+  runLimits();
+  reconstruction();
+  runDeterminism();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL: %d check(s) failed\n", test_name, failures);
     return EXIT_FAILURE;

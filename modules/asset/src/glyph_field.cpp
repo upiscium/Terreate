@@ -1,14 +1,19 @@
 #include <terreate/asset/glyph_field.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "image_math.hpp"
 
 // The reference generator "terreate.asset.reference" (version 1): see glyph_field.hpp and
 // docs/architecture/asset.md "Glyph distance fields (#343)". Only binary64 + - * / sqrt floor ceil
@@ -79,6 +84,52 @@ bool positiveFinite(float value) { return std::isfinite(value) && value > 0.0F; 
 
 // ---- Request checks ----
 
+// Whether the kind computes pseudo-distances over runs (psdf, msdf, mtsdf), and whether it has
+// colour channels (msdf, mtsdf).
+bool isRunKind(GlyphRasterKind kind) {
+  return kind == GlyphRasterKind::psdf || kind == GlyphRasterKind::msdf ||
+         kind == GlyphRasterKind::mtsdf;
+}
+
+bool isColourKind(GlyphRasterKind kind) {
+  return kind == GlyphRasterKind::msdf || kind == GlyphRasterKind::mtsdf;
+}
+
+// The largest corner_turn_rad: pi / 2 as a float (the float nearest to it is above the exact value,
+// which a caller passing a float pi / 2 relies on).
+constexpr float max_corner_turn_rad = static_cast<float>(detail::kPi * 0.5);
+
+// The members that belong to one kind: the validation matrix of the part 3a of #343.
+terreate::Result<void> checkKindMembers(const FieldRequest &request) {
+  const bool run_kind = isRunKind(request.kind);
+  const bool colour_kind = isColourKind(request.kind);
+  if (!run_kind) {
+    if (request.corner_turn_rad != 0.0F)
+      return fail(FieldError::invalid_option, "corner_turn_rad must be 0 for the sdf kind");
+  } else if (!(request.corner_turn_rad > 0.0F && request.corner_turn_rad <= max_corner_turn_rad)) {
+    return fail(FieldError::invalid_option,
+                "corner_turn_rad must be in (0, pi / 2] for psdf, msdf and mtsdf");
+  }
+  if (run_kind && !request.is_signed)
+    return fail(FieldError::invalid_option, "is_signed must be true for psdf, msdf and mtsdf");
+  if (colour_kind) {
+    if (request.edge_coloring != EdgeColoring::simple)
+      return fail(FieldError::invalid_option,
+                  "edge_coloring must be EdgeColoring::simple for msdf and mtsdf");
+    if (request.error_correction != ErrorCorrection::none)
+      return fail(FieldError::invalid_option,
+                  "error_correction must be ErrorCorrection::none for msdf and mtsdf");
+    return {};
+  }
+  if (request.edge_coloring != EdgeColoring{})
+    return fail(FieldError::invalid_option, "edge_coloring must be 0 for sdf and psdf");
+  if (request.edge_color_seed != 0)
+    return fail(FieldError::invalid_option, "edge_color_seed must be 0 for sdf and psdf");
+  if (request.error_correction != ErrorCorrection{})
+    return fail(FieldError::invalid_option, "error_correction must be 0 for sdf and psdf");
+  return {};
+}
+
 terreate::Result<std::uint32_t> checkRequest(const FieldRequest &request) {
   if (request.outline == nullptr)
     return fail(FieldError::invalid_option, "outline is null");
@@ -90,9 +141,8 @@ terreate::Result<std::uint32_t> checkRequest(const FieldRequest &request) {
     return fail(FieldError::invalid_option, "key.glyph differs from outline->glyph");
   if (!isDistanceFieldKind(request.kind))
     return fail(FieldError::invalid_option, "kind is not a distance-field kind");
-  if (request.kind != GlyphRasterKind::sdf)
-    return fail(FieldError::unsupported_kind,
-                "only the sdf kind is generated; psdf, msdf and mtsdf are not yet");
+  if (auto kind_members = checkKindMembers(request); !kind_members)
+    return std::unexpected(kind_members.error());
   const auto quantized = quantizeEmPixels(request.em_pixels);
   if (!quantized)
     return fail(FieldError::invalid_option,
@@ -116,7 +166,8 @@ terreate::Result<std::uint32_t> checkRequest(const FieldRequest &request) {
     return fail(FieldError::invalid_option, "limits are not set (a limit is 0)");
   if (!rasterKindAllows(request.kind, request.format, ColorInterpretation::linear, AlphaMode::none))
     return fail(FieldError::format_not_allowed,
-                "format is not allowed for the sdf kind (r8 or r32f)");
+                "format is not allowed for the kind (sdf, psdf: r8 or r32f; msdf: rgb8, rgba8 or "
+                "rgba32f; mtsdf: rgba8 or rgba32f)");
   if (!request.backend_options.empty())
     return fail(FieldError::unknown_option,
                 "backend option '" + std::string(request.backend_options.front().name) +
@@ -325,12 +376,116 @@ struct Seg {
   [[nodiscard]] bool touches(const Seg &other) const;
 };
 
+// A vector of the original integer outline points (a difference of two points, exact in int64).
+struct IVec {
+  std::int64_t x = 0;
+  std::int64_t y = 0;
+
+  [[nodiscard]] bool isZero() const { return x == 0 && y == 0; }
+  [[nodiscard]] IVec minus(const IVec &other) const { return IVec{x - other.x, y - other.y}; }
+};
+
+IVec pointOf(const OutlinePoint &point) { return IVec{point.x, point.y}; }
+
+// The first non-zero of the candidate tangents (the last when all are zero).
+IVec firstNonZero(const std::array<IVec, 3> &candidates) {
+  if (!candidates[0].isZero())
+    return candidates[0];
+  return candidates[1].isZero() ? candidates[2] : candidates[1];
+}
+
+// An original outline segment (or the implicit closing line) as the colouring sees it: its
+// tangents at both ends from the integer control points, and the chords it was flattened to.
+struct Edge {
+  std::size_t first_chord = 0; // an index into Polygon::segs
+  std::size_t chord_count = 0;
+  IVec t_start;
+  IVec t_end;
+};
+
 struct Polygon {
   std::vector<Seg> segs;
   // Segments of contour c are segs[first[c]] .. segs[first[c + 1] - 1].
   std::vector<std::size_t> first;
   std::vector<std::uint32_t> contour_of;
+  // Only filled for the run kinds: the edges (in contour order, zero-length ones dropped) and the
+  // index of the first edge of contour c (edges of contour c: edge_first[c] .. edge_first[c + 1]).
+  std::vector<Edge> edges;
+  std::vector<std::size_t> edge_first;
   FieldEffective stats;
+};
+
+// Builds the chord of a flattened segment from `from` to `to` (which differ).
+Seg makeSeg(const Vec &from, const Vec &to) {
+  Seg seg;
+  seg.a = from;
+  seg.b = to;
+  seg.e = Vec{to.x - from.x, to.y - from.y};
+  seg.len2 = seg.e.x * seg.e.x + seg.e.y * seg.e.y;
+  return seg;
+}
+
+// The tangents of one outline segment from its original integer points: a line has its direction at
+// both ends; a quadratic the direction to (from) its control point, a cubic the first non-zero of
+// the directions to its control points and end.
+Edge edgeOf(const OutlineSegment &segment, const OutlinePoint &from) {
+  Edge edge;
+  const IVec start = pointOf(from);
+  const IVec whole = pointOf(segment.end).minus(start);
+  switch (segment.kind) {
+  case OutlineSegmentKind::line:
+    edge.t_start = whole;
+    edge.t_end = whole;
+    break;
+  case OutlineSegmentKind::quadratic: {
+    const IVec first = pointOf(segment.c1).minus(start);
+    const IVec last = pointOf(segment.end).minus(pointOf(segment.c1));
+    edge.t_start = first.isZero() ? whole : first;
+    edge.t_end = last.isZero() ? whole : last;
+    break;
+  }
+  case OutlineSegmentKind::cubic:
+    edge.t_start =
+        firstNonZero({pointOf(segment.c1).minus(start), pointOf(segment.c2).minus(start), whole});
+    edge.t_end = firstNonZero({pointOf(segment.end).minus(pointOf(segment.c2)),
+                               pointOf(segment.end).minus(pointOf(segment.c1)), whole});
+    break;
+  }
+  return edge;
+}
+
+// Records the edge of a segment that was flattened to chords [chord_first, chord_end) of its
+// contour. A segment without a tangent or without a chord is dropped (its chords, if any, join the
+// edge before it, or the first edge of the contour), so that every chord belongs to an edge.
+class EdgeRecorder {
+public:
+  EdgeRecorder(Polygon &polygon, std::size_t contour_first_chord)
+      : polygon_(polygon), contour_first_chord_(contour_first_chord),
+        edges_begin_(polygon.edges.size()) {}
+
+  void add(Edge edge, std::size_t chord_first, std::size_t chord_end) {
+    edge.first_chord = chord_first;
+    edge.chord_count = chord_end - chord_first;
+    const bool usable = edge.chord_count > 0 && !edge.t_start.isZero() && !edge.t_end.isZero();
+    if (usable) {
+      if (polygon_.edges.size() == edges_begin_ && pending_ > 0) {
+        edge.first_chord = contour_first_chord_;
+        edge.chord_count += pending_;
+        pending_ = 0;
+      }
+      polygon_.edges.push_back(edge);
+    } else if (polygon_.edges.size() > edges_begin_) {
+      polygon_.edges.back().chord_count += edge.chord_count;
+    } else {
+      pending_ += edge.chord_count;
+    }
+  }
+
+private:
+  Polygon &polygon_;
+  std::size_t contour_first_chord_;
+  std::size_t edges_begin_;
+  std::size_t pending_ = 0;
 };
 
 // The upper bound of the number of segments: the chords of every curve and one closing line per
@@ -355,40 +510,50 @@ std::uint64_t countSegments(const GlyphOutline &outline, const Scale &scale,
   return total;
 }
 
+// Flattens the outline into `polygon`; with `record_edges` also the edges of the run kinds.
 void flatten(const GlyphOutline &outline, const Scale &scale, const FlattenPolicy &policy,
-             Polygon &polygon) {
+             bool record_edges, Polygon &polygon) {
   for (std::size_t c = 0; c < outline.contours.size(); ++c) {
     const OutlineContour &contour = outline.contours[c];
     polygon.first.push_back(polygon.segs.size());
+    polygon.edge_first.push_back(polygon.edges.size());
+    EdgeRecorder recorder(polygon, polygon.segs.size());
     const Vec start = scale.apply(contour.start);
     Vec from = start;
     const auto add = [&](const Vec &to) {
       if (from != to) {
-        Seg seg;
-        seg.a = from;
-        seg.b = to;
-        seg.e = Vec{to.x - from.x, to.y - from.y};
-        seg.len2 = seg.e.x * seg.e.x + seg.e.y * seg.e.y;
-        polygon.segs.push_back(seg);
+        polygon.segs.push_back(makeSeg(from, to));
         polygon.contour_of.push_back(static_cast<std::uint32_t>(c));
       }
       from = to;
     };
+    OutlinePoint from_point = contour.start;
     for (const OutlineSegment &segment : contour.segments) {
+      const std::size_t chord_first = polygon.segs.size();
       const Curve curve = makeCurve(segment, from, scale, policy);
       const Vec end = endOf(curve);
       if (curve.kind == OutlineSegmentKind::line) {
         add(end);
-        continue;
+      } else {
+        const auto n = static_cast<double>(curve.plan.chords);
+        for (std::uint32_t i = 1; i < curve.plan.chords; ++i)
+          add(evaluate(curve, static_cast<double>(i) / n));
+        add(end);
       }
-      const auto n = static_cast<double>(curve.plan.chords);
-      for (std::uint32_t i = 1; i < curve.plan.chords; ++i)
-        add(evaluate(curve, static_cast<double>(i) / n));
-      add(end);
+      if (record_edges)
+        recorder.add(edgeOf(segment, from_point), chord_first, polygon.segs.size());
+      from_point = segment.end;
     }
+    const std::size_t closing_first = polygon.segs.size();
     add(start); // the implicit closing line; absent when the last end is the start
+    if (record_edges) {
+      OutlineSegment closing;
+      closing.end = contour.start;
+      recorder.add(edgeOf(closing, from_point), closing_first, polygon.segs.size());
+    }
   }
   polygon.first.push_back(polygon.segs.size());
+  polygon.edge_first.push_back(polygon.edges.size());
 }
 
 // ---- Overlap ----
@@ -523,6 +688,503 @@ struct ValueMap {
   }
 };
 
+// ---- Runs: corners, colours and sides (psdf, msdf, mtsdf) ----
+
+// The colour channels as bits: red 1, green 2, blue 4.
+constexpr std::uint8_t colour_white = 7;
+// The palette of the simple colouring: cyan (green + blue), magenta (red + blue) and yellow
+// (red + green), so that the union of any two of them covers all three channels.
+constexpr std::array<std::uint8_t, 3> palette{6, 5, 3};
+
+constexpr std::uint64_t splitmix_gamma = 0x9E3779B97F4A7C15ULL;
+constexpr std::uint32_t no_run = std::numeric_limits<std::uint32_t>::max();
+constexpr std::size_t no_index = std::numeric_limits<std::size_t>::max();
+
+// SplitMix64 as a function of its state: the next state's output (uint64 wrap-around arithmetic).
+std::uint64_t splitMix(std::uint64_t state) {
+  std::uint64_t z = state + splitmix_gamma;
+  z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31U);
+}
+
+// The colours of `count` (at least 2) consecutive runs of contour `contour` from the seed: the
+// first is palette[h0 % 3] with h0 = splitMix(seed ^ (contour * gamma)); each next one is picked by
+// the next hash of the chain from the palette without the previous colour (and, for the last of
+// three or more, without the first colour), so adjacent runs, the last and first included, differ.
+struct ColourPlan {
+  std::size_t count;
+  std::size_t contour;
+  std::uint64_t seed;
+};
+
+std::vector<std::uint8_t> colourRuns(const ColourPlan &plan) {
+  const std::size_t count = plan.count;
+  std::vector<std::uint8_t> colours(count, colour_white);
+  std::uint64_t hash =
+      splitMix(plan.seed ^ (static_cast<std::uint64_t>(plan.contour) * splitmix_gamma));
+  colours[0] = palette[hash % palette.size()];
+  for (std::size_t k = 1; k < count; ++k) {
+    hash = splitMix(hash);
+    std::array<std::uint8_t, 3> candidates{};
+    std::size_t kept = 0;
+    for (const std::uint8_t colour : palette) {
+      const bool is_last_of_many = k + 1 == count && count >= 3;
+      if (colour != colours[k - 1] && !(is_last_of_many && colour == colours[0]))
+        candidates[kept++] = colour;
+    }
+    colours[k] = candidates[hash % kept];
+  }
+  return colours;
+}
+
+// Whether the joint of two edges is a corner. `a` is the tangent at the end of the first edge, `b`
+// the tangent at the start of the second (exact integers); the joint is a corner when the turn is
+// 90 degrees or more (dot <= 0), or when sin^2 of the turn is above sin2 (the cross product's
+// square against sin2 times the product of the squared lengths; the turn is below 90 degrees here).
+struct Joint {
+  IVec incoming; // the tangent at the end of the first edge
+  IVec outgoing; // the tangent at the start of the second edge
+};
+
+bool isCorner(const Joint &joint, double sin2) {
+  const IVec &a = joint.incoming;
+  const IVec &b = joint.outgoing;
+  const std::int64_t dot = a.x * b.x + a.y * b.y;
+  if (dot <= 0)
+    return true;
+  const auto cross = static_cast<double>(a.x * b.y - a.y * b.x);
+  const auto length_a = static_cast<double>(a.x * a.x + a.y * a.y);
+  const auto length_b = static_cast<double>(b.x * b.x + b.y * b.y);
+  return cross * cross > sin2 * (length_a * length_b);
+}
+
+// A unit vector of a direction (a vector of any length above 0).
+Vec unitOf(const Vec &v) {
+  const double length = std::sqrt(v.x * v.x + v.y * v.y);
+  if (!(length > 0.0))
+    return Vec{1.0, 0.0};
+  return Vec{v.x / length, v.y / length};
+}
+
+// The unit tangent in pixel space of an integer tangent (the scale is uniform and positive, so it
+// keeps the direction; it is applied before the normalisation like every other length).
+Vec unitTangent(const IVec &t, const Scale &scale) {
+  return unitOf(Vec{scale.apply(t.x), scale.apply(t.y)});
+}
+
+// One run: a continuous sequence of chords between two corners (msdfgen's spline), the colour unit.
+struct Run {
+  std::size_t first_chord = 0; // polygon index of the first chord in the order of the run
+  std::size_t last_chord = 0;
+  std::uint8_t colour = colour_white;
+  bool extend_start = false; // the start of the run is a corner (extend its tangent line)
+  bool extend_end = false;
+  Vec u_start; // unit tangents (pixel space) at the two ends
+  Vec u_end;
+  double sigma =
+      1.0; // the side factor of the contour: +1 when the material is on the cross >= 0 side
+};
+
+struct RunPlan {
+  std::vector<Run> runs;
+  std::vector<std::uint32_t> run_of;          // per chord: the index of its run, or no_run
+  std::vector<std::size_t> contour_run_first; // runs of contour c: [c] .. [c + 1]
+};
+
+// The contiguous chords of a run inside a contour; the sequence wraps at the end of the contour.
+struct ChordSpan {
+  std::size_t first = 0;
+  std::size_t count = 0;
+};
+
+// Adds the run over `span` of contour `c` (`run_of`, first and last chord).
+Run &addRun(RunPlan &plan, const Polygon &polygon, std::size_t c, const ChordSpan &span) {
+  const std::size_t base = polygon.first[c];
+  const std::size_t total = polygon.first[c + 1] - base;
+  const auto index = static_cast<std::uint32_t>(plan.runs.size());
+  for (std::size_t j = 0; j < span.count; ++j)
+    plan.run_of[base + (span.first - base + j) % total] = index;
+  Run run;
+  run.first_chord = span.first;
+  run.last_chord = base + (span.first - base + span.count - 1) % total;
+  plan.runs.push_back(run);
+  return plan.runs.back();
+}
+
+// The edges of contour c that are corners: the corner after edge i is the joint of edge i and the
+// next edge (the first after the last).
+std::vector<std::size_t> cornersOf(std::span<const Edge> edges, double sin2) {
+  std::vector<std::size_t> corners;
+  const std::size_t count = edges.size();
+  for (std::size_t i = 0; i < count; ++i) {
+    if (isCorner(Joint{edges[i].t_end, edges[(i + 1) % count].t_start}, sin2))
+      corners.push_back(i);
+  }
+  return corners;
+}
+
+// The edges of contour c.
+std::span<const Edge> edgesOf(const Polygon &polygon, std::size_t c) {
+  return std::span<const Edge>(polygon.edges)
+      .subspan(polygon.edge_first[c], polygon.edge_first[c + 1] - polygon.edge_first[c]);
+}
+
+// Triples every chord of the contours flagged in `triple` (a chord becomes three equal parts), so
+// that a contour with one corner has at least three chords to split in three runs.
+void tripleChords(Polygon &polygon, const std::vector<bool> &triple) {
+  std::vector<Seg> segs;
+  std::vector<std::size_t> first;
+  std::vector<std::uint32_t> contour_of;
+  segs.reserve(polygon.segs.size() + 4 * triple.size());
+  for (std::size_t c = 0; c < triple.size(); ++c) {
+    const std::size_t old_first = polygon.first[c];
+    const std::size_t new_first = segs.size();
+    first.push_back(new_first);
+    const std::size_t factor = triple[c] ? 3 : 1;
+    for (std::size_t i = old_first; i < polygon.first[c + 1]; ++i) {
+      const Seg &seg = polygon.segs[i];
+      if (factor == 1) {
+        segs.push_back(seg);
+      } else {
+        const Vec p1{seg.a.x + seg.e.x / 3.0, seg.a.y + seg.e.y / 3.0};
+        const Vec p2{seg.a.x + (2.0 * seg.e.x) / 3.0, seg.a.y + (2.0 * seg.e.y) / 3.0};
+        segs.push_back(makeSeg(seg.a, p1));
+        segs.push_back(makeSeg(p1, p2));
+        segs.push_back(makeSeg(p2, seg.b));
+      }
+    }
+    contour_of.insert(contour_of.end(), segs.size() - new_first, static_cast<std::uint32_t>(c));
+    for (std::size_t e = polygon.edge_first[c]; e < polygon.edge_first[c + 1]; ++e) {
+      Edge &edge = polygon.edges[e];
+      edge.first_chord = new_first + (edge.first_chord - old_first) * factor;
+      edge.chord_count *= factor;
+    }
+  }
+  first.push_back(segs.size());
+  polygon.segs = std::move(segs);
+  polygon.first = std::move(first);
+  polygon.contour_of = std::move(contour_of);
+}
+
+// The unit direction of a chord.
+Vec chordDirection(const Polygon &polygon, std::size_t chord) {
+  return unitOf(polygon.segs[chord].e);
+}
+
+// What the colouring needs of one contour: its edges and its corners.
+struct ContourEdges {
+  std::span<const Edge> edges;
+  std::span<const std::size_t> corners;
+};
+
+// A cyclic range of edges of a contour, both ends included.
+struct EdgeRange {
+  std::size_t from;
+  std::size_t to;
+};
+
+// The chords of the edges of `range` as a span.
+ChordSpan spanOfEdges(const ContourEdges &contour, const EdgeRange &range) {
+  const std::size_t count = contour.edges.size();
+  ChordSpan span;
+  span.first = contour.edges[range.from].first_chord;
+  for (std::size_t i = range.from;; i = (i + 1) % count) {
+    span.count += contour.edges[i].chord_count;
+    if (i == range.to)
+      break;
+  }
+  return span;
+}
+
+// A contour without a corner: one closed white run, no pseudo extension (msdf equals sdf there).
+void addClosedRun(RunPlan &plan, const Polygon &polygon, std::size_t c) {
+  const ChordSpan span{polygon.first[c], polygon.first[c + 1] - polygon.first[c]};
+  addRun(plan, polygon, c, span);
+}
+
+// A contour with two or more corners: one coloured run from each corner to the next.
+void addCornerRuns(RunPlan &plan, const Polygon &polygon, const ContourEdges &contour,
+                   std::size_t c, const Scale &scale, std::uint64_t seed) {
+  const std::size_t count = contour.edges.size();
+  const std::size_t runs = contour.corners.size();
+  const std::vector<std::uint8_t> colours = colourRuns(ColourPlan{runs, c, seed});
+  for (std::size_t k = 0; k < runs; ++k) {
+    const std::size_t from = (contour.corners[k] + 1) % count;
+    const std::size_t to = contour.corners[(k + 1) % runs];
+    Run &run = addRun(plan, polygon, c, spanOfEdges(contour, EdgeRange{from, to}));
+    run.colour = colours[k];
+    run.extend_start = true;
+    run.extend_end = true;
+    run.u_start = unitTangent(contour.edges[from].t_start, scale);
+    run.u_end = unitTangent(contour.edges[to].t_end, scale);
+  }
+}
+
+// A contour with exactly one corner (a teardrop): its single run is split in three at the chords
+// k with floor(3 k / m) = 0, 1, 2 (m chords), with the colours [X, white, Y], X != Y. The two
+// artificial joints take the direction of the chord of their own part next to the joint.
+void addTeardropRuns(RunPlan &plan, const Polygon &polygon, const ContourEdges &contour,
+                     std::size_t c, const Scale &scale, std::uint64_t seed) {
+  const std::size_t count = contour.edges.size();
+  const std::size_t corner = contour.corners.front();
+  const std::size_t from = (corner + 1) % count;
+  const ChordSpan whole = spanOfEdges(contour, EdgeRange{from, corner});
+  const std::vector<std::uint8_t> ends = colourRuns(ColourPlan{2, c, seed});
+  const std::array<std::uint8_t, 3> colours{ends[0], colour_white, ends[1]};
+  const std::size_t base = polygon.first[c];
+  const std::size_t total = polygon.first[c + 1] - base;
+  const std::array<std::size_t, 4> cut{0, (whole.count + 2) / 3, (2 * whole.count + 2) / 3,
+                                       whole.count};
+  const auto chordAt = [&](std::size_t offset) {
+    return base + (whole.first - base + offset) % total;
+  };
+  for (std::size_t part = 0; part < 3; ++part) {
+    Run &run = addRun(plan, polygon, c, ChordSpan{chordAt(cut[part]), cut[part + 1] - cut[part]});
+    run.colour = colours[part];
+    run.extend_start = true;
+    run.extend_end = true;
+    run.u_start = part == 0 ? unitTangent(contour.edges[from].t_start, scale)
+                            : chordDirection(polygon, chordAt(cut[part]));
+    run.u_end = part == 2 ? unitTangent(contour.edges[corner].t_end, scale)
+                          : chordDirection(polygon, chordAt(cut[part + 1] - 1));
+  }
+}
+
+// The signed area (twice) of contour c over its chords, like largestContourDirection.
+double contourArea(const Polygon &polygon, std::size_t c) {
+  double area = 0.0;
+  for (std::size_t i = polygon.first[c]; i < polygon.first[c + 1]; ++i) {
+    const Seg &seg = polygon.segs[i];
+    area += seg.a.x * seg.b.y - seg.b.x * seg.a.y;
+  }
+  return area;
+}
+
+struct Winding {
+  std::int64_t winding = 0;
+  std::int64_t crossings = 0;
+};
+
+// The winding number and the crossing count of the chords [begin, end) around p, with the rule of
+// sampleAt (a half-open upward / downward crossing test on the side of the chord).
+void accumulateWinding(const std::vector<Seg> &segs, const ChordSpan &span, const Vec &p,
+                       Winding &total) {
+  for (std::size_t i = span.first; i < span.first + span.count; ++i) {
+    const Seg &seg = segs[i];
+    const double cross = seg.e.x * (p.y - seg.a.y) - seg.e.y * (p.x - seg.a.x);
+    if (seg.a.y <= p.y) {
+      if (seg.b.y > p.y && cross > 0.0) {
+        ++total.winding;
+        ++total.crossings;
+      }
+    } else if (seg.b.y <= p.y && cross < 0.0) {
+      --total.winding;
+      ++total.crossings;
+    }
+  }
+}
+
+// The side factor of contour c by the fill-rule probe (see generateGlyphField, PSEUDO-DISTANCE): +1
+// when only the cross >= 0 side of the contour is material, -1 when only the other side is, and
+// std::nullopt when both or neither are (an overlap, or a contour without area).
+std::optional<double> probeSigma(const Polygon &polygon, std::size_t c, bool non_zero) {
+  const double area = contourArea(polygon, c);
+  if (area == 0.0)
+    return std::nullopt;
+  const Seg &chord = polygon.segs[polygon.first[c]];
+  const Vec q{0.5 * (chord.a.x + chord.b.x), 0.5 * (chord.a.y + chord.b.y)};
+  Winding others;
+  accumulateWinding(polygon.segs, ChordSpan{0, polygon.first[c]}, q, others);
+  accumulateWinding(polygon.segs,
+                    ChordSpan{polygon.first[c + 1], polygon.segs.size() - polygon.first[c + 1]}, q,
+                    others);
+  const std::int64_t base = non_zero ? others.winding : others.crossings;
+  const std::int64_t left = area > 0.0 ? base + 1 : base;
+  const std::int64_t right = area > 0.0 ? base : base - 1;
+  const auto material = [non_zero](std::int64_t value) {
+    return non_zero ? value != 0 : value % 2 != 0;
+  };
+  const bool left_material = material(left);
+  const bool right_material = material(right);
+  if (left_material == right_material)
+    return std::nullopt;
+  return left_material ? 1.0 : -1.0;
+}
+
+// The inputs of the plan of the runs.
+struct PlanInput {
+  const Scale &scale;
+  double sin2;
+  std::uint64_t seed;
+  bool non_zero;
+  double sigma_direction; // +1 for outer_area_positive, -1 for outer_area_negative
+};
+
+// Builds the runs of every contour (colours, tangents, sides); counts into `stats`. May triple the
+// chords of the contours with one corner and fewer than 3 chords.
+RunPlan planRuns(Polygon &polygon, const PlanInput &input, FieldEffective &stats) {
+  const std::size_t contours = polygon.first.size() - 1;
+  std::vector<std::vector<std::size_t>> corners(contours);
+  std::vector<bool> triple(contours, false);
+  bool any_triple = false;
+  for (std::size_t c = 0; c < contours; ++c) {
+    corners[c] = cornersOf(edgesOf(polygon, c), input.sin2);
+    const std::size_t chords = polygon.first[c + 1] - polygon.first[c];
+    triple[c] = corners[c].size() == 1 && chords < 3;
+    any_triple = any_triple || triple[c];
+  }
+  if (any_triple)
+    tripleChords(polygon, triple);
+  RunPlan plan;
+  plan.run_of.assign(polygon.segs.size(), no_run);
+  plan.contour_run_first.reserve(contours + 1);
+  for (std::size_t c = 0; c < contours; ++c) {
+    plan.contour_run_first.push_back(plan.runs.size());
+    const ContourEdges contour{edgesOf(polygon, c), corners[c]};
+    if (contour.edges.empty())
+      continue;
+    stats.corners += contour.corners.size();
+    if (contour.corners.empty()) {
+      addClosedRun(plan, polygon, c);
+    } else if (contour.corners.size() == 1) {
+      ++stats.teardrops;
+      addTeardropRuns(plan, polygon, contour, c, input.scale, input.seed);
+    } else {
+      addCornerRuns(plan, polygon, contour, c, input.scale, input.seed);
+    }
+    const std::optional<double> sigma = probeSigma(polygon, c, input.non_zero);
+    if (!sigma)
+      ++stats.contour_sign_fallbacks;
+    for (std::size_t r = plan.contour_run_first.back(); r < plan.runs.size(); ++r)
+      plan.runs[r].sigma = sigma.value_or(input.sigma_direction);
+  }
+  plan.contour_run_first.push_back(plan.runs.size());
+  stats.runs = plan.runs.size();
+  return plan;
+}
+
+// The nearest chord of one run at the current sample point.
+struct RunHit {
+  double d2 = std::numeric_limits<double>::infinity();
+  double cross = 0.0;
+  std::size_t chord = no_index;
+  int where = 0; // -1: the nearest point is the chord's start vertex, +1: its end vertex, 0: inside
+};
+
+// Samples the true distance, the winding and, for every run, its nearest chord, in one pass over
+// the chords; then answers the signed distance of a run and the nearest run of a channel.
+class RunSampler {
+public:
+  RunSampler(const Polygon &polygon, const RunPlan &plan)
+      : polygon_(polygon), plan_(plan), hits_(plan.runs.size()) {}
+
+  Sample sample(const Vec &p);
+  // The signed value of run `r` at p (pseudo-distance beyond a corner, else the true distance).
+  [[nodiscard]] double signedOf(std::size_t r, const Vec &p) const;
+  // The nearest run (see beats) among those with a colour bit of `mask`, the earlier run when
+  // nothing separates two; no_index if there is none.
+  [[nodiscard]] std::size_t nearestRun(std::uint8_t mask) const;
+
+private:
+  void consider(const RunHit &candidate);
+
+  const Polygon &polygon_;
+  const RunPlan &plan_;
+  std::vector<RunHit> hits_;
+};
+
+// Whether `candidate` beats `hit`, both nearest chords at the same sample point (of one run, or of
+// two runs when the nearest run of a channel is chosen): nearer by the true squared distance, or at
+// an equal squared distance the larger perpendicular distance (cross^2 / len2, compared without a
+// division); an equal candidate keeps the earlier one. At a vertex shared by two runs the squared
+// distances are equal for the whole normal cone, and the larger perpendicular distance picks the
+// run whose line the point is farther from, which is on the outer side whenever the other run's
+// line has the point on its inner side (an acute corner): this is msdfgen's orthogonality rule.
+bool beats(const RunHit &hit, const RunHit &candidate, const std::vector<Seg> &segs) {
+  if (candidate.d2 != hit.d2)
+    return candidate.d2 < hit.d2;
+  return (candidate.cross * candidate.cross) * segs[hit.chord].len2 >
+         (hit.cross * hit.cross) * segs[candidate.chord].len2;
+}
+
+void RunSampler::consider(const RunHit &candidate) {
+  const std::uint32_t run = plan_.run_of[candidate.chord];
+  if (run == no_run)
+    return;
+  RunHit &hit = hits_[run];
+  if (hit.chord == no_index || beats(hit, candidate, polygon_.segs))
+    hit = candidate;
+}
+
+Sample RunSampler::sample(const Vec &p) {
+  std::ranges::fill(hits_, RunHit{});
+  Sample result;
+  result.distance_squared = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < polygon_.segs.size(); ++i) {
+    const Seg &seg = polygon_.segs[i];
+    const double dx = p.x - seg.a.x;
+    const double dy = p.y - seg.a.y;
+    const double cross = seg.e.x * dy - seg.e.y * dx;
+    const double along = dx * seg.e.x + dy * seg.e.y;
+    double d2 = 0.0;
+    int where = 0;
+    if (along <= 0.0) {
+      d2 = dx * dx + dy * dy;
+      where = -1;
+    } else if (along >= seg.len2) {
+      const double bx = p.x - seg.b.x;
+      const double by = p.y - seg.b.y;
+      d2 = bx * bx + by * by;
+      where = 1;
+    } else {
+      d2 = (cross * cross) / seg.len2;
+    }
+    if (d2 < result.distance_squared)
+      result.distance_squared = d2;
+    if (seg.a.y <= p.y) {
+      if (seg.b.y > p.y && cross > 0.0) {
+        ++result.winding;
+        ++result.crossings;
+      }
+    } else if (seg.b.y <= p.y && cross < 0.0) {
+      --result.winding;
+      ++result.crossings;
+    }
+    consider(RunHit{d2, cross, i, where});
+  }
+  return result;
+}
+
+double RunSampler::signedOf(std::size_t r, const Vec &p) const {
+  const RunHit &hit = hits_[r];
+  const Run &run = plan_.runs[r];
+  const Seg &seg = polygon_.segs[hit.chord];
+  if (hit.where < 0 && hit.chord == run.first_chord && run.extend_start) {
+    const Vec w{p.x - seg.a.x, p.y - seg.a.y};
+    if (w.x * run.u_start.x + w.y * run.u_start.y < 0.0)
+      return run.sigma * (run.u_start.x * w.y - run.u_start.y * w.x);
+  }
+  if (hit.where > 0 && hit.chord == run.last_chord && run.extend_end) {
+    const Vec w{p.x - seg.b.x, p.y - seg.b.y};
+    if (w.x * run.u_end.x + w.y * run.u_end.y > 0.0)
+      return run.sigma * (run.u_end.x * w.y - run.u_end.y * w.x);
+  }
+  const double side = hit.cross >= 0.0 ? 1.0 : -1.0;
+  return (run.sigma * side) * std::sqrt(hit.d2);
+}
+
+std::size_t RunSampler::nearestRun(std::uint8_t mask) const {
+  std::size_t best = no_index;
+  for (std::size_t r = 0; r < hits_.size(); ++r) {
+    if ((plan_.runs[r].colour & mask) == 0 || hits_[r].chord == no_index)
+      continue;
+    if (best == no_index || beats(hits_[best], hits_[r], polygon_.segs))
+      best = r;
+  }
+  return best;
+}
+
 // ---- Extent ----
 
 struct Extent {
@@ -555,6 +1217,191 @@ auto defaultFieldLimits() noexcept -> FieldLimits {
 }
 
 namespace {
+
+// The shape of the work of a request, for the limits.
+struct WorkShape {
+  std::uint64_t pixels;
+  std::uint64_t segments; // an upper bound of the flattened segments
+  std::uint64_t weight;   // 1 for sdf, 2 for the run kinds
+  std::uint64_t contours;
+};
+
+// The work checks: pixels x segments x weight, and the segment pairs of the overlap check (plus,
+// for the run kinds, the contours x segments of the sign probe), each at most max_work. All integer
+// arithmetic is checked: the factors are bounded before they are multiplied.
+terreate::Result<void> checkWork(const FieldLimits &limits, const WorkShape &shape) {
+  if (shape.pixels > limits.max_work / shape.segments / shape.weight)
+    return fail(FieldError::work_limit_exceeded,
+                "pixels (" + str(shape.pixels) + ") times flattened segments (up to " +
+                    str(shape.segments) + ") times " + str(shape.weight) + " is above max_work " +
+                    str(limits.max_work));
+  const std::uint64_t pairs = (shape.segments * (shape.segments - 1)) / 2;
+  if (pairs > limits.max_work)
+    return fail(FieldError::work_limit_exceeded,
+                "the segment pairs of the overlap check are above max_work " +
+                    str(limits.max_work));
+  const std::uint64_t probe = shape.weight > 1 ? shape.contours * shape.segments : 0;
+  if (probe > limits.max_work - pairs)
+    return fail(FieldError::work_limit_exceeded,
+                "the segment pairs of the overlap check plus the contours times segments of the "
+                "sign probe are above max_work " +
+                    str(limits.max_work));
+  return {};
+}
+
+// A GlyphBitmap shell of the extent: key, kind, format, layout and zeroed bytes, no df yet.
+terreate::Result<GlyphBitmap> makeBitmap(const FieldRequest &request, const Extent &extent) {
+  GlyphBitmap bitmap;
+  bitmap.key = request.key;
+  bitmap.kind = request.kind;
+  bitmap.image.format = request.format;
+  bitmap.image.interpretation = ColorInterpretation::linear;
+  bitmap.image.alpha = AlphaMode::none;
+  bitmap.image.extent = ImageExtent{extent.width, extent.height, 1};
+  bitmap.image.array_layers = 1;
+  bitmap.image.mip_levels = 1;
+  auto layout = packedLayout(request.format, bitmap.image.extent, 1, 1);
+  if (!layout)
+    return std::unexpected(layout.error());
+  bitmap.image.subresources = std::move(layout->subresources);
+  bitmap.image.data.assign(layout->byte_size, std::byte{0});
+  return bitmap;
+}
+
+// The sample point of pixel (col, row): its centre.
+Vec centreOf(const Extent &extent, std::uint32_t col, std::uint32_t row) {
+  return Vec{extent.left + static_cast<double>(col) + 0.5,
+             extent.top + static_cast<double>(row) + 0.5};
+}
+
+// The signed true distance of a sample: the distance, positive inside (by the fill rule), or
+// the distance itself for an unsigned field.
+double trueSigned(const Sample &sample, bool non_zero, bool is_signed) {
+  const double distance = std::sqrt(sample.distance_squared);
+  if (!is_signed)
+    return distance;
+  const bool inside = non_zero ? sample.winding != 0 : (sample.crossings % 2U) != 0;
+  return inside ? distance : -distance;
+}
+
+// The r8 code of a stored value in 0..1.
+std::byte quantise8(double value) {
+  return static_cast<std::byte>(static_cast<std::uint8_t>(std::floor(value * 255.0 + 0.5)));
+}
+
+// Fills a single-channel bitmap (sdf, psdf): `signedAt(p)` is the signed distance at p. r8 stores
+// floor(v * 255 + 0.5) of the binary64 value, r32f the value rounded once to float.
+template <typename SignedAt>
+void fillSingle(GlyphBitmap &bitmap, const Extent &extent, const ValueMap &map,
+                SignedAt &&signedAt) {
+  const bool as_float = bitmap.image.format == PixelFormat::r32f;
+  const std::size_t pixel_bytes = as_float ? sizeof(float) : 1;
+  std::size_t at = 0;
+  for (std::uint32_t row = 0; row < extent.height; ++row) {
+    for (std::uint32_t col = 0; col < extent.width; ++col) {
+      const double value = map.apply(signedAt(centreOf(extent, col, row)));
+      if (as_float) {
+        const auto single = static_cast<float>(value);
+        std::memcpy(bitmap.image.data.data() + at, &single, sizeof(float));
+      } else {
+        bitmap.image.data[at] = quantise8(value);
+      }
+      at += pixel_bytes;
+    }
+  }
+}
+
+// The float working surface of msdf and mtsdf: 4 floats (R, G, B, A) per pixel, every value
+// rounded once from binary64. A (16 bytes per pixel) is what later corrections work on.
+struct Surface {
+  std::vector<float> values;
+};
+
+struct SurfaceJob {
+  const Extent &extent;
+  const ValueMap &map;
+  bool non_zero;
+  bool alpha_is_distance; // mtsdf: A is the true signed distance; msdf: 1
+};
+
+Surface fillSurface(RunSampler &sampler, const SurfaceJob &job) {
+  Surface surface;
+  surface.values.assign(std::size_t{job.extent.width} * job.extent.height * 4, 0.0F);
+  std::size_t at = 0;
+  for (std::uint32_t row = 0; row < job.extent.height; ++row) {
+    for (std::uint32_t col = 0; col < job.extent.width; ++col) {
+      const Vec p = centreOf(job.extent, col, row);
+      const Sample sample = sampler.sample(p);
+      const double true_signed = trueSigned(sample, job.non_zero, true);
+      for (std::uint8_t channel = 0; channel < 3; ++channel) {
+        const std::size_t run = sampler.nearestRun(static_cast<std::uint8_t>(1U << channel));
+        const double s = run == no_index ? true_signed : sampler.signedOf(run, p);
+        surface.values[at + channel] = static_cast<float>(job.map.apply(s));
+      }
+      surface.values[at + 3] =
+          job.alpha_is_distance ? static_cast<float>(job.map.apply(true_signed)) : 1.0F;
+      at += 4;
+    }
+  }
+  return surface;
+}
+
+// Writes the surface in the format of the bitmap: rgba32f as is, rgba8 and rgb8 quantised from the
+// float values (so rgba8 equals the quantised rgba32f), rgb8 tightly packed without alpha.
+void packSurface(const Surface &surface, GlyphBitmap &bitmap) {
+  const PixelFormat format = bitmap.image.format;
+  if (format == PixelFormat::rgba32f) {
+    std::memcpy(bitmap.image.data.data(), surface.values.data(),
+                surface.values.size() * sizeof(float));
+    return;
+  }
+  const std::size_t components = format == PixelFormat::rgb8 ? 3 : 4;
+  const std::size_t pixels = surface.values.size() / 4;
+  for (std::size_t i = 0; i < pixels; ++i)
+    for (std::size_t c = 0; c < components; ++c)
+      bitmap.image.data[i * components + c] =
+          quantise8(static_cast<double>(surface.values[i * 4 + c]));
+}
+
+// The pieces the run kinds share, after the checks.
+struct RunKindJob {
+  Polygon &polygon;
+  const FieldRequest &request;
+  const ValueMap &map;
+  const Extent &extent;
+  const Scale &scale;
+  bool non_zero;
+};
+
+// Plans the runs and fills the bitmap of psdf, msdf or mtsdf.
+terreate::Result<void> fillRunKind(const RunKindJob &job, GlyphBitmap &bitmap,
+                                   FieldEffective &effective) {
+  const FieldRequest &request = job.request;
+  const double turn_over_pi = static_cast<double>(request.corner_turn_rad) / detail::kPi;
+  const double turn_sin = detail::sinPi(turn_over_pi);
+  effective.corner_sin2 = turn_sin * turn_sin;
+  const ContourDirection direction =
+      effective.contour_direction.value_or(ContourDirection::outer_area_positive);
+  const PlanInput input{job.scale, effective.corner_sin2, request.edge_color_seed, job.non_zero,
+                        direction == ContourDirection::outer_area_positive ? 1.0 : -1.0};
+  const RunPlan plan = planRuns(job.polygon, input, effective);
+  effective.segments_flattened = static_cast<std::uint64_t>(job.polygon.segs.size());
+  const std::uint64_t pixels = std::uint64_t{job.extent.width} * std::uint64_t{job.extent.height};
+  effective.work = pixels * effective.segments_flattened * 2;
+  RunSampler sampler(job.polygon, plan);
+  if (request.kind == GlyphRasterKind::psdf) {
+    fillSingle(bitmap, job.extent, job.map, [&](const Vec &p) {
+      const Sample sample = sampler.sample(p);
+      const std::size_t run = sampler.nearestRun(colour_white);
+      return run == no_index ? trueSigned(sample, job.non_zero, true) : sampler.signedOf(run, p);
+    });
+    return {};
+  }
+  const Surface surface = fillSurface(sampler, SurfaceJob{job.extent, job.map, job.non_zero,
+                                                          request.kind == GlyphRasterKind::mtsdf});
+  packSurface(surface, bitmap);
+  return {};
+}
 
 terreate::Result<FieldResult> generate(const FieldRequest &request) {
   const auto quantized = checkRequest(request);
@@ -615,28 +1462,25 @@ terreate::Result<FieldResult> generate(const FieldRequest &request) {
   extent.left = left;
   extent.top = top;
 
-  // The work, before anything is allocated.
+  // The work, before anything is allocated. A run kind may triple the chords of a contour with
+  // one corner and fewer than 3 chords (at most 4 more chords per contour).
+  const bool run_kind = isRunKind(request.kind);
   const FlattenPolicy policy{static_cast<double>(request.flatten_tolerance_px),
                              limits.max_segments_per_curve};
-  const std::uint64_t bound = countSegments(outline, scale, policy, result.effective);
+  std::uint64_t bound = countSegments(outline, scale, policy, result.effective);
+  const std::uint64_t contours = outline.contours.size();
+  if (run_kind)
+    bound += 4 * contours;
   if (bound > (std::uint64_t{1} << 32U))
     return fail(FieldError::work_limit_exceeded, "the outline has too many flattened segments");
-  if (pixels > limits.max_work / bound)
-    return fail(FieldError::work_limit_exceeded,
-                "pixels (" + str(pixels) + ") times flattened segments (up to " + str(bound) +
-                    ") is above max_work " + str(limits.max_work));
-  if ((bound * (bound - 1)) / 2 > limits.max_work)
-    return fail(FieldError::work_limit_exceeded,
-                "the segment pairs of the overlap check are above max_work " +
-                    str(limits.max_work));
+  if (auto work = checkWork(limits, WorkShape{pixels, bound, run_kind ? 2U : 1U, contours}); !work)
+    return std::unexpected(work.error());
 
   Polygon polygon;
   polygon.segs.reserve(static_cast<std::size_t>(bound));
   polygon.contour_of.reserve(static_cast<std::size_t>(bound));
   polygon.first.reserve(outline.contours.size() + 1);
-  flatten(outline, scale, policy, polygon);
-  result.effective.segments_flattened = static_cast<std::uint64_t>(polygon.segs.size());
-  result.effective.work = pixels * static_cast<std::uint64_t>(polygon.segs.size());
+  flatten(outline, scale, policy, run_kind, polygon);
 
   if (request.contour_direction == ContourDirection::from_largest_contour) {
     result.effective.contour_direction = largestContourDirection(polygon);
@@ -650,47 +1494,23 @@ terreate::Result<FieldResult> generate(const FieldRequest &request) {
                 "contours overlap (touch or cross) and the overlap policy is reject");
 
   // The pixels.
-  const bool as_float = request.format == PixelFormat::r32f;
-  const std::size_t pixel_bytes = as_float ? sizeof(float) : 1;
-  GlyphBitmap bitmap;
-  bitmap.key = request.key;
-  bitmap.kind = GlyphRasterKind::sdf;
-  bitmap.image.format = request.format;
-  bitmap.image.interpretation = ColorInterpretation::linear;
-  bitmap.image.alpha = AlphaMode::none;
-  bitmap.image.extent = ImageExtent{extent.width, extent.height, 1};
-  bitmap.image.array_layers = 1;
-  bitmap.image.mip_levels = 1;
-  auto layout = packedLayout(request.format, bitmap.image.extent, 1, 1);
-  if (!layout)
-    return std::unexpected(layout.error());
-  bitmap.image.subresources = std::move(layout->subresources);
-  bitmap.image.data.assign(layout->byte_size, std::byte{0});
+  auto made = makeBitmap(request, extent);
+  if (!made)
+    return std::unexpected(made.error());
+  GlyphBitmap bitmap = std::move(*made);
   const ValueMap map{static_cast<double>(request.edge_value),
                      2.0 * static_cast<double>(request.range_px)};
   const bool non_zero = outline.fill_rule == OutlineFillRule::non_zero;
-  std::size_t at = 0;
-  for (std::uint32_t row = 0; row < extent.height; ++row) {
-    for (std::uint32_t col = 0; col < extent.width; ++col) {
-      const Vec p{extent.left + static_cast<double>(col) + 0.5,
-                  extent.top + static_cast<double>(row) + 0.5};
-      const Sample sample = sampleAt(polygon.segs, p);
-      const double distance = std::sqrt(sample.distance_squared);
-      double signed_distance = distance;
-      if (request.is_signed) {
-        const bool inside = non_zero ? sample.winding != 0 : (sample.crossings % 2U) != 0;
-        signed_distance = inside ? distance : -distance;
-      }
-      const double value = map.apply(signed_distance);
-      if (as_float) {
-        const auto single = static_cast<float>(value);
-        std::memcpy(bitmap.image.data.data() + at, &single, sizeof(float));
-      } else {
-        bitmap.image.data[at] =
-            static_cast<std::byte>(static_cast<std::uint8_t>(std::floor(value * 255.0 + 0.5)));
-      }
-      at += pixel_bytes;
-    }
+  if (run_kind) {
+    const RunKindJob job{polygon, request, map, extent, scale, non_zero};
+    if (auto filled = fillRunKind(job, bitmap, result.effective); !filled)
+      return std::unexpected(filled.error());
+  } else {
+    result.effective.segments_flattened = static_cast<std::uint64_t>(polygon.segs.size());
+    result.effective.work = pixels * result.effective.segments_flattened;
+    fillSingle(bitmap, extent, map, [&](const Vec &p) {
+      return trueSigned(sampleAt(polygon.segs, p), non_zero, request.is_signed);
+    });
   }
   bitmap.bearing_x_px = static_cast<std::int32_t>(extent.left);
   bitmap.bearing_y_px = static_cast<std::int32_t>(extent.top);

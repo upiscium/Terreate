@@ -8,6 +8,22 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph distance fields, part 3a: `psdf`, `msdf`, `mtsdf` (#343; refs #203)**: `generateGlyphField` now generates the pseudo-distance field `psdf`
+  (`r8`, `r32f`), the multi-channel field `msdf` (`rgb8`, `rgba8`, `rgba32f`) and `mtsdf` (`rgba8`, `rgba32f`; alpha is the true `sdf` value) instead of
+  rejecting them. Corners are found from the exact integer control points (a turn above `FieldRequest::corner_turn_rad`, or 90 degrees or more), runs
+  between corners get one of cyan/magenta/yellow by `EdgeColoring::simple` (deterministic SplitMix64 from `edge_color_seed`; adjacent runs always differ;
+  a contour with one corner is split in three runs `[X, white, Y]`; a contour without a corner is one white run, so `msdf` equals `sdf` there), and a
+  per-contour fill-rule probe decides which side of every contour is material, so the declared `ContourDirection` changes no byte unless an accepted
+  overlap makes the probe ambiguous. API (append-only, existing designated initializers keep working): `FieldRequest::corner_turn_rad` (a turn angle in
+  `(0, pi/2]`; 0 for `sdf`), `edge_coloring`, `edge_color_seed`, `error_correction` (`ErrorCorrection::none` only; part 3b adds the corrections), and
+  `FieldEffective::corner_sin2`, `corners`, `runs`, `teardrops`, `contour_sign_fallbacks` and the three `texels_*` counters (0 until 3b). The produced
+  `GlyphBitmap::kind` is now the requested kind. Work is `pixels x segments x w` with `w = 2` for the new kinds. `sdf` output is byte-identical to before
+  (its golden hashes are unchanged); `FieldError::unsupported_kind` stays but is no longer returned. Tests: `asset.glyph_field` (validation matrix,
+  analytic corner reconstruction, per-edge and dense references, colour rules read back from the pixels, direction and overlap, a 4x reconstruction test,
+  six golden hashes) and `adapter.asset_freetype_field` (the median of the `mtsdf` of A and D against the FreeType coverage). **Not covered: error
+  correction (part 3b; interpolation speckles can occur until then), ink-trap or distance-based colouring, distant same-colour clashes of `simple`,
+  correct RGB under overlapping contours, zero-area contours.**
+
 - **Glyph distance fields, part 1: contract and the true SDF (#343; refs #203)**: `<terreate/asset/glyph_field.hpp>` with the stateless,
   thread-safe `generateGlyphField(FieldRequest) -> Result<FieldResult>` (CPU-only, dependency free; #343 is re-scoped from "optional
   adapter" to a generator inside Asset, and a later msdfgen adapter may reuse the same request and result types). Every policy member of the
