@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph atlas on the GPU, part 2 of #344: the atlas becomes one array image (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains `<terreate/integration/asset_graphics/glyph_atlas_upload.hpp>` and
+  `glyph_atlas_upload_convenience.hpp` (see `docs/architecture/asset_graphics_glyph.md`). `planGlyphAtlasUpload` (CPU only) concatenates the pages layer-major into ONE 2D array image (always an
+  array, also for one page, no mips) on top of `planImageUpload`, maps every legal kind x format to a Vulkan format (`R8_UNORM`, `R32_SFLOAT`, `R8G8B8A8_UNORM`, `R32G32B32A32_SFLOAT`; `color_bgra` as
+  `R8G8B8A8_UNORM` or `_SRGB` with an R/B swapped view), expands `rgb8` msdf pages to rgba8 with alpha 255 (`Rgb8Policy`, explicit: `expand_to_rgba8` or `reject`), and states `GlyphAtlasParams`
+  (`px_range`, `edge_value`, `bake_em`, page size and count, `signed_field`, `premultiplied`); unsigned distance fields and atlases without pixels are named errors. `createGlyphAtlasImage`,
+  `glyphAtlasUploadItems`, `recordGlyphAtlasUploadTransition`, `glyphAtlasViewDescription` (e2DArray), `glyphAtlasSamplerDescription` (linear, clamp, no mips), `checkGlyphAtlasSupport` and
+  `checkGlyphAtlasLimits` follow the explicit steps; `submitGlyphAtlasUpload`, `uploadGlyphAtlasBlocking` and the move-only `GlyphAtlasGpu` (Image, ImageView, Sampler, params) are the
+  convenience. Errors are `GlyphAtlasUploadError` (category `terreate.integration.asset_graphics.glyph_atlas_upload`). Tests: `integration.asset_graphics.glyph_atlas_plan` (CPU) and
+  `integration.asset_graphics.glyph_atlas_upload` (GPU readback of every supported format). **Not covered: the shader, pipeline and draw helper (part 3), the example (part 4), dynamic atlas
+  growth, real-hardware verification (#539).**
 - **Glyph quads, part 1 of #344: CPU glyph index and instance data (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains two headers that include no Vulkan,
   `<terreate/integration/asset_graphics/glyph_placement.hpp>` and `glyph_index.hpp` (see `docs/architecture/asset_graphics_glyph.md`). `GlyphPlacement` is an already
   shaped glyph (`asset::GlyphKey`, pen origin on the baseline in pixels, y down, draw size `em_pixels`, an unconverted RGBA colour); `GlyphIndex::build(atlas,
