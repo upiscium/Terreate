@@ -176,8 +176,9 @@ enum class GlyphAtlasUploadError : std::uint8_t {
   /// A plan is not self-consistent, or the `Image`, the `ImageView` parent or the format
   /// properties are not those of the plan.
   plan_mismatch,
-  /// A size does not fit its type (a total byte count above `std::size_t`, or a row beyond the
-  /// Vulkan limit). Defensive: unreachable through a validated atlas on a 64-bit platform.
+  /// A size does not fit its type (a total byte count above `std::size_t`, or `2 * df.range_px`
+  /// beyond float). Defensive: unreachable through a validated atlas on a 64-bit platform. A row
+  /// beyond the Vulkan limit is the `ImageUploadError::size_overflow` of the image plan.
   size_overflow,
   /// A description holds a value that is not defined: `rgb8` or `layout_transition` is not an
   /// enumerator, `consumer_stages` is empty with a transition, or `uv_inset_texels` is not valid

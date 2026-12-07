@@ -575,7 +575,11 @@ void limitChecks() {
   limits.maxImageArrayLayers = 1;
   check(hasError(ag::checkGlyphAtlasLimits(plan, limits),
                  ag::GlyphAtlasUploadError::array_layers_exceeded),
-        "the layer limit is checked after the dimension");
+        "the layer limit is checked when the dimension fits");
+  limits.maxImageDimension2D = 1;
+  check(hasError(ag::checkGlyphAtlasLimits(plan, limits),
+                 ag::GlyphAtlasUploadError::image_dimension_exceeded),
+        "the dimension is checked before the layers");
 }
 
 } // namespace

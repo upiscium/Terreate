@@ -1,11 +1,12 @@
 # Glyph quads and the glyph atlas: from placed glyphs to the GPU (#344, parts 1 and 2)
 
-This page describes the CPU-only first part of the Font Asset to Graphics glyph rendering of #344
-(parent #203), in `Terreate::IntegrationAssetGraphics`. It turns an `asset::GlyphAtlas` and a list of
-already shaped glyph placements into a vector of fixed-layout instance records. It is the data a later
-part uploads and draws; it creates no Vulkan object, records no command and needs no device.
+This page describes the Font Asset to Graphics glyph rendering of #344 (parent #203), in
+`Terreate::IntegrationAssetGraphics`. Part 1 (everything up to "The GPU atlas") is CPU-only: it turns an
+`asset::GlyphAtlas` and a list of already shaped glyph placements into a vector of fixed-layout
+instance records, creates no Vulkan object, records no command and needs no device. Part 2 ("The GPU
+atlas") uploads the atlas as an image.
 
-Headers (no Vulkan include in either):
+Part 1 headers (no Vulkan include in either):
 
 - `<terreate/integration/asset_graphics/glyph_placement.hpp>`: `GlyphPlacement`, the policies,
   `GlyphQuadOptions`, `GlyphBuildReport` and the errors (`GlyphInstanceError`).

@@ -105,8 +105,8 @@ struct GlyphAtlasGpu {
 /// value early is a contract violation that nothing tracks.
 struct GlyphAtlasUploadSubmission {
   /// What was planned (the effective state: format, swizzle, params, layouts). Owns the pixels
-  /// the staging was filled from; the application may drop them after the call by clearing
-  /// `plan.pixels`.
+  /// the staging was filled from: once the staging is prepared, `plan.pixels.data` may be cleared
+  /// to free the memory, but the plan is then no longer valid input for the explicit steps.
   GlyphAtlasUploadPlan plan;
   /// The image, view and sampler.
   GlyphAtlasGpu atlas;

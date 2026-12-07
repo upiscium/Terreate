@@ -194,6 +194,15 @@ std::string planProblem(const GlyphAtlasUploadPlan &plan) {
     return "the view swizzle is not the one the atlas kind implies";
   if (plan.source_was_rgb8 && plan.kind != asset::GlyphRasterKind::msdf)
     return "source_was_rgb8 is set for an atlas that is not msdf";
+  if (isDistanceFieldKind(plan.kind)) {
+    const auto &p = plan.params;
+    if (!p.signed_field || !(p.px_range > 0.0F) || !std::isfinite(p.px_range) ||
+        !std::isfinite(p.edge_value) || !(p.bake_em > 0.0F) || !std::isfinite(p.bake_em))
+      return "the distance field parameters are not those of a signed field";
+  } else if (plan.params.signed_field || plan.params.px_range != 0.0F ||
+             plan.params.edge_value != 0.0F) {
+    return "a coverage or colour atlas has distance field parameters";
+  }
   if (plan.params.premultiplied != (plan.kind == asset::GlyphRasterKind::color_bgra &&
                                     pixels.alpha == asset::AlphaMode::premultiplied))
     return "params.premultiplied is not the alpha mode of the pixels";
