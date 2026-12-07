@@ -8,6 +8,19 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Glyph quads, part 1 of #344: CPU glyph index and instance data (refs #344, #203)**: `Terreate::IntegrationAssetGraphics` gains two headers that include no Vulkan,
+  `<terreate/integration/asset_graphics/glyph_placement.hpp>` and `glyph_index.hpp` (see `docs/architecture/asset_graphics_glyph.md`). `GlyphPlacement` is an already
+  shaped glyph (`asset::GlyphKey`, pen origin on the baseline in pixels, y down, draw size `em_pixels`, an unconverted RGBA colour); `GlyphIndex::build(atlas,
+  uv_inset_texels)` validates an `asset::GlyphAtlas` and owns a `RasterKey` lookup with the UV derived once (`uvFromRect`); `buildGlyphInstances` APPENDS 40-byte
+  `GlyphInstance` records (position, size, uv, colour, page; layout fixed by static assertions) and leaves `out` unchanged on failure. Distance-field atlases are
+  drawn at any size from the bake entry (`k = em / df.em_pixels`); coverage atlases need the exact size (`CoverageScalePolicy::exact`) or opt in to scaling
+  (`scale`). The quad is the entry's content rectangle placed at `pen + bearings` (binary64, one rounding to float, `pixel_snap` optional). `GlyphQuadOptions` has
+  no default (missing-glyph policy `error`/`skip`/`use_notdef`, scale policy, snap, blank glyphs); `screenPxRange(df, draw_em)` is `2 * range_px * draw_em /
+  df.em_pixels`. Errors are `GlyphInstanceError` (category `terreate.integration.asset_graphics.glyph_instance`). Tests: `integration.asset_graphics.glyph_instances`
+  (CPU only: hand-computed quads for k = 1, 0.5, 1.5 and 2, the policies, the error values, append and rollback, pages, a golden hash) and
+  `integration.asset_graphics.glyph_freetype` (with the FreeType Adapter: the quad is exactly the bitmap's pixel box). **Not covered: the GPU atlas upload, the
+  pipeline, the shader and the draw helper, the example (later parts of #344), shaping (#301).**
+
 - **Glyph distance fields, part 3b: error correction of `msdf` and `mtsdf` (#343; refs #203; completes the scope of #343)**: `ErrorCorrection` gains
   `sign_fallback` and `interpolation_clash` (append-only; valid for `msdf` and `mtsdf` only, `sdf` and `psdf` still require 0, any other value is
   `invalid_option`). Both run on the float working surface and replace the three colour channels of a texel by the TRUE signed distance of that texel,

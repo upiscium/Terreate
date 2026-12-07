@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -303,6 +303,12 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics compressed_image_upload_convenience header")
+    endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/glyph_placement.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Asset-Graphics glyph_placement header")
+    endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/glyph_index.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Asset-Graphics glyph_index header")
     endif()
   elseif(EXISTS "${_prefix}/include/terreate/integration/asset_graphics")
     message(FATAL_ERROR "${name} install has Asset-Graphics headers without both dependencies")
@@ -2410,6 +2416,8 @@ terreate_build_consumer(integration_runtime "${all_components_PREFIX}"
 set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/compressed_image_upload.hpp>
 #include <terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp>
+#include <terreate/integration/asset_graphics/glyph_index.hpp>
+#include <terreate/integration/asset_graphics/glyph_placement.hpp>
 #include <terreate/integration/asset_graphics/image_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
@@ -2418,6 +2426,7 @@ set(_asset_graphics_source [=[
 #include <terreate/asset/primitives.hpp>
 
 #include <cstdio>
+#include <vector>
 
 int main() {
   namespace asset = terreate::asset;
@@ -2506,6 +2515,37 @@ int main() {
   auto *const upload_compressed_blocking = &ag::uploadCompressedImageBlocking;
   if (submit_compressed == nullptr || upload_compressed_blocking == nullptr)
     return 14;
+  // #344 part 1: glyph quads are CPU only (an atlas without pixels is enough to index and place).
+  asset::GlyphAtlas glyph_atlas;
+  glyph_atlas.page_extent = {16, 16};
+  asset::GlyphAtlasEntry glyph_entry;
+  glyph_entry.raster = {{asset::FontId{1}, asset::GlyphId{2}}, asset::GlyphRasterKind::coverage, 1024};
+  glyph_entry.rect = {0, 0, 8, 8};
+  glyph_entry.content = {0, 0, 8, 8};
+  glyph_entry.bearing_x_px = 1;
+  glyph_entry.bearing_y_px = -8;
+  glyph_atlas.entries.push_back(glyph_entry);
+  const auto glyph_index = ag::GlyphIndex::build(glyph_atlas, 0.0F);
+  if (!glyph_index || glyph_index->size() != 1) return 15;
+  ag::GlyphPlacement placement;
+  placement.glyph = glyph_entry.raster.glyph;
+  placement.x = 10.0F;
+  placement.y = 20.0F;
+  placement.em_pixels = 16.0F;
+  const std::vector<ag::GlyphPlacement> placements{placement};
+  const ag::GlyphQuadOptions quad_options{ag::MissingGlyphPolicy::error,
+                                          ag::CoverageScalePolicy::exact, false, {}};
+  std::vector<ag::GlyphInstance> glyph_instances;
+  const auto glyph_report =
+      ag::buildGlyphInstances(*glyph_index, placements, quad_options, glyph_instances);
+  if (!glyph_report || glyph_report->emitted != 1 || glyph_instances.size() != 1 ||
+      glyph_instances[0].position[0] != 11.0F || glyph_instances[0].position[1] != 12.0F ||
+      glyph_instances[0].size[0] != 8.0F || sizeof(ag::GlyphInstance) != 40)
+    return 16;
+  const asset::DistanceFieldInfo glyph_field{
+      .range_px = 4.0F, .em_pixels = 16.0F, .is_signed = true, .edge_value = 0.5F, .pad_px = 1};
+  const auto px_range = ag::screenPxRange(glyph_field, 32.0F);
+  if (!px_range || *px_range != 16.0F) return 17;
   std::puts("package.asset_graphics: plan=PASS");
   return 0;
 }
