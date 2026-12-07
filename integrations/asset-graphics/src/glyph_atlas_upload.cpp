@@ -302,14 +302,15 @@ auto planGlyphAtlasUpload(const asset::GlyphAtlas &atlas,
   plan.params.page_w = static_cast<float>(atlas.page_extent.width);
   plan.params.page_h = static_cast<float>(atlas.page_extent.height);
   plan.params.page_count = static_cast<std::uint32_t>(atlas.pages.size());
-  if (isDistanceFieldKind(atlas.kind)) {
-    const double range = 2.0 * static_cast<double>(atlas.df->range_px);
+  if (isDistanceFieldKind(atlas.kind) && atlas.df) {
+    const asset::DistanceFieldInfo &field = *atlas.df;
+    const double range = 2.0 * static_cast<double>(field.range_px);
     if (!(range <= static_cast<double>(FLT_MAX)))
       return std::unexpected(fail(GlyphAtlasUploadError::size_overflow, operation,
                                   "2 * df.range_px does not fit a float"));
     plan.params.px_range = static_cast<float>(range);
-    plan.params.edge_value = atlas.df->edge_value;
-    plan.params.bake_em = atlas.df->em_pixels;
+    plan.params.edge_value = field.edge_value;
+    plan.params.bake_em = field.em_pixels;
     plan.params.signed_field = true;
   } else if (!atlas.entries.empty()) {
     const auto size = atlas.entries.front().raster.em_q6;
