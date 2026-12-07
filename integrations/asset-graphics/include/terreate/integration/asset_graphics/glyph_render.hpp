@@ -60,7 +60,8 @@ enum class GlyphRenderError : std::uint8_t {
   instance_buffer_usage,
   /// The instance offset is not a multiple of 4 (the alignment of every attribute's component).
   misaligned_instance_offset,
-  /// The pipeline's vertex input is not the one of `glyphVertexLayout`.
+  /// The pipeline's vertex input is not the one of `glyphVertexLayout`, or its topology is not a
+  /// strip.
   pipeline_vertex_input_mismatch,
   /// A size does not fit its type.
   size_overflow,

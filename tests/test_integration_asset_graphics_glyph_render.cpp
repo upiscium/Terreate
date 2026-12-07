@@ -52,8 +52,8 @@ gk::Context context{test_name, 0};
 // lavapipe 0 for 1:1 coverage, 1 for colour, 3 for fields at k = 0.5 and 1, 8 for fields at k = 2
 // (consistent with 8-bit filtering inside lavapipe: the opacity ramp multiplies a one-LSB
 // filtering difference by screenPxRange = 16 at k = 2). The thresholds keep a margin over the
-// worst measurement; the means (at most 0.05) have a much larger one. Real-hardware verification
-// across vendors is #539.
+// worst measurement; the means (about 0.1 at most) have a much larger one. Real-hardware
+// verification across vendors is #539.
 //   exact_*: the 1:1 coverage case (texel centres, no filtering).
 //   color_*: colour glyphs (bilinear, no ramp).
 //   field_*: sdf, msdf, mtsdf and everything else drawn through the distance ramp.
@@ -168,10 +168,10 @@ void structural(Rig &rig, const AtlasCase &atlas_case, float k, const Image8 &pi
   context.check(gk::pixelAt(pixels, 60, 60) == clear, name + ": the exterior pixel is untouched");
   const auto centre = static_cast<std::uint32_t>(2.0F + (14.0F * k));
   const Rgba8 got = gk::pixelAt(pixels, centre, centre);
-  Rgba8 want{colour[0], colour[1], colour[2], 255};
+  Rgba8 want{colour[0], colour[1], colour[2], colour[3]};
   if (atlas_case.spec.kind == asset::GlyphRasterKind::color_bgra) {
     if (k != 1.0F) {
-      context.check(got[3] >= 254,
+      context.check(got[3] + 1 >= colour[3],
                     name + ": the interior of the colour glyph is opaque " + text(got));
       return;
     }
@@ -200,7 +200,7 @@ void runAtlasCase(Rig &rig, const AtlasCase &atlas_case, ag::CoverageScalePolicy
     const auto pixels =
         runScene(rig, scene, std::string(atlas_case.name) + "-k" + std::to_string(k), limits);
     if (pixels)
-      structural(rig, atlas_case, k, *pixels, {colour[0], colour[1], colour[2], 255});
+      structural(rig, atlas_case, k, *pixels, colour);
   }
 }
 
@@ -411,6 +411,25 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   runAtlasCase(
       rig, {"color-premultiplied", {GlyphRasterKind::color_bgra, AlphaMode::premultiplied}, centre},
       ag::CoverageScalePolicy::scale, scales, white);
+  // Tinted, half transparent colour glyphs: out = texel * colour.rgb * colour.a, alpha texel.a *
+  // colour.a (R = 128 * 1 * 0.502, G = 128 * 0.627 * 0.502, B = 168 * 0.125 * 0.502, A = 128).
+  constexpr std::array<std::uint8_t, 4> tint{255, 160, 32, 128};
+  const Rgba8 tinted_centre{64, 40, 11, 128};
+  runAtlasCase(
+      rig,
+      {"color-straight-tint", {GlyphRasterKind::color_bgra, AlphaMode::straight}, tinted_centre},
+      ag::CoverageScalePolicy::scale, scales, tint);
+  runAtlasCase(rig,
+               {"color-premultiplied-tint",
+                {GlyphRasterKind::color_bgra, AlphaMode::premultiplied},
+                tinted_centre},
+               ag::CoverageScalePolicy::scale, scales, tint);
+  // Non-square pages (32 x 64): page_w and page_h differ, so a swapped pair or a wrong uv axis
+  // shows in the ramp width and the sampling.
+  runAtlasCase(rig, {"sdf-tall", {GlyphRasterKind::sdf, {}, 64}, {}},
+               ag::CoverageScalePolicy::exact, scales, orange);
+  runAtlasCase(rig, {"msdf-tall", {GlyphRasterKind::msdf, {}, 64}, {}},
+               ag::CoverageScalePolicy::exact, scales, orange);
   blendingCase(rig);
   drawArgumentsCase(rig);
   dynamicTextCase(rig);

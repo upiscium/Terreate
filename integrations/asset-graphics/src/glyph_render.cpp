@@ -227,9 +227,12 @@ auto validateGlyphDraw(const GlyphDrawParams &params) -> terreate::Result<void> 
     return std::unexpected(layout.error());
   const auto &effective = pipeline_configuration->effective;
   if (!std::ranges::equal(effective.vertex_bindings, layout->bindings()) ||
-      !std::ranges::equal(effective.vertex_attributes, layout->attributes()))
-    return std::unexpected(fail(GlyphRenderError::pipeline_vertex_input_mismatch, operation,
-                                "build the pipeline from glyphPipelineDescription"));
+      !std::ranges::equal(effective.vertex_attributes, layout->attributes()) ||
+      effective.topology != vk::PrimitiveTopology::eTriangleStrip)
+    return std::unexpected(
+        fail(GlyphRenderError::pipeline_vertex_input_mismatch, operation,
+             "the vertex input or topology is not the glyph one: build the pipeline from "
+             "glyphPipelineDescription"));
   return {};
 }
 

@@ -134,6 +134,7 @@ inline std::uint8_t coverageByte(float distance) { return toByte(0.5F + distance
 struct AtlasSpec {
   asset::GlyphRasterKind kind = asset::GlyphRasterKind::sdf;
   asset::AlphaMode alpha = asset::AlphaMode::none; // color_bgra only
+  std::uint32_t page_height = page_extent;         // a taller page makes the page non-square
 };
 
 /// The semantic colour (R, G, B) of texel (x, y) of the colour glyphs: every channel differs, so
@@ -201,9 +202,9 @@ inline asset::ImageData makePage(const AtlasSpec &spec, Shape shape) {
   page.interpretation = asset::ColorInterpretation::linear;
   page.alpha =
       spec.kind == asset::GlyphRasterKind::color_bgra ? spec.alpha : asset::AlphaMode::none;
-  page.extent = {page_extent, page_extent, 1};
+  page.extent = {page_extent, spec.page_height, 1};
   const std::size_t pitch = page_extent * texel;
-  page.data.assign(pitch * page_extent, std::byte{0});
+  page.data.assign(pitch * spec.page_height, std::byte{0});
   for (std::uint32_t y = 0; y < content_extent; ++y) {
     for (std::uint32_t x = 0; x < content_extent; ++x) {
       const auto value = texelOf(spec, shape, x, y);
@@ -211,14 +212,14 @@ inline asset::ImageData makePage(const AtlasSpec &spec, Shape shape) {
     }
   }
   // Outside the content the page holds "far outside" (0) for fields and transparent texels.
-  page.subresources.push_back({0, 0, 0, pitch, pitch * page_extent});
+  page.subresources.push_back({0, 0, 0, pitch, pitch * spec.page_height});
   return page;
 }
 
 inline asset::GlyphAtlas makeAtlas(const AtlasSpec &spec) {
   asset::GlyphAtlas atlas;
   atlas.kind = spec.kind;
-  atlas.page_extent = {page_extent, page_extent};
+  atlas.page_extent = {page_extent, spec.page_height};
   if (asset::isDistanceFieldKind(spec.kind)) {
     atlas.df = asset::DistanceFieldInfo{.range_px = range_px,
                                         .em_pixels = bake_em,
@@ -231,7 +232,7 @@ inline asset::GlyphAtlas makeAtlas(const AtlasSpec &spec) {
     atlas.pages.push_back(makePage(spec, shapes[page]));
     asset::GlyphAtlasEntry entry;
     entry.raster = {glyphKey(page + 1), spec.kind, em_q6};
-    entry.rect = {0, 0, page_extent, page_extent};
+    entry.rect = {0, 0, page_extent, spec.page_height};
     entry.content = {content_origin, content_origin, content_extent, content_extent};
     entry.page = page;
     entry.bearing_x_px = 0;

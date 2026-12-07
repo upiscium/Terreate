@@ -2604,7 +2604,8 @@ int main() {
   if (no_glyph_pipeline ||
       no_glyph_pipeline.error().code() != make_error_code(ag::GlyphRenderError::invalid_request))
     return 23;
-  if (ag::validateGlyphDraw({}).error().code() !=
+  const auto no_glyph_draw = ag::validateGlyphDraw({});
+  if (no_glyph_draw || no_glyph_draw.error().code() !=
       make_error_code(ag::GlyphRenderError::null_resource))
     return 24;
   std::puts("package.asset_graphics: plan=PASS");

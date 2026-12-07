@@ -414,7 +414,7 @@ it runs `validateGlyphDraw`: non-null and valid resources (`null_resource`), a f
 (`invalid_viewport`), usable atlas numbers (`invalid_atlas_params`), `eVertexBuffer` usage
 (`instance_buffer_usage`), an offset multiple of 4 (`misaligned_instance_offset`),
 `offset + instance_count * 40 <= buffer size` without overflow (`instance_range_out_of_bounds`) and the pipeline's
-effective vertex input equal to `glyphVertexLayout()` (`pipeline_vertex_input_mismatch`). An `instance_count` of 0
+effective vertex input equal to `glyphVertexLayout()` and its topology `TRIANGLE_STRIP` (`pipeline_vertex_input_mismatch`; blend state and the rest are not checked). An `instance_count` of 0
 records nothing and succeeds. `validateGlyphInstanceRange` is the pure part (usable without a device).
 
 It owns nothing and keeps no state. It never begins or ends rendering, sets no viewport or scissor, records no
@@ -452,7 +452,7 @@ The SPIR-V is made offline and embedded in the private source `integrations/asse
 nix develop --command integrations/asset-graphics/shaders/make_glyph_spirv.sh
 ```
 
-which runs `glslangValidator -V -g0 --target-env vulkan1.3` once per variant (`-S vert`, and `-S frag -DGLYPH_COVERAGE` /
+The blobs are SPIR-V 1.6 (target `vulkan1.3`, like every other shader of this repository), so a device must accept SPIR-V 1.6 (Vulkan 1.3). The script runs `glslangValidator -V -g0 --target-env vulkan1.3` once per variant (`-S vert`, and `-S frag -DGLYPH_COVERAGE` /
 `GLYPH_SDF` / `GLYPH_MSDF` / `GLYPH_MTSDF` / `GLYPH_COLOR_BGRA`), validates every blob with
 `spirv-val --target-env vulkan1.3` and writes the file with the tool versions and the SHA-256 of `glyph.vert` and
 `glyph.frag` in its header comment (this repository's blobs: glslang 16.3.0, SPIRV-Tools v2026.2). A different glslang
@@ -504,7 +504,7 @@ colour format, a zero count for a buffer description), `null_resource`, `invalid
 | NVIDIA GeForce RTX 4080 (max) | 0 | 1 / 1 / 1 | 1 / 1 / 1 | 1 | 1 | 0 / 1 / 1 |
 | lavapipe (LLVM 21.1.8, max) | 0 | 3 / 1 / 8 | 1 / 0 / 1 | 1 | 3 | 0 / 0 / 4 |
 
-The means are at most 0.11 in every case (NVIDIA at most 0.04). Thresholds: 1:1 coverage max 1, colour glyphs max 3,
+The means are at most 0.11 in every case (NVIDIA at most 0.04; the table above is from the first run, re-measured values are in the test output). Thresholds: 1:1 coverage max 1, colour glyphs max 3,
 everything drawn through the distance ramp max 12, mean 0.25. The distance ramp multiplies a one-LSB texture
 filtering difference by `screenPxRange` (4, 8 and 16 at k = 0.5, 1 and 2), which is why the difference of lavapipe, which
 appears to filter 8-bit texels at low precision, grows with the draw scale and the threshold for fields is wider
