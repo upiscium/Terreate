@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324), font and glyph data contracts (#342)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324), image-based lighting (#290), font and glyph data contracts (#342)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -1021,7 +1021,7 @@ and `options.limits` before anything is allocated (`DecodeError::dimension_excee
 `ImageDataError::size_overflow`; `output_too_large`.
 
 **Not part of this function: environment filtering.** Radiance, irradiance and prefiltered-specular filtering of an environment
-(IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* implemented here; they are the subject of #290. These
+(IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* part of the cubemap conversion; they are the subject of #290 and live in [Image-based lighting (#290)](#image-based-lighting-290) (`ibl_sh.hpp`: the diffuse irradiance is implemented, the specular prefilter follows). These
 functions only change the representation of an environment: layout, projection and resolution.
 
 **Determinism.** Same rules as [resize](#determinism-of-the-cpu-baseline): binary64, fixed order, **no libm transcendental
@@ -1036,6 +1036,85 @@ rotation of the vertical cross, unused cells, round trips for four formats and a
 every layout and shape error, the panorama mapping against hand-computed pixels and an `atan2` oracle, bilinear sampling with wrap-around and pole
 clamping by hand, the hand-computed use of the neighbour table, the seam and smooth-function measurements above, round trips, cube arrays and
 panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit, the golden hashes, and that the input is not changed.
+
+## Image-based lighting (#290)
+
+#290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan is delivered in steps; only the finished ones have a section below:
+
+| Step | Content | State |
+| --- | --- | --- |
+| 1 | Diffuse irradiance as 9 spherical harmonics coefficients (`ibl_sh.hpp`, below) | implemented |
+| 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`) | in its own change |
+| 3 | The prefiltered specular environment (roughness mip chain of a cube) | planned |
+| 4 | `IblData`: the environment, its irradiance and its LUT as one value, and the upload of the cube through the existing image upload | planned |
+| 5 | An example | planned |
+
+**What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
+
+The failures of this family are `IblError` (`ibl_error.hpp`, category `terreate.asset.ibl`, values from 1, new values appended at the end). Failures of an input image are the `ImageDataError` of `validate`; a size above the `DecodeLimits` is `DecodeError::dimension_exceeded` / `pixel_count_exceeded`, both unchanged.
+
+### Diffuse irradiance: spherical harmonics (SH9)
+
+`<terreate/asset/ibl_sh.hpp>`. A diffuse (Lambertian) surface sees the environment only through a very smooth function of its normal, which nine numbers per colour channel (spherical harmonics of bands 0 to 2) reproduce to a few percent (Ramamoorthi and Hanrahan, "An Efficient Representation for Irradiance Environment Maps", 2001). Three steps, each its own function so that radiance and irradiance cannot be confused:
+
+```cpp
+#include <terreate/asset/ibl_sh.hpp>
+
+namespace asset = terreate::asset;
+
+// environment: an rgba32f, linear, six-layer cube (for example from equirectangularToCube).
+// The clamp decision and the limits are explicit: std::nullopt = no clamp.
+auto radiance = terreate::unwrap(asset::projectRadianceSh9(
+    environment, asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{})));
+auto irradiance = asset::convolveCosineSh9(radiance);
+// The irradiance E(n) for a unit or non-unit normal n:
+auto e = terreate::unwrap(asset::evaluateSh9(irradiance, {nx, ny, nz}));
+// Lambertian outgoing radiance: albedo / pi * E.
+```
+
+**Basis, ordering and sign.** `Sh9Coefficients::rgb[k][c]` holds coefficient `k` of channel `c`, with the real basis functions of the unit direction `(x, y, z)`:
+
+| `k` | name | function | constant |
+| --- | --- | --- | --- |
+| 0 | L00 | `c0` | `c0 = 1 / (2 sqrt(pi))` = 0.282095 |
+| 1 | L1-1 | `c1 y` | `c1 = sqrt(3) / (2 sqrt(pi))` = 0.488603 |
+| 2 | L10 | `c1 z` | |
+| 3 | L11 | `c1 x` | |
+| 4 | L2-2 | `c2 x y` | `c2 = sqrt(15) / (2 sqrt(pi))` = 1.092548 |
+| 5 | L2-1 | `c2 y z` | |
+| 6 | L20 | `c3 (3 z^2 - 1)` | `c3 = sqrt(5) / (4 sqrt(pi))` = 0.315392 |
+| 7 | L21 | `c2 x z` | |
+| 8 | L22 | `c4 (x^2 - y^2)` | `c4 = sqrt(15) / (4 sqrt(pi))` = 0.546274 |
+
+This is the ordering and the sign convention of Ramamoorthi and Hanrahan and of Sloan's "Stupid Spherical Harmonics Tricks": **no Condon-Shortley phase** (every constant is positive, `Y(1,-1) = y`, `Y(1,0) = z`, `Y(1,1) = x`), real functions, orthonormal on the unit sphere. The constants are literals with 17 digits in the source (computed in extended precision); the test compares them with the expressions in `sqrt` and `pi`, and checks orthonormality numerically (`sh9Basis` is also public, for code that wants to evaluate the basis, for example to compare with a shader).
+
+**Direction space.** The functions use the direction space of `cubeDirection` (the [Vulkan cube map convention](#cubemap-conversion-324)): `+X` to the right of the `+Z` face, `+Y` up in the side faces, `+Z` forward, so the frame is left-handed as the cube map faces are. The directions you pass to `evaluateSh9` must be in the SAME space as the cube you projected, i.e. the space in which you would sample that cube map in a shader (the sampling direction of a Vulkan or GLSL `samplerCube`). A renderer with another handedness converts its normal into that space before evaluating (for a mirrored frame that is the negation of one axis: that reflects the function, and the coefficients with an odd power of that axis change sign). Nothing in Asset rotates an environment; a rotation of the environment is the application's rotation of the direction.
+
+**Projection.** `projectRadianceSh9(cube, IrradianceSh9Options)` computes `L_k = integral L(w) Y_k(w) dw` as the sum over every texel of every face, in the fixed order face `+X ... -Z`, row top to bottom, column left to right, accumulated in `binary64`:
+
+    L_k = sum  dOmega(t) * L(t) * Y_k(w(t))
+
+where `w(t)` is the direction of the texel *centre* (`cubeDirection(face, (x + 0.5) / N, (y + 0.5) / N)`, normalized with one `sqrt`) and `L(t)` is the stored RGB value of the texel (a point sample at the centre, not an integral over the texel: the cube map is taken as the function that its texels sample). The result is **radiance** coefficients: a uniform environment `L` gives `L00 = 2 sqrt(pi) L` (that is `L * 3.5449`; with the basis constant `c0`, the function `c0 * L00` is `L` again) and all other coefficients 0.
+
+*Solid angle: exact.* The weight `dOmega(t)` is the exact solid angle of the texel, not the centre approximation `(2/N)^2 / (1 + u^2 + v^2)^(3/2)`: with `F(a, b) = atan2(a b, sqrt(1 + a^2 + b^2))` and the texel edges `a0, a1`, `b0, b1` on `[-1, 1]` (`a_i = (2 i - N) / N`, exact), `dOmega = F(a1, b1) - F(a0, b1) - F(a1, b0) + F(a0, b0)`. The corner terms are shared by neighbouring texels, so the sum over a face telescopes and the sum over the sphere is `4 pi` to rounding: **measured `|sum - 4 pi| = 2.8e-14` (2e-15 relative) for `N = 1, 2, 3, 16, 64`** (the test requires 1e-12), whereas the centre approximation is off by up to 0.38 % per texel at `N = 16` (measured; the largest at the face corners) and does not sum to `4 pi` exactly. `atan2` is the private series of the [cubemap conversion](#cubemap-conversion-324) (no libm). The exact formula subtracts nearly equal numbers: the relative error of one weight is about `1e-16 / dOmega`, about `1e-9` at `N = 4096`, which is far below the other errors there; the weights are recomputed per face with two rows of `N + 1` values of temporary memory (no `N x N` table), which costs one `atan2` per texel and face. `cubeTexelSolidAngle(N, {x, y})` returns the same weight (public, O(1)), for code that needs it (for example the prefilter of step 3).
+
+*Quadrature error.* The sum is a midpoint rule on the cube, so it is exact for a constant, and for the six cube faces' symmetries it gives exactly zero for the odd functions and for `x^2 - y^2`, `3 z^2 - 1` of a uniform environment (measured: all eight other coefficients `< 1e-13`). For a general smooth function the error falls with `1 / N^2`. Measured with the test: the orthonormality (projection of `Y_j` onto `Y_k`, nine by nine) is wrong by `1.6e-3` at `N = 16` and `1.0e-4` at `N = 64`; a linear gradient `a + b y + c x` is exact to the float rounding of the texels (`2e-9` at `N = 64`); a panorama of the same gradient resampled by `equirectangularToCube` (triangle filter, 32 x 32 faces) is within `6e-5` of the analytic coefficients. A step-function environment (the upper hemisphere) is the hard case for SH itself: the test measures the irradiance up/side/down as `3.1417 / 1.5708 / -0.0001` against the exact `pi / pi/2 / 0`, so band-limiting error is visible only for very sharp environments (a sun).
+
+*Input.* `cube` must be ONE cube: depth 1 (a volume is refused by `validate` as `ImageDataError::invalid_layer_count`), **exactly 6 layers** (a cube array is `IblError::invalid_cube`: take the layers of one cube, `cubeToFaces` gives them), square, **format `rgba32f`** (RGB is read; the alpha channel is not read and the alpha mode is ignored, so premultiplied data is used as stored), **interpretation `linear`** (`invalid_interpretation` for `srgb` or `normal_map`; an 8-bit or 16-bit image is `unsupported_format`: convert it first with `convertImage`, which decodes sRGB exactly, and choose the exposure yourself). Only mip level 0 is read. The restriction to `rgba32f` is deliberate: it is the only float format of `ImageData` with three colour components (`r32f` and `rg32f` have fewer, there is no half-float format), so an HDR environment is an `rgba32f` cube and nothing needs guessing. NaN or infinite R, G or B texels are `non_finite_input` (first one in the fixed order; nothing is returned): an infinite texel is not clamped, because a clamp cannot say what it was.
+
+*Clamp policy.* `IrradianceSh9Options` has no default constructor: `IrradianceSh9Options(std::optional<double> clamp, DecodeLimits)`. `std::nullopt` uses the stored values. A value `m` (finite and above 0, otherwise `invalid_option`) replaces **each colour channel** of each texel by `min(channel, m)` before projection; it is per channel and not per luminance, so a clamped texel changes its hue (a very bright warm sun becomes the largest colour that `m` allows per channel), and negative stored values are not changed. Why: a few extremely bright texels (the sun, 1e5 times the sky) dominate the nine coefficients and make the irradiance ring; many pipelines clamp the sun for the diffuse term and add it as a direct light. Asset does not pick `m`: it depends on the unit and exposure of the image. The limits are checked with `checkImageSize` (one face, depth 1: `max_pixels` counts one face, not six) before any texel is read.
+
+**Convolution with the cosine lobe.** `convolveCosineSh9` multiplies band `l` by `A_l`: `A_0 = pi`, `A_1 = 2 pi / 3`, `A_2 = pi / 4`, computed as `pi`, `2 * pi / 3`, `pi / 4` in `binary64`. After it, `evaluateSh9` returns the **irradiance** `E(n) = integral over the hemisphere around n of L(w) max(n . w, 0) dw`; for a uniform environment `L` that is `E = pi L` (test: every one of 26 directions, to `1e-12`). **The library returns `E(n)`, not `E / pi`.** The outgoing radiance of a Lambertian surface with albedo `rho` is `rho / pi * E(n)` (so a white `rho = 1` surface under a uniform environment `L` shows `L`); some engines bake the division by `pi` into the coefficients and so store `E / pi`: here it is the caller's (or the shader's) factor, applied once, and the documentation of a stored array must say which one it holds. `Sh9Coefficients` is the same type before and after the convolution, so the variable name is the only marker; the convolution is not idempotent (applying it twice is a bug, not an error that can be detected).
+
+**Evaluation.** `evaluateSh9(coefficients, direction)` computes `sum_k c_k Y_k(n)` per channel in the order `k = 0 ... 8` with `n = direction / |direction|`. The direction need not be normalized: it is divided by its largest component before the `sqrt`, so vectors of length `1e-300` or `1e300` work (test). The zero vector and any NaN or infinite component are `IblError::invalid_direction`. The result is not clamped: a band-limited irradiance of a very contrasty environment can be slightly negative (the test shows `-1e-4` for the hemisphere).
+
+**Determinism.** Same rules as the [CPU baseline](#determinism-of-the-cpu-baseline): `binary64` `+ - * / sqrt` in a fixed order, the series `atan2` of the private math header (no libm transcendental function), no parallelism, and Asset is compiled with `-ffp-contract=off`. `asset.ibl_sh` pins FNV-1a hashes of the bit patterns of the 27 projected coefficients, the 27 convolved ones and one evaluated irradiance, for four LCG-filled cubes (`N = 5, 8` with a clamp, `13` with values up to 1e6, `1`); they must hold on the Nix GCC and on the Debian GCC of the verification container. Built `-O2 -mfma -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and `-O0` they gave the same hashes. As a control, `-O2 -mfma -ffp-contract=fast` **changed all four hashes**: unlike the image tests of #324, whose 8-bit and float results quantize the last binary64 bit away, these hashes cover the full binary64 coefficients, so contraction is visible and `-ffp-contract=off` is demonstrably required here.
+
+**Cost.** One `atan2`, nine basis evaluations and 27 multiply-adds per texel: about 40 ns per texel measured (`6 x 128^2` texels in 4 ms with an optimized build), proportional to `6 N^2`. The limits bound `N` (the default 8192-pixel-square face is 6 x 67 M texels, a few seconds to tens of seconds); a 64 or 128 px face is plenty for an input of nine coefficients and is what an application normally passes (resize the cube first: the projection reads level 0 only).
+
+**Errors**, checked in this order: `ImageDataError` (`validate`); `invalid_option`; `DecodeError` (limits); `invalid_cube`; `invalid_interpretation`; `unsupported_format`; `size_overflow` (a dimension above 2^30); `non_finite_input`. `convolveCosineSh9` cannot fail; `evaluateSh9` reports `invalid_direction`.
+
+Tests: `asset.ibl_sh` checks the basis constants against the `sqrt` expressions and its signs, the solid angle (sum `4 pi` for `N = 1, 2, 3, 16, 64`, a hand-computed texel, symmetry, the centre approximation's error), the uniform environment (coefficients and `E = pi L` in 26 directions), the single bright centre texel of every face against hand-written basis values (the conventions end to end), a corner texel, a linear gradient against its analytic projection (resolutions 8 to 64), orthonormality and its convergence, the mirror, 90-degree rotation and negation of a smooth function (the sign and mixing rules of the coefficients), the convolution constants and a hemisphere, the evaluation (scale invariance, tiny and huge directions, every error), the clamp (per channel, identity above, errors), every input error and limit order, mips and alpha ignored, an analytic panorama through `equirectangularToCube`, a loose performance bound, the golden hashes, and that the input is not changed.
 
 ## ModelData (#276 part 2)
 

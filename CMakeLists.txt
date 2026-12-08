@@ -1637,6 +1637,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.image_cube: image-cube=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.image_cube: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_ibl_sh_tests tests/test_asset_ibl_sh.cpp)
+    target_link_libraries(terreate_asset_ibl_sh_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_ibl_sh_tests)
+    add_test(NAME asset.ibl_sh COMMAND terreate_asset_ibl_sh_tests)
+    set_tests_properties(asset.ibl_sh PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ibl_sh: ibl-sh=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ibl_sh: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_ibl_brdf_tests tests/test_asset_ibl_brdf.cpp)
     target_link_libraries(terreate_asset_ibl_brdf_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_ibl_brdf_tests)

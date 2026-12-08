@@ -8,6 +8,20 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **CPU diffuse irradiance as spherical harmonics, part 1 of #290 (refs #290)**: `<terreate/asset/ibl_sh.hpp>` adds
+  `projectRadianceSh9(cube, IrradianceSh9Options)` (a six-layer linear `rgba32f` cube to nine radiance SH coefficients per channel;
+  the clamp decision `std::optional<double> max_radiance` (per channel, `nullopt` = none) and the `DecodeLimits` are constructor
+  arguments without defaults), `convolveCosineSh9` (band factors `pi`, `2 pi / 3`, `pi / 4`: the result evaluates to the
+  irradiance `E(n)`, not `E / pi`), `evaluateSh9` (the direction is normalized inside), `sh9Basis` and `cubeTexelSolidAngle`
+  (the exact texel solid angle, summing to `4 pi` to 3e-14). Real SH basis without Condon-Shortley phase in the order L00, L1-1,
+  L10, L11, L2-2, L2-1, L20, L21, L22, in the Vulkan cube direction space of `cubeDirection`. `<terreate/asset/ibl_error.hpp>` adds the
+  shared `IblError` (category `terreate.asset.ibl`: `invalid_cube`, `unsupported_format`, `invalid_interpretation`, `invalid_option`,
+  `non_finite_input`, `size_overflow`, `invalid_direction`; later IBL steps append). No libm; the golden hashes of the test cover
+  full binary64 coefficients and (as measured) change under `-ffp-contract=fast`. Not included: the BRDF lookup, the specular
+  prefilter and `IblData` (later parts of #290), colour management and exposure (#291), GPU generation. Test: `asset.ibl_sh`;
+  docs: `docs/architecture/asset.md` "Image-based lighting (#290)".
+
+
 - **Split-sum BRDF integration LUT, part 2 of #290 (refs #290)**: `<terreate/asset/ibl_brdf.hpp>` adds `integrateBrdfLut(BrdfLutOptions) -> Result<ImageData>` (a `size x size` `rg32f` linear image; `size` and `sample_count` are
   required, 0 is `BrdfLutError::invalid_size` / `invalid_sample_count`, a size above `limits` is the `DecodeError` of `checkImageSize`) and `integrateBrdfTexel` (the same integral at one point). Conventions, fixed and documented:
   GGX with `alpha = roughness^2`, Smith-GGX height-correlated visibility, Karis split sum with `N = V = R`, the shader computes `F0 * A + B` with `A` in R and `B` in G, `uv = (NdotV, roughness)`, texel centres

@@ -1,0 +1,47 @@
+#ifndef TERREATE_ASSET_IBL_ERROR_HPP
+#define TERREATE_ASSET_IBL_ERROR_HPP
+
+#include <cstdint>
+#include <system_error>
+
+namespace terreate::asset {
+
+/// The failures that the CPU image-based lighting functions of Asset report themselves (#290:
+/// `ibl_sh.hpp` and the later IBL headers). Failures of an input image are `ImageDataError` (from
+/// `validate`); a requested size beyond the `DecodeLimits` is `DecodeError::dimension_exceeded`
+/// or `pixel_count_exceeded` (from `checkImageSize`); both are reported unchanged and before any
+/// heavy loop. Values start at 1; new values are appended at the END (never reorder, never reuse a
+/// value), so that the IBL headers of #290 can extend the enumeration one after the other.
+enum class IblError : std::uint8_t {
+  /// An input that must be one cube is not: a layer count other than 6, or a
+  /// face that is not square.
+  invalid_cube = 1,
+  /// The pixel format is not one the function reads (`projectRadianceSh9` reads `rgba32f`).
+  unsupported_format,
+  /// The colour interpretation is not `linear` (radiance is linear light; a decode of sRGB is
+  /// the caller's explicit step, `convertImage`).
+  invalid_interpretation,
+  /// An option value is out of range (for example a `max_radiance` that is not finite and
+  /// positive).
+  invalid_option,
+  /// A texel read by the function is NaN or infinite.
+  non_finite_input,
+  /// A size computation does not fit, or a dimension is above 2^30.
+  size_overflow,
+  /// A direction is the zero vector or has a NaN or infinite component.
+  invalid_direction,
+};
+
+/// The category of IblError codes (name "terreate.asset.ibl").
+[[nodiscard]] auto ibl_error_category() noexcept -> const std::error_category &;
+/// Makes the std::error_code of an IblError.
+[[nodiscard]] auto make_error_code(IblError error) noexcept -> std::error_code;
+
+} // namespace terreate::asset
+
+namespace std {
+/// Lets IblError convert to std::error_code.
+template <> struct is_error_code_enum<terreate::asset::IblError> : true_type {};
+} // namespace std
+
+#endif // TERREATE_ASSET_IBL_ERROR_HPP
