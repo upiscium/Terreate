@@ -196,7 +196,7 @@ auto top = image->imageBytes(0, 0, 0);   // level 0, layer 0, face 0: blocks, re
 - The CPU tests compare `rgba8` output with the source pixels within a tolerance (the codecs are lossy) and decode BC1 and BC4
   against it. What the **GPU** decodes from the other block formats is checked at pixel level by
   `integration.asset_graphics.compressed_pixels`, see "Pixel-level verification (GPU)" below. ETC2
-  and ASTC are **not** verified at pixel level anywhere yet: no device available to the tests supports them (see below).
+  RGB/RGBA and ASTC 4x4 are verified at pixel level on one device only (the Intel RPL-S, #505), and not on any other: the NVIDIA GPUs and llvmpipe do not support them (see below).
 - The backend's symbols (`basist::`, and the Zstandard decoder's `ZSTD_*`) have external linkage in the Adapter's archive: an application that also links libzstd or another Basis Universal copy can see duplicate symbols.
 - Fixtures (twelve, see the header of `tests/basisu_fixtures.hpp`): ETC1S and UASTC, 2D, array, cube map and cube map array (layers and faces together; twelve pairwise distinct pictures so any swap of faces or layers is detected), UASTC with and without Zstandard at several levels. Not covered: an ETC1S cube map array, 3D textures, HDR and XUASTC files (refused by name). BC1 to BC7 output is compared at pixel level on the GPU (below); `integration.asset_graphics.compressed` reads blocks back byte for byte only to prove the upload; ETC2 and ASTC output is not compared at pixel level at all.
 
@@ -254,12 +254,30 @@ the byte-exact readback. The test proves that the blocks decode to the same pixe
 
 - **Verified at pixel level, on the NVIDIA GeForce RTX 4080 and Mesa llvmpipe (lavapipe) only:** BC1 RGB, BC3, BC4, BC5 and BC7,
   from UASTC and ETC1S sources, sRGB and linear, every level, layer and face of the fixtures.
-- **Not verified: ETC2 RGB/RGBA and ASTC 4x4.** Neither device supports them (`textureCompressionETC2` and
-  `textureCompressionASTC_LDR` are false on both), so the test reports them as `SKIP` with the reason and never as passed. The
-  code path that would compare them on a device that supports them exists and holds them to a **provisional** bound (the loosest
-  of their codec: 140 / 24 for UASTC, 90 / 10 for ETC1S) that was never measured: expect to review the bound on the first mobile
-  GPU or driver that runs it. Their block bytes are only checked for upload (byte-exact) and layout.
-- **Not verified: other drivers** (AMD, Intel, Apple, mobile GPUs, other Mesa versions) and other fixtures than the twelve tiny
+- **Verified at pixel level on one device, the Intel RPL-S: ETC2 RGB, ETC2 RGBA and ASTC 4x4 RGBA** (#505; 2026-12-08, commit
+  `d003f1c`, Intel open-source Mesa driver 26.2.0 / 26.3.0, Vulkan instance 1.4.350, `textureCompressionETC2` and
+  `textureCompressionASTC_LDR` true). The NVIDIA GPUs and llvmpipe do not support these formats (both features false), so the test
+  reports them as `SKIP` with the reason there, and they are not counted. On the Intel device `graphics.image_upload_formats`,
+  `integration.asset_graphics.compressed` and `integration.asset_graphics.compressed_pixels` all PASS; `compressed_pixels`
+  pixel-verified `astc_4x4_rgba`, `etc2_rgb` and `etc2_rgba` (and bc1, bc3, bc4, bc5, bc7).
+  Measured maximum and mean errors (8-bit units) against the `rgba8` transcode of the same fixtures, with the bounds of the test
+  **unchanged**:
+
+  | transcode | max | mean | bound (max / mean) |
+  | --- | --- | --- | --- |
+  | ETC1S to ASTC 4x4 | at most 5.59 | at most 1.68 | 90 / 10 |
+  | ETC1S to ETC2 | at most 1.00 | at most 0.047 | 90 / 10 |
+  | UASTC to ASTC 4x4 | at most 1.46 | at most 0.21 | 140 / 24 |
+  | UASTC to ETC2 RGB / RGBA | at most 116 | at most 20.8 | 140 / 24 |
+
+  The bounds are not tightened: only one device that supports these formats was measured, and UASTC to ETC2 (116 of 140, 20.8 of
+  24) is close to its bound, so tightening needs measurements on more devices.
+  Open observation: the log of `graphics.image_upload_formats` also contains `SKIP reason=no optimal-tiling transfer support` lines
+  for the same formats (the result is `PASS tested=11 of 12`, and ETC2 RGB8 / RGBA8 and ASTC 4x4 sRGB and UNORM PASS); these lines
+  were not attributed to a specific device and are not explained.
+- **Not verified: ETC2 and ASTC on any other device** (AMD, Apple, mobile GPUs, other Mesa versions; the NVIDIA GPUs and llvmpipe do
+  not support them). Their bounds were measured on one device only.
+- **Not verified: other drivers for any format** (AMD, Apple, mobile GPUs, other Mesa versions) and other fixtures than the twelve tiny
   gradient images (no photographic content, no large images).
 - **Not supported (refused by name):** HDR and XUASTC files, so nothing about them is verified.
 
