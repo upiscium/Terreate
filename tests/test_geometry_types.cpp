@@ -1,4 +1,4 @@
-// #326/#327: the CPU-only value types and helpers of Geometry (error.hpp, vector.hpp, matrix.hpp,
+// #326/#327: the CPU-only value types and helpers of Geometry (geometry_error.hpp, vector.hpp, matrix.hpp,
 // shapes.hpp, intersection.hpp). This test links Terreate::Geometry alone; it needs no Asset, no
 // Vulkan, no Graphics, no Platform and no display. Every expected value is computed by hand (see
 // the comments), independently of the library; the golden hash pins the exact bits of a fixed
