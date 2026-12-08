@@ -58,8 +58,10 @@ inline double radicalInverseVdc(std::uint32_t bits) noexcept {
   return static_cast<double>(bits) * (1.0 / 4294967296.0);
 }
 
-// The Hammersley point `index` of a set of `count` points: (index / count, radicalInverse(index)).
-// The division is correctly rounded (index / count is below 1, so u1 in [0, 1)); u2 in [0, 1).
+// (index >= count, as used by the specular prefilter with a sequence offset, wraps u1
+// periodically.) The Hammersley point `index` of a set of `count` points: (index / count,
+// radicalInverse(index)). The division is correctly rounded (index / count is below 1, so u1 in [0,
+// 1)); u2 in [0, 1).
 inline Point2 hammersley(const SampleIndex &sample) noexcept {
   return {static_cast<double>(sample.index) / static_cast<double>(sample.count),
           radicalInverseVdc(sample.index)};

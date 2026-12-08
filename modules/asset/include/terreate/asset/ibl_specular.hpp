@@ -111,8 +111,10 @@ struct SpecularPrefilterOptions {
 /// skipped (the sum of weights is 0), the result is the radiance at `N` (the bilinear fetch).
 ///
 /// Errors, in this order: the `ImageDataError` of `validate(cube)`; `invalid_option`
-/// (`base_face_size`, `roughness_mapping`, `max_radiance`, `sequence_offset`);
-/// `invalid_mip_count`; `invalid_sample_counts`; `DecodeError::dimension_exceeded` /
+/// (`base_face_size`, `roughness_mapping`, `max_radiance`); `invalid_mip_count`;
+/// `invalid_sample_counts` (the size) and then, level by level from 1 up, `invalid_sample_counts`
+/// (an entry of 0) or `invalid_option` (`sequence_offset` too large for that level);
+/// `DecodeError::dimension_exceeded` /
 /// `pixel_count_exceeded` (the `limits` for `base_face_size` and for the input face size);
 /// `invalid_cube`; `invalid_interpretation`; `unsupported_format`; `size_overflow` (a face size
 /// above 2^30, or a size computation that does not fit); `output_too_large`;

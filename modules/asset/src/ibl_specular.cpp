@@ -26,7 +26,6 @@ namespace {
 
 using detail::dot;
 using detail::Point2;
-using detail::SampleIndex;
 using detail::TangentFrame;
 using detail::Vec3;
 
@@ -268,8 +267,8 @@ Vec3 texelDirection(const OutTexel &texel) noexcept {
 }
 
 void storeTexel(std::byte *at, const Rgb &rgb) noexcept {
-  const std::array<float, 4> pixel{static_cast<float>(rgb[0]), static_cast<float>(rgb[1]),
-                                   static_cast<float>(rgb[2]), 1.0F};
+  const std::array<float, 4> pixel{detail::toFloat(rgb[0]), detail::toFloat(rgb[1]),
+                                   detail::toFloat(rgb[2]), 1.0F};
   std::memcpy(at, pixel.data(), sizeof pixel);
 }
 
