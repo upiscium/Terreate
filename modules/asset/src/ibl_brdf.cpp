@@ -47,11 +47,11 @@ Error makeError(BrdfLutError error, const char *operation, const std::string &de
   }
 }
 
-// min(max(x, lo), hi) with NaN mapped to lo (the comparisons are false for NaN).
-double clampInput(double x, double lo, double hi) noexcept {
+// min(max(x, lo), 1) with NaN mapped to lo (the comparisons are false for NaN).
+double clampInput(double x, double lo) noexcept {
   if (!(x > lo))
     return lo;
-  return x < hi ? x : hi;
+  return x < 1.0 ? x : 1.0;
 }
 
 // The integrand terms of one sample that survives the NdotL > 0 test.
@@ -71,8 +71,8 @@ struct Texel {
 
 Texel makeTexel(const BrdfTexel &query) noexcept {
   Texel t;
-  t.ndotv = clampInput(query.ndotv, kBrdfMinNdotV, 1.0);
-  const double roughness = clampInput(query.roughness, kBrdfMinRoughness, 1.0);
+  t.ndotv = clampInput(query.ndotv, kBrdfMinNdotV);
+  const double roughness = clampInput(query.roughness, kBrdfMinRoughness);
   t.alpha = roughness * roughness;
   t.a2 = t.alpha * t.alpha;
   t.smith_v = std::sqrt(t.a2 + (1.0 - t.a2) * (t.ndotv * t.ndotv));

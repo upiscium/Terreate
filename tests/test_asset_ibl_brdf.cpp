@@ -92,7 +92,16 @@ Lut toLut(const ImageData &image) {
 // u = (1 - cos^2) / (1 + (alpha^2 - 1) cos^2), the measure D NdotH dH is exactly du dphi, so the
 // integral is the mean over the unit square of G2 VdotH / (NdotH NdotV) (1 - Fc, Fc) on the
 // samples with NdotL > 0. The grid below is a plain product grid, not a Hammersley set.
-std::array<double, 2> quadrature(double ndotv, double roughness, int nu, int nphi) {
+struct Grid {
+  int nu;
+  int nphi;
+};
+
+std::array<double, 2> quadrature(const BrdfTexel &texel, const Grid &grid) {
+  const double ndotv = texel.ndotv;
+  const double roughness = texel.roughness;
+  const int nu = grid.nu;
+  const int nphi = grid.nphi;
   const double alpha = roughness * roughness;
   const double a2 = alpha * alpha;
   const double sin_v = std::sqrt(1.0 - ndotv * ndotv);
@@ -179,7 +188,7 @@ void layout() {
   check(image.extent.width == 8 && image.extent.height == 8 && image.extent.depth == 1,
         "extent 8 x 8 x 1");
   check(image.array_layers == 1 && image.mip_levels == 1, "one layer, one mip");
-  check(image.data.size() == 8U * 8U * 8U, "size * size * 8 bytes");
+  check(image.data.size() == std::size_t{8} * 8 * 8, "size * size * 8 bytes");
   check(image.subresources.size() == 1, "one subresource");
   check(static_cast<bool>(validate(image)), "the image validates");
   check(image.custom.empty() && image.unsupported.empty(), "no custom or unsupported entries");
@@ -288,8 +297,8 @@ void convergence() {
   std::vector<std::array<double, 2>> reference;
   double grid_error = 0.0;
   for (const auto &p : points) {
-    const auto fine = quadrature(p[0], p[1], 4096, 1024);
-    const auto coarse = quadrature(p[0], p[1], 1024, 256);
+    const auto fine = quadrature({p[0], p[1]}, {4096, 1024});
+    const auto coarse = quadrature({p[0], p[1]}, {1024, 256});
     grid_error =
         std::max({grid_error, std::fabs(fine[0] - coarse[0]), std::fabs(fine[1] - coarse[1])});
     reference.push_back(fine);
@@ -324,7 +333,7 @@ void convergence() {
   // Low NdotV is the hardest region (the horizon cuts the lobe); a looser bound at 1024 samples
   // for the published-style 0.01 target is only met away from it.
   const auto low = integrateBrdfTexel({0.05, 0.5}, 262144);
-  const auto low_ref = quadrature(0.05, 0.5, 8192, 2048);
+  const auto low_ref = quadrature({0.05, 0.5}, {8192, 2048});
   check(near(low[0], low_ref[0], 2e-3) && near(low[1], low_ref[1], 2e-3),
         "NdotV 0.05, roughness 0.5 at 2^18 samples is within 2e-3 of the quadrature");
 }
