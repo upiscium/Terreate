@@ -441,10 +441,10 @@ void errors() {
     only_base.base_face_size = 4;
     only_base.sample_counts = one;
     only_base.roughness_mapping = RoughnessMipMapping::linear_in_mip;
-    only_base.max_output_bytes = 6 * 16 * 16;
+    only_base.max_output_bytes = 6ULL * 16 * 16;
     check(static_cast<bool>(prefilterSpecular(good, only_base)),
           "a copy of level 0 needs no samples (max_total_samples 0) and exactly 6 * 16 * 16 bytes");
-    only_base.max_output_bytes = 6 * 16 * 16 - 1;
+    only_base.max_output_bytes = 6ULL * 16 * 16 - 1;
     check(hasError(prefilterSpecular(good, only_base), IblError::output_too_large),
           "one byte less than the result");
   }
@@ -607,7 +607,7 @@ void paddedLayout() {
     const ImageSubresource *from = plain.find(0, face);
     for (std::uint32_t y = 0; y < 5; ++y)
       std::memcpy(padded.data.data() + sub.offset + y * pitch,
-                  plain.data.data() + from->offset + y * from->row_pitch, 5 * 16);
+                  plain.data.data() + from->offset + y * from->row_pitch, std::size_t{5} * 16);
   }
   check(validate(padded).has_value(), "the padded input is valid");
   const Request request{5, 3, {0, 9, 9}, std::nullopt, 0};
