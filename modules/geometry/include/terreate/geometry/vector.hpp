@@ -5,7 +5,7 @@
 #include <cmath>
 
 #include <terreate/core/result.hpp>
-#include <terreate/geometry/error.hpp>
+#include <terreate/geometry/geometry_error.hpp>
 
 /// CPU-only geometry math for bounds, culling and picking (#326, #327). The conventions of the
 /// whole component (handedness, clip space, matrix layout, numerics, conservative semantics) are

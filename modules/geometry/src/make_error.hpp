@@ -5,7 +5,7 @@
 #include <utility>
 
 #include <terreate/core/error.hpp>
-#include <terreate/geometry/error.hpp>
+#include <terreate/geometry/geometry_error.hpp>
 
 namespace terreate::geometry::detail {
 

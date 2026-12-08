@@ -1,4 +1,4 @@
-#include <terreate/geometry/error.hpp>
+#include <terreate/geometry/geometry_error.hpp>
 
 #include <string>
 

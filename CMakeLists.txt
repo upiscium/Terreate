@@ -1714,7 +1714,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
 
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_geometry_header_sources "")
-    foreach(_terreate_geometry_header IN ITEMS error vector matrix shapes intersection)
+    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix shapes intersection)
       set(_terreate_geometry_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_geometry_header_source}"

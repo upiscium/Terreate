@@ -4,7 +4,7 @@
 #include <array>
 
 #include <terreate/core/result.hpp>
-#include <terreate/geometry/error.hpp>
+#include <terreate/geometry/geometry_error.hpp>
 #include <terreate/geometry/vector.hpp>
 
 namespace terreate::geometry {

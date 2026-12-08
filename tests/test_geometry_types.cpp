@@ -3,7 +3,7 @@
 // Vulkan, no Graphics, no Platform and no display. Every expected value is computed by hand (see
 // the comments), independently of the library; the golden hash pins the exact bits of a fixed
 // sequence of results. Conventions: docs/architecture/geometry.md.
-#include <terreate/geometry/error.hpp>
+#include <terreate/geometry/geometry_error.hpp>
 #include <terreate/geometry/intersection.hpp>
 #include <terreate/geometry/matrix.hpp>
 #include <terreate/geometry/shapes.hpp>

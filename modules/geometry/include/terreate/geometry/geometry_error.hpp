@@ -1,5 +1,5 @@
-#ifndef TERREATE_GEOMETRY_ERROR_HPP
-#define TERREATE_GEOMETRY_ERROR_HPP
+#ifndef TERREATE_GEOMETRY_GEOMETRY_ERROR_HPP
+#define TERREATE_GEOMETRY_GEOMETRY_ERROR_HPP
 
 #include <cstdint>
 #include <system_error>
@@ -39,4 +39,4 @@ namespace std {
 template <> struct is_error_code_enum<terreate::geometry::GeometryError> : true_type {};
 } // namespace std
 
-#endif // TERREATE_GEOMETRY_ERROR_HPP
+#endif // TERREATE_GEOMETRY_GEOMETRY_ERROR_HPP

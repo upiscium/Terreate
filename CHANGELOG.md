@@ -11,7 +11,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 - **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
   math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
   `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).
-  Headers: `error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
+  Headers: `geometry_error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
   `invalid_axes`, `invalid_plane`, `zero_length_vector`; later parts append), `vector.hpp` (`Vec3 = std::array<float, 3>`, `isFinite`,
   `dot`, `cross`, `add`, `sub`, `scale`, `length`, `normalize`), `matrix.hpp` (`Mat4 = std::array<float, 16>`, column-major like glTF and
   Vulkan, column vectors, `clip = P * V * M * p`; `identity`, `multiply`, `transformPoint` (affine, bottom row ignored)), `shapes.hpp`
@@ -464,7 +464,7 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 - **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
   math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
   `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).
-  Headers: `error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
+  Headers: `geometry_error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
   `invalid_axes`, `invalid_plane`, `zero_length_vector`; later parts append), `vector.hpp` (`Vec3 = std::array<float, 3>`, `isFinite`,
   `dot`, `cross`, `add`, `sub`, `scale`, `length`, `normalize`), `matrix.hpp` (`Mat4 = std::array<float, 16>`, column-major like glTF and
   Vulkan, column vectors, `clip = P * V * M * p`; `identity`, `multiply`, `transformPoint` (affine, bottom row ignored)), `shapes.hpp`
