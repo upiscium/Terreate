@@ -1645,6 +1645,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.ibl_sh: ibl-sh=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.ibl_sh: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_ibl_specular_tests tests/test_asset_ibl_specular.cpp)
+    target_link_libraries(terreate_asset_ibl_specular_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_ibl_specular_tests)
+    add_test(NAME asset.ibl_specular COMMAND terreate_asset_ibl_specular_tests)
+    set_tests_properties(asset.ibl_specular PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ibl_specular: ibl-specular=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ibl_specular: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_ibl_brdf_tests tests/test_asset_ibl_brdf.cpp)
     target_link_libraries(terreate_asset_ibl_brdf_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_ibl_brdf_tests)

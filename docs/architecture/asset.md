@@ -1021,7 +1021,7 @@ and `options.limits` before anything is allocated (`DecodeError::dimension_excee
 `ImageDataError::size_overflow`; `output_too_large`.
 
 **Not part of this function: environment filtering.** Radiance, irradiance and prefiltered-specular filtering of an environment
-(IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* part of the cubemap conversion; they are the subject of #290 and live in [Image-based lighting (#290)](#image-based-lighting-290) (`ibl_sh.hpp`: the diffuse irradiance is implemented, the specular prefilter follows). These
+(IBL: convolutions over the hemisphere, importance sampling, roughness mip chains) are *not* part of the cubemap conversion; they are the subject of #290 and live in [Image-based lighting (#290)](#image-based-lighting-290) (`ibl_sh.hpp`: the diffuse irradiance, and `ibl_specular.hpp`: the specular prefilter). These
 functions only change the representation of an environment: layout, projection and resolution.
 
 **Determinism.** Same rules as [resize](#determinism-of-the-cpu-baseline): binary64, fixed order, **no libm transcendental
@@ -1044,8 +1044,8 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 | Step | Content | State |
 | --- | --- | --- |
 | 1 | Diffuse irradiance as 9 spherical harmonics coefficients (`ibl_sh.hpp`, below) | implemented |
-| 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`) | in its own change |
-| 3 | The prefiltered specular environment (roughness mip chain of a cube) | planned |
+| 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`, [below](#split-sum-brdf-integration-lut)) | implemented |
+| 3 | The prefiltered specular environment: a roughness mip chain of a cube (`ibl_specular.hpp`, [below](#specular-prefilter)) | implemented |
 | 4 | `IblData`: the environment, its irradiance and its LUT as one value, and the upload of the cube through the existing image upload | planned |
 | 5 | An example | planned |
 
@@ -2277,7 +2277,7 @@ cubic path is tested with hand-built outlines and, end to end, with a programmat
 
 ## Image-based lighting (#290)
 
-Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and an example follow in later parts of #290). This page documents each part under its own subsection; this one is the split-sum BRDF integration LUT and the private importance-sampling blocks that the specular prefilter will share.
+Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and an example follow in later parts of #290). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, and the specular prefilter.
 
 ### Split-sum BRDF integration LUT
 
@@ -2365,3 +2365,65 @@ Designed to give the same bytes on every platform and compiler (only `+ - * / sq
 #### Not covered
 
 The specular prefilter of environment maps, the irradiance (SH) part and the GPU upload of the LUT and of environments are separate parts of #290. The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
+
+### Specular prefilter
+
+`<terreate/asset/ibl_specular.hpp>`: `prefilterSpecular(cube, options) -> Result<ImageData>` computes the first sum of the split-sum approximation (Karis 2013): the environment convolved with a GGX lobe, stored as a roughness mip chain of one cube. It is the CPU reference (single threaded, deterministic); the BRDF part is [the LUT](#split-sum-brdf-integration-lut).
+
+```cpp
+#include <terreate/asset/ibl_specular.hpp>
+
+namespace asset = terreate::asset;
+
+const std::array<std::uint32_t, 6> samples{0, 64, 128, 256, 256, 512}; // entry 0 is not used
+asset::SpecularPrefilterOptions options(std::nullopt /* no clamp */, asset::DecodeLimits{});
+options.mip_count = 6;
+options.base_face_size = 128;
+options.sample_counts = samples;
+options.roughness_mapping = asset::RoughnessMipMapping::linear_in_mip;
+options.sequence_offset = 0;
+options.max_output_bytes = 64ULL << 20;
+options.max_total_samples = 1ULL << 28;
+auto prefiltered = asset::prefilterSpecular(environment_cube, options); // Result<ImageData>
+```
+
+**Input and output.** The input is ONE cube (6 layers, depth 1, square, `rgba32f`, `linear`; a cube array is `invalid_cube`, `convertImage` first for other formats); only level 0 is read and the alpha is ignored. The result is `rgba32f`, `linear`, `AlphaMode::none`, `base_face_size` squared, 6 layers (order +X, -X, +Y, -Y, +Z, -Z, layer = face), `mip_count` levels, tightly packed with `packedLayout` (so it passes `validate`), alpha 1 in every texel, empty `custom` and `unsupported`. Level `m` has the side `max(1, base_face_size >> m)`: the `mipExtent` rule of `ImageData` (floor, never below 1), not a power-of-two rule; `mip_count` is at most `maxMipLevels`. `base_face_size` is independent of the input size.
+
+**Roughness and mip (D3, D5).** `RoughnessMipMapping::linear_in_mip` (the only mapping; it is an enumeration so that others, for example a perceptual one, can be appended): `roughness = mip / (mip_count - 1)`, so level 0 is roughness 0, the last level is roughness 1, and `mip_count = 2` gives roughness 1 for level 1; `mip_count = 1` has only level 0. The GGX parameter is `alpha = roughness^2` (Karis; fixed, not an option). A shader that knows `mip_count` samples the result with `textureLod(prefiltered, R, roughness * float(mip_count - 1))`, which is the inverse of the mapping (the trilinear filter between two levels is the shader's choice of interpolation between two roughnesses).
+
+**Level 0.** The input itself. If `base_face_size` equals the input's face size, level 0 is a byte-exact copy of the RGB (with the clamp below, `min(channel, m)`); otherwise the input is resampled by one bilinear evaluation of the input at the direction of every texel centre (point evaluation, with the neighbour addressing below; there is no prefiltering, so a large reduction aliases: reduce the environment first with a resize filter if that matters). Alpha is 1 in both cases.
+
+**Level `m >= 1`, for every texel (formulas).** `N` is the unit direction of the texel centre (`cubeDirection` at `((x + 0.5) / size, (y + 0.5) / size)`, normalized with one `sqrt`), and `V = R = N` (the standard split-sum assumption: the lobe is not stretched at grazing angles and the view direction equals the normal). For the sample `i` of `sample_counts[m]` (the Hammersley index `k = sequence_offset + i` of a set of `n = sample_counts[m]` points: `xi = (k / n, radicalInverse(k))`, the same sequence as the BRDF LUT):
+
+```
+H = importanceSampleGgx(xi, alpha, N)        (GGX half vector in the tangent frame of N, see "Sampling definitions")
+L = 2 (V.H) H - V                            (the reflection of V about H)
+w = N.L                                      (samples with N.L <= 0 are skipped)
+result = sum(c(L_i) w_i) / sum(w_i)
+```
+
+`c(L)` is the radiance of the INPUT cube at `L`: level 0 only (a bilinear evaluation, below). The half vectors are drawn from `pdf(H) = D(H) (N.H)` and the reflection maps that to a density `p(L)` of `L` that is symmetric about `N`, so the sample positions already carry `p`: the plain weighted average `sum(c w) / sum(w)` estimates `integral c(L) N.L p(L) dL / integral N.L p(L) dL` and no division by a pdf appears. The denominator is part of the estimator (it is not 1 in general). If every sample of a texel is skipped, the sum of weights is 0 and the result is the bilinear radiance at `N` itself (a defined, finite fallback; with `sequence_offset = 0` the first sample is `H = N` and always counts, so it only occurs with an offset and few samples).
+
+**The estimator and its bias.** This is a ratio of two Monte Carlo (quasi Monte Carlo, Hammersley) sums, a self-normalized estimator: it is consistent and has an O(1/n) bias, but it reproduces a constant environment EXACTLY (`sum(L w) / sum(w) = L` whatever the samples; measured: the maximum deviation over every texel of every mip, four configurations, is exactly 0 after the rounding to float, independent of the sample counts and the offset). Two further sources of error exist and are not corrected: the bilinear fetch of level 0 of the input (an O(h^2) smoothing of the environment, of the order of 1e-3 relative for a smooth function at 32 texels; measured in the test) and the point sampling of a source that is much sharper than the sample spacing (noise, below). There is NO source mip selection: Krivanek and Colbert's PDF based selection of the source level (which removes most of the noise of small sample counts and of bright sharp features) is a later option; the initial version samples level 0 only, so the cost is `6 size^2 n` samples per level and a small `n` on a high contrast environment is noisy (see convergence).
+
+**Clamp (`max_radiance`).** `std::nullopt` or a finite value above 0 (the choice is explicit, as for the SH projection). Every colour channel of every texel READ FROM THE INPUT is replaced by `min(channel, max)` before use, at every level including level 0 (one rule: level 0 is the clamped copy). It is per channel, so the hue of a clamped texel changes; negative stored values are not changed. The clamp is the usual remedy for a firefly (a sun texel of 1e4 makes the rough levels speckle); without a source mip selection a single bright texel is visible in every texel whose lobe reaches it.
+
+**Seams.** The bilinear evaluation uses `cubeFaceCoordinate` for the face and position of `L` and takes a tap beyond a face edge from the neighbouring face by the table of the [cubemap conversion](#cubemap-conversion-324) (`src/cube_addressing.hpp`, the same table that `cubeToEquirectangular` uses; moved out of `image_cube.cpp` unchanged so that both share one copy), the two texels of a corner tap with weight 1/2 each. The result is continuous across the seams: the tests compare every texel including the edges with the function the cube was sampled from.
+
+**Limits and errors.** Everything is checked before the result is allocated or any filtering starts: `validate(cube)` (its `ImageDataError`), `invalid_option` (`base_face_size` 0, a `roughness_mapping` that is not an enumerator, a `max_radiance` that is not finite and above 0, a `sequence_offset + sample_counts[m] - 1` above 2^32 - 1), `invalid_mip_count` (0, or above `maxMipLevels` of the base size), `invalid_sample_counts` (the size is not `mip_count`, or an entry for a level of 1 or above is 0; entry 0 is not used), the `DecodeLimits` for the base size and for the input size (`DecodeError`), `invalid_cube`, `invalid_interpretation`, `unsupported_format`, `size_overflow` (a face above 2^30, a total sample count that does not fit 64 bits), `ImageDataError::size_overflow` (a result that does not fit `std::size_t`), `output_too_large` (the bytes of the result, `16` per texel, above `max_output_bytes`), `sample_limit_exceeded` (the sum over the levels `m >= 1` of `6 size_m^2 sample_counts[m]` above `max_total_samples`; the `6 base^2` fetches of the resampling of level 0 are bounded by `max_output_bytes` and not counted), `non_finite_input` (a NaN or infinite R, G or B texel of level 0; the whole level is scanned first, in the order of the faces, nothing is returned). `max_output_bytes` and `max_total_samples` have no defaults (they start at 0, which allows nothing). The four IblError values added are `invalid_mip_count`, `invalid_sample_counts`, `output_too_large` and `sample_limit_exceeded`, appended at the end of the enumeration.
+
+**Determinism.** As the other CPU parts: binary64, only `+ - * / sqrt floor` and the series of `image_math.hpp` (no libm transcendental function), the fixed order level, face, row, column, sample, no threads, `-ffp-contract=off` (Asset). The result is rounded once to `float` per channel. `asset.ibl_specular` pins FNV-1a hashes of the full output bytes of three configurations (an 8 texel input to a base of 8 with four levels; a 13 texel input to a base of 6 with a clamp and an offset; a 5 texel input of values up to 1e6 to a base of 10 with four levels); they hold on the Nix GCC and on the Debian GCC of the verification container. Built `-O2 -mfma -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and `-O0` they gave the same hashes; as a control, `-O2 -mfma -ffp-contract=fast` ALSO gave the same hashes (the output is rounded to float, which hides the last bits of the binary64 sums, as in the glyph and image tests; unlike the SH hashes, which cover binary64 values and changed). The rule stays `-ffp-contract=off`; this control only shows that these three cases are robust to it. Verified on x86-64 GCC only.
+
+**Measured (one core of the development machine, GCC `-O2`).** About 60 ns per sample (a sample is one GGX half vector, one reflection, one bilinear fetch of four taps): a filtered level of `128 x 128 x 6` texels takes 0.38 s with 64 samples and 1.5 s with 256 samples; `256 x 256 x 6` takes 1.6 s with 64 and 6.4 s with 256. A whole chain is dominated by its first filtered level (level 1 has a quarter of the texels of level 0 and every further level a quarter of the previous one), so with equal sample counts the chain costs about 4/3 of level 1: base 256 (level 1 is `128^2`) with 64 samples at every level is about 0.5 s. Unoptimised builds are several times slower. The memory is the result (`16` bytes per texel, about `4/3 x 6 x base^2 x 16`: 8.4 MiB at base 256) and no other buffer.
+
+**Convergence and noise (measured in `asset.ibl_specular`).** The error of the estimator against the same function with 8192 samples (a spot of radiance 31 on a floor of 1, a 16 texel cube, levels of roughness 0.5 and 1, rms over all texels and channels): 16 samples 0.41 (largest texel error 3.7), 64 samples 0.113 (0.92), 256 samples 0.017 (0.22), 1024 samples 0.0030 (0.040): a factor 4 to 7 per factor 4 in samples, better than the factor 2 of plain Monte Carlo, as expected from a low discrepancy sequence on an integrand that is smooth apart from the spot. The consequence is that a small `sample_counts` is not a cheaper version of the same image: on a sharp, bright feature 64 samples leave visible lumps. A rule of thumb from these numbers: use at least 256 samples for the rough levels of a high dynamic range environment and 64 is acceptable only for a smooth sky; the counts of the low-roughness levels can be smaller (the lobe is narrow and the samples concentrate in it) but that is a trade-off the library does not decide.
+
+**Energy (measured).** A bright spot (`50 cos^400`, about 3 degrees wide, 32 texel cube; `asset.ibl_specular`): the sum of `value * solid angle` of level `m` divided by that of the input is 1.004, 0.984, 1.009, 0.916 for roughness 0.25, 0.5, 0.75, 1 with 512 samples; with 4096 samples 1.0007, 1.0003, 1.0001, 0.987, and with 32768 samples 1.0000, 1.0013, 1.0005, 0.989. So the filter conserves energy (the lobe about `N` is symmetric, and the quotient above normalizes it); the deviation at 512 samples is the noise of a narrow source, and the remaining 1% at roughness 1 is the quadrature of a 2 x 2 texel level (24 texels for the whole sphere), not the estimator. The test asserts 3% for roughness up to 0.75 and 12% at roughness 1 (512 samples) and that the maximum texel decreases with every level (8.55, 1.30, 0.39, 0.29 for an input maximum of about 50).
+
+**Symmetry.** With one sample per texel the result is the bilinear fetch at `N` and is exactly symmetric (mirror deviation 0, permutation of axes 2e-7). With 256 samples the tangent frame of a texel is built from its own `N` (the sample set is not mirrored with the environment), so the symmetry holds up to the estimator noise: a mirror symmetric environment deviates by at most 0.028, one symmetric under `x <-> z` by 0.071 (values up to about 6), and a +X/-X mirrored input gives the mirrored output within 0.017 (values up to about 5). The test bounds these by 0.1.
+
+**Not covered.** Source level selection (Krivanek and Colbert) and any variance reduction (the first version is plain importance sampling of level 0); the stretching of the lobe at grazing angles and the view dependent lobe (`N = V = R`); GPU generation (a compute version is a later change; this function is the reference); `rgba16f` or RGB9E5 output (the result is `rgba32f`, 16 bytes per texel; convert with `convertImage` for 16-bit); cube arrays and a more efficient fixed set of sample counts per mip (the counts are the caller's, one per level); multiple-scattering compensation; the diffuse term (use the [SH9 irradiance](#diffuse-irradiance-spherical-harmonics-sh9)); colour management and exposure (#291); the upload of the cube to the GPU (a later part of #290). Roughness mappings other than linear in the mip index (the enumeration is open for them).
+
+#### Tests
+
+`asset.ibl_specular` (public API only; it links Asset alone): a uniform environment is reproduced exactly in every texel of every level for four configurations (different counts, offsets, a clamp); level 0 (byte-exact copy of RGB for equal sizes, the clamped copy, bilinear resampling to 8, 16, 32 and 48 texels of a smooth function: at most 9.4e-4, and a uniform upsampling); the result structure (`validate`, format, extent, tight table, the floor rule for an odd base, input unchanged, only level 0 of the input read); every option and shape error with the error order, exact limits (`max_total_samples` and `max_output_bytes` by one), overflow, the NaN/Inf texels; a padded, reordered input layout; the roughness mapping (`mip_count = 2` has roughness 1 at level 1, and a libm oracle that re-implements the formulas and tells a roughness 30% smaller apart: maximum deviation 4e-4 at 256 samples for the smooth function); the energy and maximum of a bright spot; the symmetry and mirror tests; the convergence against an 8192-sample reference; the zero-weight fallback; the clamp (a firefly of 5000 with and without; per channel; negative values); three golden hashes; a loose performance bound.
