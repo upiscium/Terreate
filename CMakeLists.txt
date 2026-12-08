@@ -1720,9 +1720,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "geometry\\.types: types=PASS"
       FAIL_REGULAR_EXPRESSION "geometry\\.types: (assertion=FAIL|.*BLOCKED)")
 
+    # #327: bounds computation, merge and transform, and the matrix inverse (CPU-only; compiled
+    # with -ffp-contract=off like the library).
+    add_executable(terreate_geometry_bounds_tests tests/test_geometry_bounds.cpp)
+    target_link_libraries(terreate_geometry_bounds_tests PRIVATE Terreate::Geometry)
+    target_compile_options(terreate_geometry_bounds_tests PRIVATE
+      "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+    terreate_configure_target(terreate_geometry_bounds_tests)
+    add_test(NAME geometry.bounds COMMAND terreate_geometry_bounds_tests)
+    set_tests_properties(geometry.bounds PROPERTIES
+      PASS_REGULAR_EXPRESSION "geometry\\.bounds: bounds=PASS"
+      FAIL_REGULAR_EXPRESSION "geometry\\.bounds: (assertion=FAIL|.*BLOCKED)")
+
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_geometry_header_sources "")
-    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix shapes intersection)
+    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection)
       set(_terreate_geometry_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_geometry_header_source}"

@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|shapes|intersection)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -280,7 +280,7 @@ function(terreate_package_configure_and_install name platform graphics)
     message(FATAL_ERROR "${name} install has Asset headers although Asset is not built")
   endif()
   if(_geometry)
-    foreach(_geometry_header IN ITEMS geometry_error vector matrix shapes intersection)
+    foreach(_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection)
       if(NOT EXISTS "${_prefix}/include/terreate/geometry/${_geometry_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Geometry ${_geometry_header} header")
       endif()
@@ -2438,12 +2438,15 @@ terreate_build_consumer(asset_only_runtime "${asset_only_PREFIX}" Asset
 # and no GLFW. The consumer includes every installed public header and calls the installed symbols.
 terreate_package_configure_and_install(geometry_only OFF OFF OFF ON)
 set(_geometry_source [=[
+#include <terreate/geometry/bounds.hpp>
 #include <terreate/geometry/geometry_error.hpp>
 #include <terreate/geometry/intersection.hpp>
 #include <terreate/geometry/matrix.hpp>
+#include <terreate/geometry/matrix_ops.hpp>
 #include <terreate/geometry/shapes.hpp>
 #include <terreate/geometry/vector.hpp>
 
+#include <array>
 #include <cstdio>
 
 #if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
@@ -2478,6 +2481,18 @@ int main() {
   const auto plane = geometry::makePlane({{0.0F, 2.0F, 0.0F}, -4.0F});
   if (!plane || plane->d != -2.0F || !geometry::validate(*plane)) return 11;
   if (geometry::Intersection::intersecting == geometry::Intersection::outside) return 12;
+  // Bounds (#327): the installed symbols of bounds.hpp and matrix_ops.hpp.
+  const std::array<float, 6> positions{0.0F, 1.0F, 2.0F, 3.0F, -1.0F, 5.0F};
+  const auto bounds = geometry::computeAabb(positions, 3);
+  if (!bounds || bounds->min != geometry::Vec3{0.0F, -1.0F, 2.0F} ||
+      bounds->max != geometry::Vec3{3.0F, 1.0F, 5.0F}) return 13;
+  const auto moved = geometry::transformAabb(translate, *bounds);
+  if (!moved || moved->min != geometry::Vec3{10.0F, 19.0F, 32.0F}) return 14;
+  const auto inverse = geometry::invert(translate);
+  if (!inverse || geometry::transformPoint(*inverse, {10.0F, 20.0F, 30.0F}) != geometry::Vec3{0.0F, 0.0F, 0.0F}) return 15;
+  geometry::Mat4 singular{};
+  const auto none = geometry::invert(singular);
+  if (none || none.error().code() != geometry::make_error_code(geometry::GeometryError::singular_matrix)) return 16;
   std::puts("package.geometry: types=PASS");
   return 0;
 }
