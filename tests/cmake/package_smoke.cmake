@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -263,7 +263,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode ibl_error ibl_sh font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -2035,6 +2035,7 @@ set(_asset_source [=[
 #include <terreate/asset/glyph_field.hpp>
 #include <terreate/asset/glyph_outline.hpp>
 #include <terreate/asset/glyph_pack.hpp>
+#include <terreate/asset/ibl_sh.hpp>
 #include <terreate/asset/image_convert.hpp>
 #include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
@@ -2048,8 +2049,11 @@ set(_asset_source [=[
 #include <terreate/asset/resource_resolver.hpp>
 
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -2152,6 +2156,39 @@ int main() {
   if (no_filter ||
       no_filter.error().code() != asset::make_error_code(asset::ImageProcessError::filter_not_selected))
     return 40;
+  // #290: an installed SH9 irradiance: a uniform 1 x 1 cube (six rgba32f texels of value 2) has
+  // L00 = 2 * 2 sqrt(pi) and, after the cosine convolution, E = 2 pi in every direction; an
+  // sRGB image is refused with the named category.
+  asset::ImageData environment;
+  environment.format = asset::PixelFormat::rgba32f;
+  environment.interpretation = asset::ColorInterpretation::linear;
+  environment.extent = {1, 1, 1};
+  environment.array_layers = 6;
+  auto environment_layout = asset::packedLayout(environment.format, environment.extent, 1, 6);
+  if (!environment_layout) return 190;
+  environment.subresources = std::move(environment_layout->subresources);
+  environment.data.resize(environment_layout->byte_size);
+  for (std::size_t texel = 0; texel < 6; ++texel) {
+    const float rgba[4] = {2.0F, 2.0F, 2.0F, 1.0F};
+    std::memcpy(environment.data.data() + texel * sizeof rgba, rgba, sizeof rgba);
+  }
+  const auto sh = asset::projectRadianceSh9(
+      environment, asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{}));
+  if (!sh || std::fabs(sh->rgb[0][0] - 4.0 * std::sqrt(3.14159265358979323846)) > 1e-12) return 191;
+  const auto irradiance = asset::evaluateSh9(asset::convolveCosineSh9(*sh), {0.0, 1.0, 0.0});
+  if (!irradiance || std::fabs((*irradiance)[1] - 2.0 * 3.14159265358979323846) > 1e-12) return 192;
+  asset::ImageData srgb_environment = environment;
+  srgb_environment.format = asset::PixelFormat::rgba8;
+  srgb_environment.interpretation = asset::ColorInterpretation::srgb;
+  auto srgb_layout = asset::packedLayout(srgb_environment.format, srgb_environment.extent, 1, 6);
+  if (!srgb_layout) return 193;
+  srgb_environment.subresources = std::move(srgb_layout->subresources);
+  srgb_environment.data.assign(srgb_layout->byte_size, std::byte{0});
+  const auto refused = asset::projectRadianceSh9(
+      srgb_environment, asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{}));
+  if (refused ||
+      refused.error().code() != asset::make_error_code(asset::IblError::invalid_interpretation))
+    return 194;
   // #342: an installed FontSet validates, the reference fallback selects the second face for a
   // code point only it covers, and a zero face id is refused with the named category.
   asset::FontFace latin;

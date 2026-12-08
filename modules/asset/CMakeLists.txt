@@ -9,6 +9,8 @@ endif()
 # nothing but Core (#345).
 add_library(terreate_asset STATIC
   src/compressed_image.cpp
+  src/ibl_error.cpp
+  src/ibl_sh.cpp
   src/image_data.cpp
   src/image_process.cpp
   src/image_convert.cpp
@@ -34,6 +36,8 @@ add_library(terreate_asset STATIC
   include/terreate/asset/glyph_field.hpp
   include/terreate/asset/glyph_outline.hpp
   include/terreate/asset/glyph_pack.hpp
+  include/terreate/asset/ibl_error.hpp
+  include/terreate/asset/ibl_sh.hpp
   include/terreate/asset/image_convert.hpp
   include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp
