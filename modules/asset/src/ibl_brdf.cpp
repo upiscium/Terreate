@@ -124,8 +124,8 @@ auto integrateBrdfTexel(const BrdfTexel &texel, std::uint32_t sample_count) noex
     a += terms.scale;
     b += terms.bias;
   }
-  const double inverse = static_cast<double>(sample_count);
-  return {a / inverse, b / inverse};
+  const double count = static_cast<double>(sample_count);
+  return {a / count, b / count};
 }
 
 auto integrateBrdfLut(const BrdfLutOptions &options) -> terreate::Result<ImageData> {

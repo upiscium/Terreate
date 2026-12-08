@@ -108,9 +108,12 @@ std::array<double, 2> quadrature(double ndotv, double roughness, int nu, int nph
       const double ndotl = 2.0 * vdoth * cos_h - ndotv;
       if (ndotl <= 0.0 || vdoth <= 0.0)
         continue;
-      const double g2 = 2.0 * ndotv * ndotl /
-                        (ndotl * std::sqrt(a2 + (1.0 - a2) * ndotv * ndotv) +
-                         ndotv * std::sqrt(a2 + (1.0 - a2) * ndotl * ndotl));
+      // The Lambda form of the height-correlated Smith G2 = 1 / (1 + Lambda(V) + Lambda(L)),
+      // Lambda(x) = (sqrt(1 + alpha^2 (1 - x^2) / x^2) - 1) / 2 (not the form of the library).
+      const auto lambda = [a2](double x) {
+        return (std::sqrt(1.0 + a2 * (1.0 - x * x) / (x * x)) - 1.0) / 2.0;
+      };
+      const double g2 = 1.0 / (1.0 + lambda(ndotv) + lambda(ndotl));
       const double g_vis = g2 * vdoth / (cos_h * ndotv);
       const double fc = std::pow(1.0 - vdoth, 5.0);
       a += (1.0 - fc) * g_vis;
@@ -258,7 +261,7 @@ void closedForms() {
   }
   std::printf("%s: info: roughness 1/1024 vs the alpha -> 0 closed form: worst error %.2e\n",
               test_name, worst);
-  check(worst < 1e-4, "roughness 1/1024 matches (1 - Fc, Fc) within 1e-4");
+  check(worst < 1e-6, "roughness 1/1024 matches (1 - Fc, Fc) within 1e-6");
   const auto one = integrateBrdfTexel({1.0, 1.0}, 16384);
   const double ln2 = std::log(2.0);
   std::printf("%s: info: NdotV 1, roughness 1: A + B = %.6f (exact 1 - ln 2 = %.6f)\n", test_name,
