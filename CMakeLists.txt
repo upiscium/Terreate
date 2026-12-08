@@ -1645,6 +1645,29 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.ibl_sh: ibl-sh=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.ibl_sh: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_ibl_brdf_tests tests/test_asset_ibl_brdf.cpp)
+    target_link_libraries(terreate_asset_ibl_brdf_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_ibl_brdf_tests)
+    add_test(NAME asset.ibl_brdf COMMAND terreate_asset_ibl_brdf_tests)
+    set_tests_properties(asset.ibl_brdf PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ibl_brdf: ibl-brdf=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ibl_brdf: (assertion=FAIL|.*BLOCKED)")
+
+    # The sampling building blocks are private to Asset (documented exception in
+    # tests/cmake/include_boundary_rules.cmake); the test compiles them, so it also needs no FMA
+    # contraction.
+    add_executable(terreate_asset_ibl_sampling_tests tests/test_asset_ibl_sampling.cpp)
+    target_link_libraries(terreate_asset_ibl_sampling_tests PRIVATE Terreate::Asset)
+    target_include_directories(terreate_asset_ibl_sampling_tests PRIVATE
+      "${PROJECT_SOURCE_DIR}/modules/asset/src")
+    target_compile_options(terreate_asset_ibl_sampling_tests PRIVATE
+      "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+    terreate_configure_target(terreate_asset_ibl_sampling_tests)
+    add_test(NAME asset.ibl_sampling COMMAND terreate_asset_ibl_sampling_tests)
+    set_tests_properties(asset.ibl_sampling PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ibl_sampling: ibl-sampling=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ibl_sampling: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_primitives_tests tests/test_asset_primitives.cpp)
     target_link_libraries(terreate_asset_primitives_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_primitives_tests)

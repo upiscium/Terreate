@@ -21,6 +21,12 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   prefilter and `IblData` (later parts of #290), colour management and exposure (#291), GPU generation. Test: `asset.ibl_sh`;
   docs: `docs/architecture/asset.md` "Image-based lighting (#290)".
 
+
+- **Split-sum BRDF integration LUT, part 2 of #290 (refs #290)**: `<terreate/asset/ibl_brdf.hpp>` adds `integrateBrdfLut(BrdfLutOptions) -> Result<ImageData>` (a `size x size` `rg32f` linear image; `size` and `sample_count` are
+  required, 0 is `BrdfLutError::invalid_size` / `invalid_sample_count`, a size above `limits` is the `DecodeError` of `checkImageSize`) and `integrateBrdfTexel` (the same integral at one point). Conventions, fixed and documented:
+  GGX with `alpha = roughness^2`, Smith-GGX height-correlated visibility, Karis split sum with `N = V = R`, the shader computes `F0 * A + B` with `A` in R and `B` in G, `uv = (NdotV, roughness)`, texel centres
+  `(x + 0.5) / size`, row 0 is the lowest roughness. Hammersley sampling and GGX half-vector sampling (private `src/ibl_sampling.hpp`, shared with the later specular prefilter) in binary64 with no libm transcendental,
+  deterministic across platforms (golden hashes). `BrdfLutError` (`terreate.asset.ibl_brdf`) is new. No GPU upload, no prefilter, no multiple-scattering compensation. Tests: `asset.ibl_brdf`, `asset.ibl_sampling`.
 - **The text example and the glyph rendering walk-through, part 4 of #344 (refs #344, #203; with parts 1 to 3 this completes the scope of #344)**: `examples/text` (target
   `terreate_example_text`, CTest `example.text`) is a window that draws hand-placed glyphs with the baseline glyph renderer: one signed distance field baked at 32 px per em drawn at 32, 64 and 96 px,
   next to a coverage raster of the same shapes (exact at 32 px, stretched to 64 and 96: blurry by design), and a line rebuilt every frame in a buffer leased from a `TransientBufferPool` (the frame number
