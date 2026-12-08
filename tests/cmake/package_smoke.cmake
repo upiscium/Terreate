@@ -2184,10 +2184,10 @@ int main() {
   if (!srgb_layout) return 193;
   srgb_environment.subresources = std::move(srgb_layout->subresources);
   srgb_environment.data.assign(srgb_layout->byte_size, std::byte{0});
-  const auto refused = asset::projectRadianceSh9(
+  const auto refused_srgb = asset::projectRadianceSh9(
       srgb_environment, asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{}));
-  if (refused ||
-      refused.error().code() != asset::make_error_code(asset::IblError::invalid_interpretation))
+  if (refused_srgb ||
+      refused_srgb.error().code() != asset::make_error_code(asset::IblError::invalid_interpretation))
     return 194;
   // #342: an installed FontSet validates, the reference fallback selects the second face for a
   // code point only it covers, and a zero face id is refused with the named category.
