@@ -2195,3 +2195,94 @@ ink-trap and distance-based edge colouring, distant same-colour clashes of `simp
 bitmap), hinting, color glyphs, and any approach to making the interior magnitude correct under overlap. The atlas packer is
 [part 2](#glyph-atlas-packing-343) (this generator returns one bitmap per call and packs nothing). Image-based lighting (IBL) is unrelated. The
 cubic path is tested with hand-built outlines and, end to end, with a programmatic OpenType/CFF font through the FreeType Adapter (`adapter.asset_freetype_field`; hinting operators, subroutines, CID-keyed CFF and real fonts are not covered).
+
+## Image-based lighting (#290)
+
+Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and an example follow in later parts of #290). This page documents each part under its own subsection; this one is the split-sum BRDF integration LUT and the private importance-sampling blocks that the specular prefilter will share.
+
+### Split-sum BRDF integration LUT
+
+`<terreate/asset/ibl_brdf.hpp>`: `integrateBrdfLut(options) -> Result<ImageData>` computes the second table of the split-sum approximation of the specular image-based lighting integral (Karis 2013), on the CPU, deterministically, with no Graphics dependency. `integrateBrdfTexel(texel, sample_count) -> std::array<double, 2>` is the same integral at one point (for tests and CPU consumers).
+
+```cpp
+#include <terreate/asset/ibl_brdf.hpp>
+
+namespace asset = terreate::asset;
+
+// Both members are required (0 is refused: no default size, no default sample count).
+auto lut = terreate::unwrap(asset::integrateBrdfLut({.size = 256, .sample_count = 1024}));
+// lut: 256 x 256, rg32f, linear, one layer, one mip. R = A (scale), G = B (bias).
+const auto [a, b] = asset::integrateBrdfTexel({.ndotv = 0.5, .roughness = 0.5}, 4096);
+```
+
+#### Conventions (fixed; changing one changes every consumer)
+
+| Item | Definition |
+| --- | --- |
+| NDF | GGX (Trowbridge-Reitz): `D(h) = alpha^2 / (pi ((alpha^2 - 1) (n.h)^2 + 1)^2)` |
+| Roughness | `alpha = roughness^2` (perceptual roughness squared) |
+| Visibility | Smith-GGX, HEIGHT-CORRELATED: `G2 = 2 NdotV NdotL / (NdotL sqrt(alpha^2 + (1 - alpha^2) NdotV^2) + NdotV sqrt(alpha^2 + (1 - alpha^2) NdotL^2))` (the form `1 / (1 + Lambda(V) + Lambda(L))`) |
+| Fresnel | Schlick: `F = F0 + (1 - F0) Fc`, `Fc = (1 - VdotH)^5` |
+| Approximation | Karis split sum; the prefiltered environment is assumed to be integrated with `N = V = R` |
+| LUT image | `size x size`, `rg32f`, `ColorInterpretation::linear`, `AlphaMode::none`, one layer, one mip level |
+| X axis | `NdotV`: texel column `x` is `NdotV = (x + 0.5) / size` |
+| Y axis | roughness: texel row `y` is `roughness = (y + 0.5) / size`; ROW 0 (first in memory, the TOP of the image) is the LOWEST roughness |
+| Channels | R = `A` (scale), G = `B` (bias) |
+
+The shader contract is `vec2 ab = texture(lut, vec2(NdotV, roughness)).rg; vec3 specular_weight = F0 * ab.x + ab.y;` with `uv = (NdotV, roughness)` and no flip: image row 0 is the first row in memory as everywhere in Asset, and a Vulkan texture's `v = 0` addresses that first row. Sample with a linear filter and clamp-to-edge addressing (the texel centres are the sample points, so the first and last half texel are extrapolated by the clamp). Unlike some OpenGL tutorials that flip the V axis, no flip is needed; a consumer that stores roughness the other way round must flip itself.
+
+#### The integral
+
+With `V = (sqrt(1 - NdotV^2), 0, NdotV)`, `N = (0, 0, 1)`, half vector `H` and `L = 2 (V.H) H - V`:
+
+```text
+specular(V) = integral over L of f_r(L, V) NdotL dL,    f_r = D F G2 / (4 NdotL NdotV)
+            = F0 * A + B
+A = integral of (1 - Fc) f_r' NdotL dL      B = integral of Fc f_r' NdotL dL      f_r' = D G2 / (4 NdotL NdotV)
+```
+
+(`F = F0 + (1 - F0) Fc = F0 (1 - Fc) + Fc`: the part that multiplies `F0` is `1 - Fc`, the rest is `Fc`.) Sampling `H` from `pdf_H = D (n.h)` gives `pdf_L = D (n.h) / (4 V.H)`, so one sample contributes `f_r' NdotL / pdf_L = G2 VdotH / (NdotH NdotV)`:
+
+```text
+G_vis = G2 * VdotH / (NdotH * NdotV)
+A = mean over the samples with NdotL > 0 of (1 - Fc) G_vis
+B = mean over the samples with NdotL > 0 of Fc       G_vis
+```
+
+The sample loop (`integrateBrdfTexel`) visits `i = 0 .. sample_count - 1` in order: Hammersley point `(i / n, radicalInverse(i))`, `H` by `importanceSampleGgx`, `VdotH` (clamped to at most 1), `NdotL = 2 VdotH NdotH - NdotV`; a sample with `NdotL <= 0` (or `NdotH <= 0`, which cannot happen for `u2 < 1`) contributes 0 but still counts in the divisor `n` (the mean is over all samples). The sums are accumulated in binary64 in sample order and divided by `n`; each of `A` and `B` is rounded once to `float` when the texel is stored.
+
+**Singularities.** The divisions are by `NdotH`, `NdotV`, and `NdotL sqrt(...) + NdotV sqrt(...)`. `u2 < 1` and the largest `u2` is `1 - 2^-32`, so `1 - u2 >= 2^-32` is exact and `cos^2(theta) = (1 - u2) / ((1 - u2) + alpha^2 u2)` is positive and at least about `2^-32 / (2^-32 + alpha^2)`: `NdotH > 0` (the code still skips a sample whose `NdotH` is not positive). `integrateBrdfTexel` clamps `NdotV` to `[kBrdfMinNdotV, 1]` and `roughness` to `[kBrdfMinRoughness, 1]` (both `2^-16`; NaN becomes the minimum), so `NdotV >= 2^-16`, `alpha >= 2^-32` and the denominator is at least `NdotV alpha > 0`. The first texel centre of a LUT of fewer than 32768 texels is `0.5 / size > 2^-16`, so the library's own LUT never reaches either clamp (the default `max_dimension` is 16384); the clamps matter only for direct calls of `integrateBrdfTexel`. `NdotV = 1` is exact (`sin = sqrt(max(0, 1 - NdotV^2)) = 0`).
+
+#### Sampling definitions (private header `src/ibl_sampling.hpp`, shared with the specular prefilter)
+
+All binary64; only `+ - * / sqrt floor` and the `sinPi`/`cosPi` series of `image_math.hpp` (no libm transcendental function).
+
+* **Radical inverse (van der Corput)** `radicalInverseVdc(bits)`: the 32 bits reversed (the usual five-step swap network), times `2^-32`. Exact: the result is the binary fraction `0.b0 b1 ... b31`, for example `vdc(1) = 1/2`, `vdc(3) = 3/4`, `vdc(2^31) = 2^-32`, `vdc(2^32 - 1) = 1 - 2^-32`.
+* **Hammersley** `hammersley({index, count})`: `(index / count, radicalInverse(index))`, both in `[0, 1)`; the division is correctly rounded. For `count = 8`: `u2 = 0, 1/2, 1/4, 3/4, 1/8, 5/8, 3/8, 7/8`.
+* **GGX half vector** `importanceSampleGgxTangent(xi, alpha)` (tangent frame, normal `(0, 0, 1)`):
+  `cos(theta) = sqrt((1 - u2) / (1 + (alpha^2 - 1) u2))`, `sin(theta) = sqrt(1 - cos^2(theta))`, `phi = 2 pi u1` with `cos(phi) = cosPi(2 u1)` and `sin(phi) = sinPi(2 u1)`, `H = (sin(theta) cos(phi), sin(theta) sin(phi), cos(theta))`. The expression inverts the cumulative distribution of `pdf = D cos(theta)` (the test integrates `D cos sin 2 pi` numerically with libm and finds `CDF(theta(u2)) = u2` to 1e-6). `alpha = 1` gives `cos(theta) = sqrt(1 - u2)`: `u = (1/4, 3/4)` gives `H = (0, sqrt(3)/2, 1/2)`.
+* **Tangent frame** `makeTangentFrame(n)` for a unit `n`: the helper axis is `+x` when `|n.z| >= 0.999` and `+z` otherwise (a comparison of binary64 values: exact, no libm), `tangent = normalize(helper x n)`, `bitangent = n x tangent`; `tangent x bitangent = n`. For `n = (0, 0, 1)` the tangent is `(0, -1, 0)` and the bitangent `(1, 0, 0)`. `importanceSampleGgx(xi, alpha, n)` is `tangentToWorld(frame, importanceSampleGgxTangent(xi, alpha))`. The LUT uses the tangent form (its normal is fixed), so the frame rule does not affect the LUT bytes.
+
+#### Accuracy and cost (measured)
+
+Reference: an independent midpoint quadrature in the test, `4096 x 1024` points over `(u2, phi)` with libm (converged to 3e-4 against a `1024 x 256` grid), at the 16 points `NdotV, roughness in {0.25, 0.5, 0.75, 1}`. Maximum absolute error of `A` and `B` of the Hammersley estimator: 16 samples 0.096, 64 samples 0.035, 256 samples 0.0145, 1024 samples 0.0048, 4096 samples 0.0009. The error is not monotone point by point (the integrand has a kink where `NdotL` reaches 0); at `NdotV = 0.05`, `roughness = 0.5` it is still 0.004 at 1024 and 4096 samples and 2e-5 to 7e-4 from 16384 samples on, so 1024 samples are good to about 0.01 except near grazing angles, where more samples (or a larger LUT sampled with filtering) are advisable. Closed forms: at `roughness = 1/1024` the library is within 7e-8 of `(1 - (1 - NdotV)^5, (1 - NdotV)^5)` (the `alpha -> 0` limit, `G2 -> 1`, `H = N`); at `NdotV = 1`, `roughness = 1` (`alpha = 1`, `D = 1/pi`) the integral is exactly `A + B = 1 - ln 2 = 0.306853` and the library gives 0.306883 at 16384 samples. The comparison with published tables of the Karis LUT was NOT done: those tables use the Schlick-GGX visibility with `k = alpha / 2` (a different `G`) and differ from this height-correlated one by design; the quadrature and the closed forms above are the reference.
+
+Range: `A, B >= 0` exactly (every term is a product of non-negative numbers); `A + B` is the mean of `G_vis` and so at most 1 up to the estimator error. A single `G_vis` can exceed 1, so the test asserts `A + B <= 1 + 5e-3`; measured over sizes 1 to 32 and 1 to 1024 samples (16 or more): at most `1.00095`. No NaN or Inf was found in any texel.
+
+Cost: `size^2 * sample_count` integrand evaluations, single threaded, about 50 to 55 ns each (optimised GCC): 64 x 64 x 128 takes 0.02 s, 128 x 128 x 512 0.34 s, 256 x 256 x 1024 2.7 s (one core of the development machine; unoptimised builds are several times slower). The result is `size^2 * 8` bytes (512 KiB at 256). There is no cancellation and no work limit: the size is limited by `BrdfLutOptions::limits`, the work is the application's choice.
+
+#### Determinism
+
+Same bytes on every platform and compiler (only `+ - * / sqrt floor` and the fixed series; no parallelism; Asset is built with `-ffp-contract=off`). `asset.ibl_brdf` pins FNV-1a hashes of three whole LUTs (16 x 16 with 64 samples, 32 x 32 with 128, 8 x 8 with 1024), which hold on the Nix GCC and on the Debian GCC of the verification container. The test built `-O2 -mfma -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off`, `-O0 -ffp-contract=off` and, as a control, `-O2 -mfma -ffp-contract=fast` gave the same hashes (as for the earlier CPU image functions the control does NOT differ, which only shows these cases are robust: the final rounding to float hides last-bit differences of the binary64 sums; `-ffp-contract=off` stays the rule).
+
+#### Errors
+
+`BrdfLutError` (category `terreate.asset.ibl_brdf`; values start at 1, append-only): `invalid_size` (size 0), `invalid_sample_count` (0). A size beyond `BrdfLutOptions::limits` is `DecodeError::dimension_exceeded` or `pixel_count_exceeded` (from `checkImageSize`, unchanged); a byte size that does not fit `std::size_t` is `ImageDataError::size_overflow`. All are reported before the result is allocated. Allocation failure throws `std::bad_alloc`.
+
+#### Tests
+
+`asset.ibl_brdf` (public API only): errors, the image properties, the texel and axis conventions (row 0 lowest roughness, column = NdotV, R = A, G = B), ranges for six sizes and five sample counts, the closed forms, convergence against the quadrature, input clamping, three golden hashes, a loose performance bound. `asset.ibl_sampling` (the private header, a documented exception of the include boundary check): the first values of the van der Corput sequence and bit reversal against the bit-by-bit definition, Hammersley for `count = 8`, the half vector for `alpha = 1` and `alpha = 1/2` at known points, unit length within `1e-15` and the hemisphere (down to `alpha = 2^-32`), the CDF check, orthonormal right-handed frames for axis-aligned, pole-near and random normals.
+
+#### Not covered
+
+The specular prefilter of environment maps, the irradiance (SH) part and the GPU upload of the LUT and of environments are separate parts of #290. The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
