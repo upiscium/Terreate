@@ -42,6 +42,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   GGX with `alpha = roughness^2`, Smith-GGX height-correlated visibility, Karis split sum with `N = V = R`, the shader computes `F0 * A + B` with `A` in R and `B` in G, `uv = (NdotV, roughness)`, texel centres
   `(x + 0.5) / size`, row 0 is the lowest roughness. Hammersley sampling and GGX half-vector sampling (private `src/ibl_sampling.hpp`, shared with the later specular prefilter) in binary64 with no libm transcendental,
   deterministic across platforms (golden hashes). `BrdfLutError` (`terreate.asset.ibl_brdf`) is new. No GPU upload, no prefilter, no multiple-scattering compensation. Tests: `asset.ibl_brdf`, `asset.ibl_sampling`.
+- **CPU specular prefilter, part 3 of #290 (refs #290)**: `<terreate/asset/ibl_specular.hpp>` adds `prefilterSpecular(cube, SpecularPrefilterOptions) -> Result<ImageData>`: a six-layer linear `rgba32f` cube becomes a `rgba32f` cube with `mip_count` levels (tightly packed, alpha 1) in which level `m` is the environment convolved with a GGX lobe of roughness `m / (mip_count - 1)` (`RoughnessMipMapping::linear_in_mip`, `alpha = roughness^2`, `N = V = R`). Level 0 is the input (a byte-exact copy of the RGB for an equal `base_face_size`, otherwise a bilinear resampling); the level `m >= 1` texels are the `N.L`-weighted average of `sample_counts[m]` Hammersley/GGX importance samples of level 0 of the input (bilinear, seam-aware via a neighbour table now shared in the private `src/cube_addressing.hpp`, moved unchanged from `image_cube.cpp`). The clamp decision (`max_radiance`, per channel, applied to every texel read) and the `DecodeLimits` are constructor arguments; `mip_count`, `base_face_size`, `sample_counts`, `roughness_mapping`, `max_output_bytes` and `max_total_samples` start at values that are refused. `IblError` gains `invalid_mip_count`, `invalid_sample_counts`, `output_too_large` and `sample_limit_exceeded` (appended). Deterministic binary64 without libm transcendentals (golden hashes of full outputs; they also held under the `-ffp-contract=fast` control because the output is `float`). Not included: source mip selection (Krivanek), GPU generation, `rgba16f` / RGB9E5 output, `IblData` and the cube upload (later parts of #290). Test: `asset.ibl_specular`; docs: `docs/architecture/asset.md` "Specular prefilter".
 - **The text example and the glyph rendering walk-through, part 4 of #344 (refs #344, #203; with parts 1 to 3 this completes the scope of #344)**: `examples/text` (target
   `terreate_example_text`, CTest `example.text`) is a window that draws hand-placed glyphs with the baseline glyph renderer: one signed distance field baked at 32 px per em drawn at 32, 64 and 96 px,
   next to a coverage raster of the same shapes (exact at 32 px, stretched to 64 and 96: blurry by design), and a line rebuilt every frame in a buffer leased from a `TransientBufferPool` (the frame number
@@ -342,6 +343,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   "Not stated / gaps" to what is still not established. Four behaviors an application may not expect are stated, not changed
   (the sink threads, `retired()` written through a `const Swapchain &`, the queue lock for blocking uploads, the stale
   `error_target` read after a concurrent Runtime destruction). No code changed.
+- **Real-hardware verification recorded (refs #539, #505, #344; documentation only, no code or test threshold changed)**: on 2026-12-08, commit
+  `d003f1c`, Hyprland 0.57.0 on Wayland. Glyph rendering (#539): the measured differences on the RTX 4070 Laptop, the Intel RPL-S and
+  llvmpipe are within the thresholds, which are unchanged (`asset_graphics_glyph.md`, "Real-hardware verification (#539)"); float filtering
+  passes on all three, the scripted and interactive checks of the examples passed on the RTX 4070. Compressed textures (#505): ETC2 RGB/RGBA
+  and ASTC 4x4 verified at pixel level on the Intel RPL-S with measured errors recorded (UASTC to ETC2 max 116 of 140, the closest to its bound;
+  bounds unchanged; `asset_basisu.md`). The documentation now states that corners of single-channel `sdf` shapes round off with magnification
+  (expected), documents the window rule `^(terreate)( .*)?$` (the title of `examples/text` has a description after `terreate`), and the
+  Hyprland 0.57 close request `hl.dsp.window.close`. **Not verified: AMD, Apple and mobile GPUs, other Mesa versions, ETC2 and ASTC on
+  any device other than the one Intel RPL-S, the `--font` window path, and the `SKIP reason=no optimal-tiling transfer support` lines of
+  `graphics.image_upload_formats` that are not attributed to a device.**
 
 ## [0.2.0] - 2026-12-03
 

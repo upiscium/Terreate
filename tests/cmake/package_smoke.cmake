@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|shapes|intersection)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|shapes|intersection)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -271,7 +271,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode ibl_error ibl_sh ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -2054,6 +2054,7 @@ set(_asset_source [=[
 #include <terreate/asset/glyph_pack.hpp>
 #include <terreate/asset/ibl_sh.hpp>
 #include <terreate/asset/ibl_brdf.hpp>
+#include <terreate/asset/ibl_specular.hpp>
 #include <terreate/asset/image_convert.hpp>
 #include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
@@ -2073,6 +2074,7 @@ set(_asset_source [=[
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -2207,6 +2209,29 @@ int main() {
   if (refused_srgb ||
       refused_srgb.error().code() != asset::make_error_code(asset::IblError::invalid_interpretation))
     return 194;
+  // #290: an installed specular prefilter: the uniform cube of value 2 prefiltered to 2 x 2 with
+  // two levels is 2 in the rough level, with alpha 1; a missing sample count is refused with the
+  // named category.
+  const std::array<std::uint32_t, 2> prefilter_samples{0, 8};
+  asset::SpecularPrefilterOptions prefilter_options(std::nullopt, asset::DecodeLimits{});
+  prefilter_options.mip_count = 2;
+  prefilter_options.base_face_size = 2;
+  prefilter_options.sample_counts = prefilter_samples;
+  prefilter_options.roughness_mapping = asset::RoughnessMipMapping::linear_in_mip;
+  prefilter_options.max_output_bytes = 1U << 20;
+  prefilter_options.max_total_samples = 1000;
+  const auto prefiltered = asset::prefilterSpecular(environment, prefilter_options);
+  if (!prefiltered || prefiltered->mip_levels != 2 || prefiltered->array_layers != 6) return 195;
+  const auto *rough_level = prefiltered->find(1, 5);
+  float rough_texel[4] = {};
+  if (rough_level == nullptr) return 196;
+  std::memcpy(rough_texel, prefiltered->data.data() + rough_level->offset, sizeof rough_texel);
+  if (rough_texel[0] != 2.0F || rough_texel[2] != 2.0F || rough_texel[3] != 1.0F) return 197;
+  prefilter_options.sample_counts = std::span<const std::uint32_t>(prefilter_samples).first(1);
+  const auto refused_counts = asset::prefilterSpecular(environment, prefilter_options);
+  if (refused_counts ||
+      refused_counts.error().code() != asset::make_error_code(asset::IblError::invalid_sample_counts))
+    return 198;
   // #342: an installed FontSet validates, the reference fallback selects the second face for a
   // code point only it covers, and a zero face id is refused with the named category.
   asset::FontFace latin;
