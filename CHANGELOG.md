@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Text shaping contract, part 1 of #301 (refs #301, #203)**: `<terreate/asset/text_shape.hpp>`, CPU-only and without a shaper. New error category
+  `TextShapeError` (`terreate.asset.text_shape`, values from 1, append-only; `FontError` is not extended). Types: `Direction` (`ltr`, `rtl`; 0 invalid, vertical
+  rejected), `ScriptTag` (ISO 15924, `makeScriptTag`, `kScriptLatn` / `kScriptZyyy` / `kScriptZinh`), `LanguageTag` (`makeLanguageTag`), `ShapeFeature`,
+  `Utf8Policy` and `MissingCoverage` (required, no default), `ShapeLimits` (explicit members; `defaultShapeLimits()` is 65536 / 65536 / 1024 / 262144 / 32 / 35),
+  `ShapeRequest` (every member a constructor argument, text borrowed), and the owning result `ShapeResult` (`ShapedGlyph`, `ShapedRun`; positions in font units of the run's face,
+  y down, glyphs of a run in visual order, `cluster` a byte offset into the original text, `bidi_level` reserved). Functions: `validate` for requests, results (with or without
+  the text length) and language tags (never repairs, reports the first violation with its index), `decodeUtf8` (strict; `replace_fffd` replaces each maximal subpart by one U+FFFD) and
+  `encodeUtf8`, `buildClusters` (`ShapedCluster`, correct for rtl), and `measureShaped` (`TextMetrics`: y-down pixels, one float rounding of binary64 sums).
+  Not included: itemization and fallback, the shaper, the glue to glyph placement, wrapping, HarfBuzz, bidi (later parts of #301). Test: `asset.text_shape`.
+
 - **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
   math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
   `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).

@@ -30,6 +30,7 @@ add_library(terreate_asset STATIC
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
+  src/text_shape.cpp
   include/terreate/asset/compressed_image.hpp
   include/terreate/asset/compressed_mesh.hpp
   include/terreate/asset/decode.hpp
@@ -53,7 +54,8 @@ add_library(terreate_asset STATIC
   include/terreate/asset/mesh_data.hpp
   include/terreate/asset/model_data.hpp
   include/terreate/asset/primitives.hpp
-  include/terreate/asset/resource_resolver.hpp)
+  include/terreate/asset/resource_resolver.hpp
+  include/terreate/asset/text_shape.hpp)
 target_include_directories(terreate_asset
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
