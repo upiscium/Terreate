@@ -33,19 +33,19 @@ that is not NixOS, the host's GPU driver may be invisible from the Nix shell, an
 lists only `llvmpipe`/lavapipe. If the examples print `device=llvmpipe` (or any CPU device), the run does not
 verify a real GPU: record that, and do not count the run as a hardware verification.
 
-**Check that Wayland is used.** While an example runs, `hyprctl clients` lists its window (title `terreate`);
+**Check that Wayland is used.** While an example runs, `hyprctl clients` lists its window (title `terreate`, for `examples/text` `terreate` followed by a description);
 its entry must say `xwayland: 0`.
 
 ## 1. Float the example windows
 
-The examples create a window titled `terreate`. A tiling compositor sizes it itself and may refuse the scripted
-resize. Add a window rule that makes windows titled `terreate` floating before steps 2 and 3. The rule syntax
+The examples create a window titled `terreate` (`examples/text` appends a description: `terreate text: distance field (warm) against coverage (blue)`). A tiling compositor sizes it itself and may refuse the scripted
+resize. Add a window rule that makes windows whose title starts with `terreate` floating before steps 2 and 3. The rule syntax
 (`windowrule`/`windowrulev2`) depends on the Hyprland version: use the one of your version (see the Hyprland
 wiki, "Window Rules"), and note which you used. Hyprland 0.57 and later is configured
 with Lua: there is no `hyprctl keyword`, `windowrule` or `windowrulev2`, and the legacy `hyprctl dispatch` syntax is
 gone. A rule can then be added to the running session through `hyprctl repl` with
-`hl.window_rule({ name = "terreate-release-verification", match = { title = "^(terreate)$" }, float = true })`
-(it lasts until the configuration is reloaded: reload it afterwards to remove the rule). A rule is needed because the scripted runs end in about two
+`hl.window_rule({ name = "terreate-release-verification", match = { title = "^(terreate)( .*)?$" }, float = true })`
+(it lasts until the configuration is reloaded: reload it afterwards to remove the rule). The pattern `^(terreate)( .*)?$` and not `^(terreate)$` because the title of `examples/text` is `terreate` followed by a description: the exact pattern left that window tiled in the #539 run (resizing and maximizing still worked). A rule is needed because the scripted runs end in about two
 seconds: there is no time to float the window by hand.
 
 ## 2. The gate on the real GPU and Wayland
@@ -80,16 +80,17 @@ which retirement path ran.
 
 ### 3b. Glyph rendering measurements (#539)
 
-The glyph renderer's tolerances against the CPU reference were measured on lavapipe and one NVIDIA GPU only
-(`docs/architecture/asset_graphics_glyph.md`, "Verification of part 3"). #539 is where the owner records measurements
-on other real devices. Run, on each real device (see step 5 for choosing one):
+The glyph renderer's tolerances against the CPU reference were measured on lavapipe, NVIDIA (RTX 4080 and RTX 4070 Laptop)
+and Intel (RPL-S) (`docs/architecture/asset_graphics_glyph.md`, "Verification of part 3" and "Real-hardware verification
+(#539)", which records the 2026-12-08 run on commit d003f1c: all measured values were within the thresholds, which are unchanged).
+#539 is where the owner records measurements on other real devices (AMD, Apple and mobile GPUs are not measured). Run, on each real device (see step 5 for choosing one):
 
 ```sh
 ctest --test-dir .build/default -R "^(integration\.asset_graphics\.glyph_(render|atlas_upload)|example\.text_scene)$" -V
 ```
 
 and copy the `measure device=... max=... mean=...` lines of `glyph_render` and the `edge-spread sdf96=... coverage96=...`
-line of `example.text_scene` to #539. A device that is not llvmpipe and whose `max` exceeds the thresholds, or whose distance-field edge spread is not clearly below the coverage one (about 0.2 to 0.5 against about 2 on the two measured devices), is a finding.
+line of `example.text_scene` to #539. A device that is not llvmpipe and whose `max` exceeds the thresholds, or whose distance-field edge spread is not clearly below the coverage one (0.18 to 0.48 against 1.91 to 2.05 on the three devices measured on 2026-12-08), is a finding.
 
 ## 4. Interactive checks (not covered by any test)
 
@@ -103,7 +104,7 @@ the window is closed). The window is floating by the rule of step 1.
 | Resize | Drag the window edges for about 20 s, large and small | No persisting artifacts, no crash, no `validation` line in the terminal |
 | `out_of_date` | The resizing above | At exit the `paths` line is printed: note `present_out_of_date` and `acquire_out_of_date` |
 | Hidden window | Move it to the special workspace without focusing it (`hyprctl dispatch movetoworkspacesilent special`; on Hyprland 0.57 and later `hl.dsp.window.move({ workspace = "special", window = "address:0x...", follow = false })`), wait 10 s, bring it back (`hyprctl dispatch togglespecialworkspace`, then move it to your workspace; on 0.57 `hl.dsp.workspace.toggle_special("special")` and `hl.dsp.window.move({ workspace = 1, ... })`) | Rendering resumes; no crash; no validation message. Hyprland does **not** minimize the window, so the framebuffer keeps its size: `zero_size_waits` and `deferred_zero_extent` in the `paths` line stay 0, and the zero-size recovery path is **not** exercised by this check. Record the two counters |
-| Close request | Close with the window's own close button, or `hyprctl clients` for its `address` then `hyprctl dispatch closewindow address:<address>` (do not use `killactive`: it closes the focused window, which may be your terminal; on 0.57 and later focus the window by address, check that it is the active one, then `hl.dsp.window.close({ window = "address:0x..." })`) | The process exits with status 0 and prints `shutdown retirement=...` |
+| Close request | Close with the window's own close button, or `hyprctl clients` for its `address` then, before Hyprland 0.57, `hyprctl dispatch closewindow address:<address>`; on 0.57 and later that form is rejected and `hyprctl dispatch 'hl.dsp.window.close({ window = "address:<address>" })'` works (verified on 0.57.0, #539; it ends the process with status 0). Do not use `killactive`: it closes the focused window, which may be your terminal | The process exits with status 0 and prints `shutdown retirement=...` |
 | Idle | Leave it running 2 minutes | No messages, no visible CPU growth |
 
 If a compositor command differs on your version, do the equivalent action and note it.

@@ -270,14 +270,15 @@ uploads a two page atlas (with padded input pitch) in every format the device su
 texel back with the `texelFetch` compute shader of `tests/texel_fetch_shader.hpp` through the plan's view
 and sampler, and compares byte for byte (8-bit), bit for bit (float) or after the sRGB decode, with the
 R/B swap of the colour view proven by a negative control; a format the device lacks is SKIP with the
-reason. The gate is a lavapipe run; real-hardware coverage is tracked in #539.
+reason. The gate is a lavapipe run; the float filtering and the formats were also run on an NVIDIA and an Intel GPU
+(see "Real-hardware verification (#539)" below).
 
 ### Not covered by part 2
 
 - The shader, descriptor set layout, pipeline and draw helper (part 3, described below), the example (part 4, "Drawing text with a baked atlas").
 - Dynamic atlas growth, eviction or page reuse: the image is created once from a finished atlas.
 - The blend state for `premultiplied` colour glyphs (part 3: the shaders always output premultiplied colour, see "Blend state").
-- Real-hardware verification of the formats and filters (#539).
+- Real-hardware verification of the formats and filters beyond the three devices of #539 (AMD, Apple and mobile GPUs).
 
 
 ## Shaders, descriptions and the draw helper (#344, part 3)
@@ -498,8 +499,8 @@ colour format, a zero count for a buffer description), `null_resource`, `invalid
 - `integration.asset_graphics.glyph_render_freetype` (GPU, with the FreeType Adapter): the fixture glyph A as coverage (1:1)
   and as a generated r8 field (k = 1 and 2).
 
-**Measured differences from the CPU reference, in 1/255 (PROVISIONAL, the thresholds keep a margin; real hardware is
-#539).** Per case the test prints `measure device=... case=... max=... mean=...`:
+**Measured differences from the CPU reference, in 1/255 (measured on lavapipe, NVIDIA and Intel; thresholds unchanged, all
+measured values are within them; see "Real-hardware verification (#539)").** Per case the test prints `measure device=... case=... max=... mean=...`:
 
 | device | coverage 1:1 | sdf, msdf, mtsdf k=0.5 / 1 / 2 | colour k=0.5 / 1 / 2 | blend | dynamic text | FreeType A (cov / sdf k=1 / sdf k=2) |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -510,7 +511,38 @@ The means are at most 0.11 in every case (NVIDIA at most 0.04; the table above i
 everything drawn through the distance ramp max 12, mean 0.25. The distance ramp multiplies a one-LSB texture
 filtering difference by `screenPxRange` (4, 8 and 16 at k = 0.5, 1 and 2), which is why the difference of lavapipe, which
 appears to filter 8-bit texels at low precision, grows with the draw scale and the threshold for fields is wider
-than for colour. Only two devices were measured (lavapipe and one NVIDIA GPU).
+than for colour. The table above is the first run on two devices (lavapipe and one NVIDIA GPU); the run on three devices
+of #539 follows.
+
+### Real-hardware verification (#539)
+
+Run on 2026-12-08, commit `d003f1c`, Hyprland 0.57.0 on Wayland (`WAYLAND_DISPLAY=wayland-1`), Vulkan instance 1.4.350.
+Devices: NVIDIA GeForce RTX 4070 Laptop GPU (driver 595.112.07), Intel RPL-S (Mesa 26.2.0 / 26.3.0) and llvmpipe. The examples ran on the RTX 4070
+(`device=` was not llvmpipe).
+
+Measured with `integration.asset_graphics.glyph_render` and `example.text_scene` (max in 1/255; thresholds: coverage 1, colour 3,
+distance field 12, mean 0.25; **all values are within the thresholds, which are unchanged**):
+
+| device | distance field max | colour / blend / dynamic max | coverage max | mean (worst case) | edge spread sdf96 / coverage96 |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4070 Laptop | 1.0 | 1.0 | 0 | 0.034 | 0.18 / 1.91 |
+| Intel RPL-S | 1.0 | 1.0 | 0 | 0.034 | 0.37 / 2.05 |
+| llvmpipe | 8.0 | 3.0 | 0 | 0.042 | 0.48 / 2.05 |
+
+- **Float filtering** (`R32_SFLOAT` and `RGBA32F` sampled with a linear filter): PASS on all three devices
+  (`glyph_atlas_upload` exercised=14 skipped=0, no SKIP).
+- **Scripted runs** (`--frames 90 --resize-at 30 --require-validation --require-resize`): `triangle`, `textured_quad` and `text` PASS
+  (presented=90, resize observed; `text`: glyphs=38 atlases=2 kinds=sdf,coverage, dynamic-line buffers created=1 reused=89), no validation lines.
+- **Interactive checks** (RTX 4070 Laptop): the picture of `triangle` and `textured_quad` was as expected; in `text` the warm distance-field lines stay sharp at
+  every size, during resizing and when maximized, and the blue coverage lines (64 and 96 px) blur as they grow, clearly more than the warm ones; the pink
+  frame-counter line changes every frame; no flicker, missing line, crash or validation line. A close request ends each example with exit status 0. In
+  `text`, at exit: `frames=PASS presented=105975`, `recreations=11 retired_via_queue=11`, dynamic-line buffers `created=1 reused=105974`, all
+  acquire and present out-of-date and suboptimal counters 0. Idle for about 2 minutes: the RSS stayed constant (263,512 kB), CPU did not grow, no output.
+- `xwayland: false` was confirmed for the `text` window. For the first (scripted) run the window was not caught by `hyprctl clients`, so
+  `xwayland: 0` was not confirmed for it.
+
+**Not verified:** AMD, Apple and mobile GPUs, and other driver versions than those named; the optional `--font` (FreeType) path of `examples/text` was
+not run on a window; the interactive checks ran on one device (the RTX 4070 Laptop), not on the Intel GPU.
 
 ### Not covered by part 3
 
@@ -521,8 +553,8 @@ than for colour. Only two devices were measured (lavapipe and one NVIDIA GPU).
 - Subpixel (LCD) rendering, gamma-correct blending of coverage glyphs and sRGB target handling beyond what the format
   of the target does.
 - Sorting, batching, clipping, atlases that grow or evict, and any frame loop: the application owns them.
-- Hardware verification on real devices other than the two measured, and conformance of `fwidth` derivatives across
-  vendors (#539).
+- Hardware verification on real devices other than the three of #539 (NVIDIA RTX 4070 Laptop, Intel RPL-S, llvmpipe), and
+  conformance of `fwidth` derivatives across vendors (AMD, Apple, mobile GPUs).
 
 ## Drawing text with a baked atlas (#344, part 4)
 
@@ -601,8 +633,16 @@ three small headers and one `main.cpp`, so that each step below is one function 
 From top to bottom, in a mid-grey window: warm lines are the distance field at 32, 64 and 96 pixels per em from the one 32 pixel bake;
 blue lines are the coverage raster at 32 (exact), then stretched to 64 and 96; a pink line is the frame number in binary. The
 distance-field text stays sharp when it is magnified and when the window is resized; the stretched coverage text blurs.
-The offscreen test measures this as the "edge spread" along one scan line over the disc (the sum of 4 t (1 - t) over its pixels, so a pixel half way between the grey and the colour counts 1): at 96 pixels the distance-field disc scores 0.18 on one NVIDIA GPU and 0.48 on lavapipe, the stretched coverage disc 1.91 and 2.05. A single-channel distance field rounds sharp
-corners when it is magnified a lot (the triangle apex at 96 pixels is slightly soft); that is what the msdf of `--font` is for.
+The offscreen test measures this as the "edge spread" along one scan line over the disc (the sum of 4 t (1 - t) over its pixels, so a pixel half way between the grey and the colour counts 1): at 96 pixels the distance-field disc scores 0.18 on the RTX 4070 Laptop, 0.37 on the Intel RPL-S and 0.48 on lavapipe, the stretched coverage disc 1.91, 2.05 and 2.05.
+
+### Known visual properties
+
+- **Corners of the single-channel `sdf` shapes look rounder the larger they are scaled. This is expected, not a defect.** A
+  single-channel distance field stores only the distance to the nearest edge, so a sharp corner is reconstructed as a rounded
+  one and the rounding grows with the magnification (the triangle apex at 96 pixels is slightly soft). `psdf` improves corners
+  slightly; `msdf` and `mtsdf` preserve them (see "Glyph distance fields (#343)" in [asset.md](asset.md)), which is what the msdf of `--font` is for.
+  `examples/text` uses a single-channel `sdf` baseline, so rounded corners at large sizes are the expected result. The owner observed this
+  on real hardware (#539).
 
 ### How it is verified
 
@@ -610,7 +650,7 @@ corners when it is magnified a lot (the triangle apex at 96 pixels is slightly s
   without a window system or when the window system refuses the resize. The gate has no window system, so **the gate
   cannot verify the window path** (Swapchain, resize, presentation, the per-frame fences): that is the hardware
   verification of `docs/development/release-verification.md` (step 3 and the interactive item), and measurements are
-  recorded on #539.
+  recorded on #539 (2026-12-08, see "Real-hardware verification (#539)").
 - `example.text_scene` (CTest, GPU, every usable device, validation layer silent) is what the gate runs: it includes the
   example's own headers and draws the same scene into a 640 x 480 image, which it reads back. It checks the content, the
   clear colour in the corner, the exact colour at the centre of every solid glyph of every static line, the hole of every ring, the sharpness
@@ -627,7 +667,7 @@ corners when it is magnified a lot (the triangle apex at 96 pixels is slightly s
   draws axis-aligned pixel quads, and its strings and glyph lists are written by hand).
 - Atlas growth and eviction, text from a file with a fallback face, colour glyphs in the example (`color_bgra` is covered by
   `integration.asset_graphics.glyph_render`).
-- Real-hardware and Wayland verification: manual, #539.
+- Real-hardware and Wayland verification: manual, recorded in "Real-hardware verification (#539)"; not done for AMD, Apple, mobile GPUs and the `--font` window path.
 
 ## What is not covered
 
