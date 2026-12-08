@@ -72,9 +72,16 @@ Dir normalized(const Dir &d) {
   return {d[0] / length, d[1] / length, d[2] / length};
 }
 
-// The six faces of a cube of `n x n` rgba32f texels; `texel(face, x, y)` gives the RGB of a texel.
-ImageData makeCube(std::uint32_t n,
-                   const std::function<Rgb(std::uint32_t, std::uint32_t, std::uint32_t)> &texel) {
+// A texel of a cube: the face (layer) and the column and row in it.
+struct TexelPos {
+  std::uint32_t face = 0;
+  std::uint32_t x = 0;
+  std::uint32_t y = 0;
+};
+
+// The six faces of a cube of `n x n` rgba32f texels; `texel({face, x, y})` gives the RGB of a
+// texel.
+ImageData makeCube(std::uint32_t n, const std::function<Rgb(const TexelPos &)> &texel) {
   ImageData image;
   image.format = PixelFormat::rgba32f;
   image.interpretation = ColorInterpretation::linear;
@@ -88,7 +95,7 @@ ImageData makeCube(std::uint32_t n,
     const ImageSubresource *sub = image.find(0, face);
     for (std::uint32_t y = 0; y < n; ++y)
       for (std::uint32_t x = 0; x < n; ++x) {
-        const Rgb rgb = texel(face, x, y);
+        const Rgb rgb = texel({face, x, y});
         const std::array<float, 4> pixel{static_cast<float>(rgb[0]), static_cast<float>(rgb[1]),
                                          static_cast<float>(rgb[2]), 0.25F};
         std::memcpy(image.data.data() + sub->offset + static_cast<std::size_t>(y) * sub->row_pitch +
@@ -101,18 +108,17 @@ ImageData makeCube(std::uint32_t n,
 
 // A cube that samples `fn(unit direction of the texel centre)`.
 ImageData cubeOf(std::uint32_t n, const Function &fn) {
-  return makeCube(n, [&](std::uint32_t face, std::uint32_t x, std::uint32_t y) {
-    const double u = (static_cast<double>(x) + 0.5) / static_cast<double>(n);
-    const double v = (static_cast<double>(y) + 0.5) / static_cast<double>(n);
-    return fn(normalized(cubeDirection(kFaces[face], u, v)));
+  return makeCube(n, [&](const TexelPos &pos) {
+    const double u = (static_cast<double>(pos.x) + 0.5) / static_cast<double>(n);
+    const double v = (static_cast<double>(pos.y) + 0.5) / static_cast<double>(n);
+    return fn(normalized(cubeDirection(kFaces[pos.face], u, v)));
   });
 }
 
-void setTexel(ImageData &image, std::uint32_t face, std::uint32_t x, std::uint32_t y,
-              const std::array<float, 4> &pixel) {
-  const ImageSubresource *sub = image.find(0, face);
-  std::memcpy(image.data.data() + sub->offset + static_cast<std::size_t>(y) * sub->row_pitch +
-                  static_cast<std::size_t>(x) * sizeof pixel,
+void setTexel(ImageData &image, const TexelPos &pos, const std::array<float, 4> &pixel) {
+  const ImageSubresource *sub = image.find(0, pos.face);
+  std::memcpy(image.data.data() + sub->offset + static_cast<std::size_t>(pos.y) * sub->row_pitch +
+                  static_cast<std::size_t>(pos.x) * sizeof pixel,
               pixel.data(), sizeof pixel);
 }
 
@@ -230,9 +236,8 @@ void solidAngle() {
 void uniformEnvironment() {
   for (const std::uint32_t n : {1U, 2U, 5U, 16U}) {
     const std::array<float, 3> value = {0.5F, 2.0F, 7.0F};
-    const auto cube = makeCube(n, [&](std::uint32_t, std::uint32_t, std::uint32_t) {
-      return Rgb{value[0], value[1], value[2]};
-    });
+    const auto cube =
+        makeCube(n, [&](const TexelPos &) { return Rgb{value[0], value[1], value[2]}; });
     const auto sh = must(projectRadianceSh9(cube, options()), "uniform");
     for (std::size_t c = 0; c < 3; ++c) {
       const double expected = static_cast<double>(value[c]) * 2.0 * std::sqrt(kPi);
@@ -276,9 +281,8 @@ void centreTexels() {
       {5, {c0, 0, -c1, 0, 0, 0, 2.0 * c3, 0, 0}}, // -Z
   }};
   for (const Case &item : cases) {
-    auto cube =
-        makeCube(3, [](std::uint32_t, std::uint32_t, std::uint32_t) { return Rgb{0, 0, 0}; });
-    setTexel(cube, item.face, 1, 1, {2.0F, 0.0F, 4.0F, 1.0F});
+    auto cube = makeCube(3, [](const TexelPos &) { return Rgb{0, 0, 0}; });
+    setTexel(cube, {item.face, 1, 1}, {2.0F, 0.0F, 4.0F, 1.0F});
     const auto sh = must(projectRadianceSh9(cube, options()), "centre texel");
     for (std::size_t k = 0; k < 9; ++k) {
       check(std::fabs(sh.rgb[k][0] - 2.0 * w * item.unit[k]) < 1e-15,
@@ -289,8 +293,8 @@ void centreTexels() {
   }
   // A corner texel (0, 0) of +X: sc = 2u - 1 = -2/3, tc = -2/3, direction (1, -tc, -sc) = (1, 2/3,
   // 2/3).
-  auto cube = makeCube(3, [](std::uint32_t, std::uint32_t, std::uint32_t) { return Rgb{0, 0, 0}; });
-  setTexel(cube, 0, 0, 0, {1.0F, 1.0F, 1.0F, 1.0F});
+  auto cube = makeCube(3, [](const TexelPos &) { return Rgb{0, 0, 0}; });
+  setTexel(cube, {0, 0, 0}, {1.0F, 1.0F, 1.0F, 1.0F});
   const auto sh = must(projectRadianceSh9(cube, options()), "corner texel");
   const auto basis = referenceBasis(normalized({1.0, 2.0 / 3.0, 2.0 / 3.0}));
   const double wc = cubeTexelSolidAngle(3, {0, 0});
@@ -473,13 +477,11 @@ void evaluateNormalisation() {
 
 void clampOption() {
   constexpr std::uint32_t n = 6;
-  const auto uniform = [](std::uint32_t, std::uint32_t, std::uint32_t) {
-    return Rgb{1.0, 2.0, 3.0};
-  };
+  const auto uniform = [](const TexelPos &) { return Rgb{1.0, 2.0, 3.0}; };
   auto bright = makeCube(n, uniform);
-  setTexel(bright, 2, 3, 1, {1000.0F, 1.0F, -50.0F, 1.0F});
+  setTexel(bright, {2, 3, 1}, {1000.0F, 1.0F, -50.0F, 1.0F});
   auto capped = makeCube(n, uniform);
-  setTexel(capped, 2, 3, 1, {10.0F, 1.0F, -50.0F, 1.0F});
+  setTexel(capped, {2, 3, 1}, {10.0F, 1.0F, -50.0F, 1.0F});
   const auto unclamped = must(projectRadianceSh9(bright, options()), "unclamped");
   const auto clamped = must(projectRadianceSh9(bright, options(10.0)), "clamped");
   const auto reference = must(projectRadianceSh9(capped, options()), "reference");
@@ -493,8 +495,7 @@ void clampOption() {
   check(maxDifference(high, none) == 0.0, "a clamp above every texel is the identity");
   const auto low = must(projectRadianceSh9(makeCube(n, uniform), options(1.5)), "low");
   const auto flat =
-      must(projectRadianceSh9(makeCube(n, [](std::uint32_t, std::uint32_t,
-                                             std::uint32_t) { return Rgb{1.0, 1.5, 1.5}; }),
+      must(projectRadianceSh9(makeCube(n, [](const TexelPos &) { return Rgb{1.0, 1.5, 1.5}; }),
                               options()),
            "flat");
   check(maxDifference(low, flat) == 0.0, "the clamp applies per channel");
@@ -510,7 +511,7 @@ void clampOption() {
 }
 
 void errors() {
-  const auto uniform = [](std::uint32_t, std::uint32_t, std::uint32_t) { return Rgb{1, 1, 1}; };
+  const auto uniform = [](const TexelPos &) { return Rgb{1, 1, 1}; };
   const auto good = makeCube(4, uniform);
   check(static_cast<bool>(projectRadianceSh9(good, options())), "the good cube projects");
 
@@ -613,7 +614,7 @@ void errors() {
       auto cube = makeCube(4, uniform);
       std::array<float, 4> pixel{1.0F, 1.0F, 1.0F, 1.0F};
       pixel[channel] = bad;
-      setTexel(cube, 5, 3, 3, pixel);
+      setTexel(cube, {5, 3, 3}, pixel);
       check(hasError(projectRadianceSh9(cube, options()), IblError::non_finite_input),
             "a non-finite texel");
       // Even with a clamp: infinity is an error, not a large value.
@@ -622,7 +623,7 @@ void errors() {
     }
   }
   auto alpha = makeCube(4, uniform);
-  setTexel(alpha, 0, 0, 0, {1.0F, 1.0F, 1.0F, std::numeric_limits<float>::quiet_NaN()});
+  setTexel(alpha, {0, 0, 0}, {1.0F, 1.0F, 1.0F, std::numeric_limits<float>::quiet_NaN()});
   check(static_cast<bool>(projectRadianceSh9(alpha, options())), "alpha is ignored");
   // Limits before any texel is read.
   DecodeLimits tight;
@@ -637,7 +638,7 @@ void errors() {
         "pixel limit");
   // The limit is checked before the texels: a NaN cube over the limit reports the limit.
   auto nan_cube = makeCube(4, uniform);
-  setTexel(nan_cube, 0, 0, 0, {std::numeric_limits<float>::quiet_NaN(), 0, 0, 0});
+  setTexel(nan_cube, {0, 0, 0}, {std::numeric_limits<float>::quiet_NaN(), 0, 0, 0});
   check(hasError(projectRadianceSh9(nan_cube, IrradianceSh9Options(std::nullopt, tight)),
                  DecodeError::dimension_exceeded),
         "limits come before the texels");
@@ -790,13 +791,20 @@ std::uint64_t hashOf(const Sh9Coefficients &sh, std::uint64_t hash) {
 }
 
 // Deterministic, integer-only texel values (no libm): an LCG.
-ImageData lcgCube(std::uint32_t n, std::uint64_t seed, double scale, double offset) {
-  std::uint64_t state = seed;
-  return makeCube(n, [&](std::uint32_t, std::uint32_t, std::uint32_t) {
+struct LcgSpec {
+  std::uint32_t size = 0;
+  std::uint64_t seed = 0;
+  double scale = 1.0;
+  double offset = 0.0;
+};
+
+ImageData lcgCube(const LcgSpec &spec) {
+  std::uint64_t state = spec.seed;
+  return makeCube(spec.size, [&](const TexelPos &) {
     Rgb rgb{};
     for (double &channel : rgb) {
       state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-      channel = static_cast<double>(state >> 40) / 16777216.0 * scale + offset;
+      channel = static_cast<double>(state >> 40) / 16777216.0 * spec.scale + spec.offset;
     }
     return rgb;
   });
@@ -821,7 +829,7 @@ void determinism() {
   }};
   for (const Case &item : cases) {
     std::uint64_t hash = 14695981039346656037ULL;
-    const auto cube = lcgCube(item.size, item.seed, item.scale, item.offset);
+    const auto cube = lcgCube({item.size, item.seed, item.scale, item.offset});
     const auto sh = must(projectRadianceSh9(cube, options(item.clamp)), "golden");
     const auto again = must(projectRadianceSh9(cube, options(item.clamp)), "golden again");
     check(maxDifference(sh, again) == 0.0, "the projection is repeatable");
@@ -846,7 +854,7 @@ void determinism() {
 
 void inputUnchanged() {
   const auto cube = cubeOf(5, smooth);
-  const ImageData copy = cube;
+  const auto copy = cubeOf(5, smooth);
   (void)must(projectRadianceSh9(cube, options(3.0)), "unchanged");
   check(cube.data == copy.data && cube.subresources == copy.subresources, "the input is unchanged");
 }

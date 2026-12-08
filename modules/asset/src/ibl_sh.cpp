@@ -124,8 +124,14 @@ bool readTexel(const std::byte *at, const std::optional<double> &max_radiance,
 }
 
 // Adds one texel: weight * radiance * basis(direction of the centre), in the fixed order k, c.
-void accumulate(Sh9Coefficients &sum, double weight, const std::array<double, 3> &rgb,
-                const std::array<double, 3> &direction) noexcept {
+struct Sample {
+  double weight = 0.0;
+  std::array<double, 3> rgb{};
+  std::array<double, 3> direction{};
+};
+
+void accumulate(Sh9Coefficients &sum, const Sample &sample) noexcept {
+  const auto &[weight, rgb, direction] = sample;
   const double length = std::sqrt((direction[0] * direction[0] + direction[1] * direction[1]) +
                                   direction[2] * direction[2]);
   const std::array<double, 3> unit{direction[0] / length, direction[1] / length,
@@ -139,15 +145,21 @@ void accumulate(Sh9Coefficients &sum, double weight, const std::array<double, 3>
 
 // One face, rows top to bottom, columns left to right. `texels` is the first byte of the face.
 // False when a texel is not finite.
-bool projectFace(Projection &state, CubeFace face, const std::byte *texels, std::size_t row_pitch,
-                 std::uint32_t size) {
-  const std::size_t last = static_cast<std::size_t>(size);
+struct FaceView {
+  CubeFace face = CubeFace::positive_x;
+  const std::byte *texels = nullptr;
+  std::size_t row_pitch = 0;
+  std::uint32_t size = 0;
+};
+
+bool projectFace(Projection &state, const FaceView &view) {
+  const std::size_t last = static_cast<std::size_t>(view.size);
   for (std::size_t i = 0; i <= last; ++i)
     state.prev[i] = corner(state.edges[i], state.edges[0]);
   for (std::size_t y = 0; y < last; ++y) {
     for (std::size_t i = 0; i <= last; ++i)
       state.next[i] = corner(state.edges[i], state.edges[y + 1]);
-    const std::byte *row = texels + y * row_pitch;
+    const std::byte *row = view.texels + y * view.row_pitch;
     const double v = (static_cast<double>(y) + 0.5) / state.n;
     for (std::size_t x = 0; x < last; ++x) {
       std::array<double, 3> rgb{};
@@ -156,7 +168,7 @@ bool projectFace(Projection &state, CubeFace face, const std::byte *texels, std:
       const double weight =
           quad(state.prev[x], state.prev[x + 1], state.next[x], state.next[x + 1]);
       const double u = (static_cast<double>(x) + 0.5) / state.n;
-      accumulate(state.sum, weight, rgb, cubeDirection(face, u, v));
+      accumulate(state.sum, {weight, rgb, cubeDirection(view.face, u, v)});
     }
     std::swap(state.prev, state.next);
   }
@@ -221,7 +233,7 @@ auto projectRadianceSh9(const ImageData &cube, const IrradianceSh9Options &optio
     const ImageSubresource *sub = cube.find(0, layer);
     if (sub == nullptr) // validate guarantees every (mip, layer) is present
       return std::unexpected(makeError(IblError::invalid_cube, op, "a face has no level 0"));
-    if (!projectFace(state, kFaces[layer], cube.data.data() + sub->offset, sub->row_pitch, size))
+    if (!projectFace(state, {kFaces[layer], cube.data.data() + sub->offset, sub->row_pitch, size}))
       return std::unexpected(
           makeError(IblError::non_finite_input, op,
                     "a texel of face " + std::to_string(layer) + " is NaN or infinite"));
