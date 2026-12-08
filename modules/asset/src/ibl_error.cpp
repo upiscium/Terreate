@@ -24,6 +24,14 @@ public:
       return "a size computation of the operation overflows";
     case IblError::invalid_direction:
       return "the direction is zero or not finite";
+    case IblError::invalid_mip_count:
+      return "the mip count is 0 or above the full mip chain";
+    case IblError::invalid_sample_counts:
+      return "the sample counts do not match the mip count or a count is 0";
+    case IblError::output_too_large:
+      return "the result is larger than the allowed output size";
+    case IblError::sample_limit_exceeded:
+      return "the total sample count is above the allowed limit";
     }
     return "unknown image-based lighting error";
   }

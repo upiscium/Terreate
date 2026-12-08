@@ -30,6 +30,17 @@ enum class IblError : std::uint8_t {
   size_overflow,
   /// A direction is the zero vector or has a NaN or infinite component.
   invalid_direction,
+  /// `SpecularPrefilterOptions::mip_count` is 0 or above the length of the full mip chain of
+  /// `base_face_size` (`maxMipLevels`).
+  invalid_mip_count,
+  /// `SpecularPrefilterOptions::sample_counts` does not have `mip_count` entries, or an entry
+  /// for a mip level of 1 or above is 0.
+  invalid_sample_counts,
+  /// The result of the operation would have more bytes than the option `max_output_bytes`
+  /// allows.
+  output_too_large,
+  /// The operation would evaluate more samples than the option `max_total_samples` allows.
+  sample_limit_exceeded,
 };
 
 /// The category of IblError codes (name "terreate.asset.ibl").
