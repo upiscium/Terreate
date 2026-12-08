@@ -1,0 +1,44 @@
+#include <terreate/geometry/error.hpp>
+
+#include <string>
+
+namespace terreate::geometry {
+namespace {
+
+class GeometryErrorCategory final : public std::error_category {
+public:
+  const char *name() const noexcept override { return "terreate.geometry"; }
+  std::string message(int value) const override {
+    if (value < 1 || value > 6) {
+      return "unknown geometry error";
+    }
+    switch (static_cast<GeometryError>(value)) {
+    case GeometryError::non_finite_input:
+      return "an input component is NaN or infinite";
+    case GeometryError::invalid_extent:
+      return "an extent is inverted or negative";
+    case GeometryError::invalid_radius:
+      return "the radius is negative";
+    case GeometryError::invalid_axes:
+      return "the axes are not orthonormal within the tolerance";
+    case GeometryError::invalid_plane:
+      return "the plane normal is zero or not unit length";
+    case GeometryError::zero_length_vector:
+      return "the vector has length zero";
+    }
+    return "unknown geometry error";
+  }
+};
+
+} // namespace
+
+auto geometry_error_category() noexcept -> const std::error_category & {
+  static const GeometryErrorCategory category;
+  return category;
+}
+
+auto make_error_code(GeometryError error) noexcept -> std::error_code {
+  return {static_cast<int>(error), geometry_error_category()};
+}
+
+} // namespace terreate::geometry

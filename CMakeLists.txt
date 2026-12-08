@@ -22,6 +22,8 @@ option(TERREATE_BUILD_CORE
   "Build the dependency-free Terreate Core component" ON)
 option(TERREATE_BUILD_ASSET
   "Build the independently selectable, CPU-only Terreate Asset component" ON)
+option(TERREATE_BUILD_GEOMETRY
+  "Build the independently selectable, CPU-only Terreate Geometry component (bounds, culling and picking math)" ON)
 option(TERREATE_BUILD_PLATFORM
   "Build the independently selectable Terreate Platform component" ON)
 option(TERREATE_BUILD_GRAPHICS
@@ -1109,10 +1111,10 @@ include(GNUInstallDirs)
 set(TERREATE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/Terreate"
   CACHE PATH "Installation directory for Terreate's CMake package")
 
-if((TERREATE_BUILD_ASSET OR TERREATE_BUILD_PLATFORM OR TERREATE_BUILD_GRAPHICS) AND
-   NOT TERREATE_BUILD_CORE)
+if((TERREATE_BUILD_ASSET OR TERREATE_BUILD_GEOMETRY OR TERREATE_BUILD_PLATFORM OR
+    TERREATE_BUILD_GRAPHICS) AND NOT TERREATE_BUILD_CORE)
   message(FATAL_ERROR
-    "Terreate Asset, Platform and Graphics require Terreate Core; "
+    "Terreate Asset, Geometry, Platform and Graphics require Terreate Core; "
     "set TERREATE_BUILD_CORE=ON instead of enabling Core implicitly")
 endif()
 
@@ -1472,6 +1474,9 @@ endif()
 if(TERREATE_BUILD_ASSET)
   add_subdirectory(modules/asset)
 endif()
+if(TERREATE_BUILD_GEOMETRY)
+  add_subdirectory(modules/geometry)
+endif()
 if(TERREATE_BUILD_PLATFORM)
   add_subdirectory(modules/platform)
 endif()
@@ -1691,6 +1696,34 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(asset.resource_resolver PROPERTIES
       PASS_REGULAR_EXPRESSION "asset\\.resource_resolver: resource-resolver=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.resource_resolver: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
+  # #326/#327: the CPU-only Geometry types. The test links Geometry alone (no Asset, Graphics,
+  # Platform, Vulkan or GLFW). Its own compile uses -ffp-contract=off like the library, so that
+  # the golden hash does not depend on the contraction default of the compiler.
+  if(TERREATE_BUILD_GEOMETRY)
+    add_executable(terreate_geometry_types_tests tests/test_geometry_types.cpp)
+    target_link_libraries(terreate_geometry_types_tests PRIVATE Terreate::Geometry)
+    target_compile_options(terreate_geometry_types_tests PRIVATE
+      "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+    terreate_configure_target(terreate_geometry_types_tests)
+    add_test(NAME geometry.types COMMAND terreate_geometry_types_tests)
+    set_tests_properties(geometry.types PROPERTIES
+      PASS_REGULAR_EXPRESSION "geometry\\.types: types=PASS"
+      FAIL_REGULAR_EXPRESSION "geometry\\.types: (assertion=FAIL|.*BLOCKED)")
+
+    # Header self-containment: every public header compiles alone as the first and only include.
+    set(_terreate_geometry_header_sources "")
+    foreach(_terreate_geometry_header IN ITEMS error vector matrix shapes intersection)
+      set(_terreate_geometry_header_source
+        "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
+      file(GENERATE OUTPUT "${_terreate_geometry_header_source}"
+        CONTENT "#include <terreate/geometry/${_terreate_geometry_header}.hpp>\n")
+      list(APPEND _terreate_geometry_header_sources "${_terreate_geometry_header_source}")
+    endforeach()
+    add_library(terreate_geometry_header_check OBJECT ${_terreate_geometry_header_sources})
+    target_link_libraries(terreate_geometry_header_check PRIVATE Terreate::Geometry)
+    terreate_configure_target(terreate_geometry_header_check)
   endif()
 
   if(TERREATE_BUILD_GRAPHICS)
@@ -3127,8 +3160,8 @@ endif()
 # this keeps an explicit all-disabled configuration valid while making a
 # package with no usable targets fail clearly at find_package time.
 set(_terreate_has_components FALSE)
-if(TERREATE_BUILD_CORE OR TERREATE_BUILD_ASSET OR TERREATE_BUILD_PLATFORM OR
-   TERREATE_BUILD_GRAPHICS)
+if(TERREATE_BUILD_CORE OR TERREATE_BUILD_ASSET OR TERREATE_BUILD_GEOMETRY OR
+   TERREATE_BUILD_PLATFORM OR TERREATE_BUILD_GRAPHICS)
   set(_terreate_has_components TRUE)
 endif()
 
@@ -3141,6 +3174,11 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ASSET)
     export(TARGETS terreate_asset
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAssetTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
+  if(TERREATE_BUILD_GEOMETRY)
+    export(TARGETS terreate_geometry
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateGeometryTargets.cmake"
       NAMESPACE Terreate::)
   endif()
   if(TERREATE_BUILD_PLATFORM)
@@ -3252,6 +3290,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ASSET)
     install(EXPORT TerreateAssetTargets
       FILE TerreateAssetTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_GEOMETRY)
+    install(EXPORT TerreateGeometryTargets
+      FILE TerreateGeometryTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

@@ -27,7 +27,7 @@ target that gathers every optional dependency.
 | Category | Meaning | Today |
 | --- | --- | --- |
 | Core | The minimum contract every component needs: `Result`/`Error`, diagnostics, configuration pattern. Depends on nothing above it. | `Terreate::Core` |
-| Module | A domain capability. It need not be backend-neutral: Graphics states Vulkan as its backend. | `Terreate::Asset` (CPU-only), `Terreate::Platform` (GLFW), `Terreate::Graphics` (Vulkan) |
+| Module | A domain capability. It need not be backend-neutral: Graphics states Vulkan as its backend. | `Terreate::Asset` (CPU-only), `Terreate::Geometry` (CPU-only), `Terreate::Platform` (GLFW), `Terreate::Graphics` (Vulkan) |
 | Adapter | Connects an external backend to an existing Module contract. A Module never depends on an Adapter. | `Terreate::AdapterAssetImageStb`, `Terreate::AdapterAssetGltfCgltf`, `Terreate::AdapterAssetDraco`, `Terreate::AdapterAssetMeshopt`, `Terreate::AdapterAssetBasisu` |
 | Integration | Optional glue that connects the public APIs of several components. | `Terreate::IntegrationPlatformGraphics`, `Terreate::IntegrationAssetGraphics` |
 | Extension | An optional abstraction or development utility on top of existing components. The lower Modules stay fully usable without it. | none yet |
@@ -62,7 +62,7 @@ naming the file, line and the components involved, when:
 
 - a component includes `<terreate/<component>/...>` of a component it may not depend on (the table
   of allowed dependencies is `tests/cmake/include_boundary_rules.cmake` and mirrors this page and
-  each component's `target_link_libraries`: for example Asset includes only Core, Graphics neither
+  each component's `target_link_libraries`: for example Asset and Geometry include only Core (Geometry never Asset), Graphics neither
   Asset nor Platform, an Adapter only its Module and Core, never another Adapter), or of an unknown
   component;
 - a file includes a `src/` path, a relative path that leaves its component directory, a bare
@@ -97,7 +97,7 @@ The API reference is generated from the `include/` trees only.
 
 ## Build, package and options
 
-- Targets are per component: `Terreate::Core`, `Terreate::Asset`, `Terreate::Platform`,
+- Targets are per component: `Terreate::Core`, `Terreate::Asset`, `Terreate::Geometry`, `Terreate::Platform`,
   `Terreate::Graphics`, `Terreate::IntegrationPlatformGraphics`,
   `Terreate::IntegrationAssetGraphics`, `Terreate::AdapterAssetImageStb`,
   `Terreate::AdapterAssetGltfCgltf`, `Terreate::AdapterAssetDraco`, `Terreate::AdapterAssetMeshopt`, `Terreate::AdapterAssetBasisu`. A consumer writes
@@ -117,7 +117,7 @@ The API reference is generated from the `include/` trees only.
 
 ## Component contracts
 
-The pages below fix the contract of each part that exists. The Asset-Graphics Integration's contract is in
+The pages below fix the contract of each part that exists. The CPU-only Geometry Module (#326: bounds, culling and picking math; value types, conventions and numerics) is in [Geometry](geometry.md). The Asset-Graphics Integration's contract is in
 [Asset-Graphics Integration](asset_graphics.md) and the stb_image Adapter's in
 [stb_image Adapter](asset_image_stb.md), the cgltf Adapter's in
 [cgltf Adapter](asset_gltf_cgltf.md), the Draco Adapter's in

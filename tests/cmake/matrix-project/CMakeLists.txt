@@ -15,7 +15,7 @@ if(NOT TARGET Terreate::${_component})
   message(FATAL_ERROR "expected Terreate::${_component} to be configured")
 endif()
 
-foreach(_component_name IN ITEMS Core Asset Platform Graphics)
+foreach(_component_name IN ITEMS Core Asset Geometry Platform Graphics)
   string(TOUPPER "${_component_name}" _component_upper)
   if(TERREATE_EXPECT_${_component_upper})
     if(NOT TARGET Terreate::${_component_name})
@@ -27,6 +27,18 @@ foreach(_component_name IN ITEMS Core Asset Platform Graphics)
       "disabled component unexpectedly created Terreate::${_component_name}")
   endif()
 endforeach()
+
+# Geometry (#326) is CPU-only: its only public dependency is Core, so it receives neither Asset,
+# Graphics, Platform, Vulkan nor GLFW through it.
+if(TERREATE_EXPECT_GEOMETRY)
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_geometry_links terreate_geometry ${_link_property})
+    if(NOT "${_geometry_links}" STREQUAL "Terreate::Core")
+      message(FATAL_ERROR
+        "Geometry must publicly link exactly Core in ${_link_property}: ${_geometry_links}")
+    endif()
+  endforeach()
+endif()
 
 # The Platform-Graphics Integration (#363): present exactly when expected, and
 # it connects Platform and Graphics, never the other way around.
@@ -502,7 +514,7 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
-foreach(_module IN ITEMS core asset platform graphics)
+foreach(_module IN ITEMS core asset geometry platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_target_property(_module_links terreate_${_module} ${_link_property})
@@ -515,7 +527,7 @@ foreach(_module IN ITEMS core asset platform graphics)
   endif()
 endforeach()
 
-foreach(_target_name IN ITEMS Core Asset Platform Graphics)
+foreach(_target_name IN ITEMS Core Asset Geometry Platform Graphics)
   string(TOLOWER "${_target_name}" _target_lower)
   if(TARGET terreate_${_target_lower})
     foreach(_interface_property IN ITEMS
@@ -545,7 +557,7 @@ endforeach()
 foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   if(TARGET terreate_core)
     get_target_property(_core_links terreate_core ${_link_property})
-    if("${_core_links}" MATCHES "[Aa]sset|[Pp]latform|[Gg]raphics")
+    if("${_core_links}" MATCHES "[Aa]sset|[Gg]eometry|[Pp]latform|[Gg]raphics")
       message(FATAL_ERROR
         "Core has an upward component dependency in ${_link_property}: "
         "${_core_links}")
@@ -598,7 +610,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -624,6 +636,22 @@ static_assert(std::is_move_constructible_v<terreate::graphics::Allocator>);
 int main() {
   const auto capabilities = terreate::graphics::queryInstanceCapabilities();
   return capabilities.has_value() ? 0 : 1;
+}
+]=])
+elseif(_component STREQUAL "Geometry")
+  # One include per header proves the Geometry usage requirements reach a consumer, that the
+  # consumer sees no Vulkan or GLFW header through them, and (the call) that the archive links.
+  set(_consumer_source [=[
+#include <terreate/geometry/matrix.hpp>
+#include <terreate/geometry/shapes.hpp>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
+#error "Geometry must not expose Vulkan or GLFW"
+#endif
+
+int main() {
+  const auto unit = terreate::geometry::normalize({0.0F, 0.0F, 0.0F});
+  return unit.has_value() ? 1 : 0;
 }
 ]=])
 elseif(_component STREQUAL "Asset")

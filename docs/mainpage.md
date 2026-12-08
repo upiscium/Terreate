@@ -11,6 +11,7 @@ namespace each:
 | --- | --- | --- |
 | Core | `terreate` | `Result`/`Error`, diagnostics: no Vulkan, no window system |
 | Asset | `terreate::asset` | CPU-side `MeshData`: no Vulkan, no window system |
+| Geometry | `terreate::geometry` | CPU-only bounds, culling and picking math (value types `Aabb`, `Sphere`, `Obb`, `Plane`, column-major `Mat4`, conventions and numerics): depends on Core only |
 | Platform | `terreate::platform` | Runtime, Window and events |
 | Graphics | `terreate::graphics` | Vulkan Instance to Swapchain, resources, commands, submission |
 | Platform-Graphics Integration | `terreate::integration::platform_graphics` | A Window's Surface |

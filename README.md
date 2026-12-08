@@ -316,6 +316,13 @@ Asset (#345) is CPU-only: `TERREATE_BUILD_ASSET` (default ON) builds `Terreate::
 depends on Core alone. Like Platform and Graphics it requires Core and never enables it implicitly,
 and an `Asset` request searches for no external package, so it never brings Vulkan or GLFW.
 
+Geometry (#326) is the CPU-only math Module for bounds, culling and picking: `TERREATE_BUILD_GEOMETRY` (default ON) builds
+`Terreate::Geometry`, which depends on Core alone (never on Asset or Graphics), needs neither Vulkan nor GLFW, and is requested
+with `find_package(Terreate REQUIRED COMPONENTS Geometry)`. It requires Core and never enables it implicitly. The first part
+adds the plain value types (`Aabb`, `Sphere`, `Obb`, `Plane`, a column-major `Mat4`), their validators, a few pure helpers, and
+the conventions and numerics policy; the bounds, culling and picking algorithms follow (see
+[Geometry](docs/architecture/geometry.md)).
+
 `cmake.package_smoke` checks this from outside the build tree (#285). It
 installs four packages (all components, Core only, Platform only, Graphics
 only), then configures separate consumer projects that use only

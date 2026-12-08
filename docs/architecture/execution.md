@@ -186,6 +186,7 @@ Nothing in Graphics, Asset or the Integrations is tested under concurrent use ex
 | Platform: Runtime, Window, sink | [platform runtime](platform_runtime.md#thread-contract), [sink](platform_runtime.md#threading-of-the-diagnostic-sink) |
 | Platform-Graphics Integration | [surface](surface.md#threading) |
 | Asset (values, resolver, session) | [asset](asset.md#execution-authority-and-threading) |
+| Geometry (values, pure functions) | [geometry](geometry.md#execution-authority-and-threading) |
 | Adapters: stb_image, cgltf, Draco, meshoptimizer, Basis Universal, SPIR-V reflection, shaderc | [stb](asset_image_stb.md#execution-authority-and-threading), [cgltf](asset_gltf_cgltf.md#execution-authority-and-threading), [Draco](asset_draco.md#execution-authority-and-threading), [meshopt](asset_meshopt.md#execution-authority-and-threading), [Basis](asset_basisu.md#ownership-threading-escape-hatch), [SPIR-V](spirv_reflection.md#ownership-threading-escape-hatch), [shaderc](graphics_shaderc.md#threads-and-ownership) |
 | Asset-Graphics Integration | [asset-graphics](asset_graphics.md#threading) |
 
