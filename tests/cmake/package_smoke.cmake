@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -263,7 +263,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -310,7 +310,7 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/glyph_index.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics glyph_index header")
     endif()
-    foreach(_glyph_upload_header IN ITEMS glyph_atlas_upload glyph_atlas_upload_convenience glyph_shaders glyph_render)
+    foreach(_glyph_upload_header IN ITEMS glyph_atlas_upload glyph_atlas_upload_convenience glyph_shaders glyph_render ibl_upload ibl_upload_convenience)
       if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/${_glyph_upload_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset-Graphics ${_glyph_upload_header} header")
       endif()
@@ -2035,6 +2035,7 @@ set(_asset_source [=[
 #include <terreate/asset/glyph_field.hpp>
 #include <terreate/asset/glyph_outline.hpp>
 #include <terreate/asset/glyph_pack.hpp>
+#include <terreate/asset/ibl_data.hpp>
 #include <terreate/asset/ibl_sh.hpp>
 #include <terreate/asset/ibl_brdf.hpp>
 #include <terreate/asset/ibl_specular.hpp>
@@ -2215,6 +2216,38 @@ int main() {
   if (refused_counts ||
       refused_counts.error().code() != asset::make_error_code(asset::IblError::invalid_sample_counts))
     return 198;
+  // #290 part 4: an installed IblData built from the same environment (one mip level, a 2 x 2
+  // LUT) validates and holds the irradiance E = 2 pi; a scaled rotation is refused by name before
+  // any work, and an IblData without a diffuse term is refused by name. All of it is Asset only.
+  const std::array<std::uint32_t, 1> single_sample{0};
+  asset::SpecularPrefilterOptions single_options(std::nullopt, asset::DecodeLimits{});
+  single_options.mip_count = 1;
+  single_options.base_face_size = 1;
+  single_options.sample_counts = single_sample;
+  single_options.roughness_mapping = asset::RoughnessMipMapping::linear_in_mip;
+  single_options.max_output_bytes = 1U << 20;
+  single_options.max_total_samples = 1000;
+  asset::BrdfLutOptions lut_options;
+  lut_options.size = 2;
+  lut_options.sample_count = 8;
+  const asset::IblBuildOptions build_options(
+      asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{}), single_options,
+      lut_options, 1.0, asset::kIdentityRotation);
+  auto ibl = asset::buildIblData(environment, build_options);
+  if (!ibl || !ibl->irradiance_sh || ibl->specular_mip_count != 1 || !asset::validate(*ibl)) return 199;
+  const auto ibl_irradiance = asset::evaluateSh9(*ibl->irradiance_sh, {0.0, 1.0, 0.0});
+  if (!ibl_irradiance || std::fabs((*ibl_irradiance)[1] - 2.0 * 3.14159265358979323846) > 1e-12) return 200;
+  ibl->irradiance_sh.reset();
+  const auto no_diffuse = asset::validate(*ibl);
+  if (no_diffuse || no_diffuse.error().code() != asset::make_error_code(asset::IblError::missing_irradiance))
+    return 201;
+  const asset::IblBuildOptions scaled_options(
+      asset::IrradianceSh9Options(std::nullopt, asset::DecodeLimits{}), single_options,
+      lut_options, 1.0, std::array<double, 9>{2, 0, 0, 0, 2, 0, 0, 0, 2});
+  const auto scaled_rotation = asset::buildIblData(environment, scaled_options);
+  if (scaled_rotation ||
+      scaled_rotation.error().code() != asset::make_error_code(asset::IblError::invalid_rotation))
+    return 202;
   // #342: an installed FontSet validates, the reference fallback selects the second face for a
   // code point only it covers, and a zero face id is refused with the named category.
   asset::FontFace latin;
@@ -2501,6 +2534,8 @@ set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/glyph_placement.hpp>
 #include <terreate/integration/asset_graphics/glyph_render.hpp>
 #include <terreate/integration/asset_graphics/glyph_shaders.hpp>
+#include <terreate/integration/asset_graphics/ibl_upload.hpp>
+#include <terreate/integration/asset_graphics/ibl_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/image_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
@@ -2682,6 +2717,49 @@ int main() {
   if (no_glyph_draw || no_glyph_draw.error().code() !=
       make_error_code(ag::GlyphRenderError::null_resource))
     return 24;
+  // #290 part 4: an IblData is planned on the CPU (a cube-compatible six-layer image with every
+  // mip level, the LUT, the packed SH9 of 144 bytes); the Vulkan headers compile here and the
+  // convenience entry points link. No device is created.
+  asset::ImageData ibl_cube;
+  ibl_cube.format = asset::PixelFormat::rgba32f;
+  ibl_cube.interpretation = asset::ColorInterpretation::linear;
+  ibl_cube.extent = {2, 2, 1};
+  ibl_cube.array_layers = 6;
+  ibl_cube.mip_levels = 2;
+  auto ibl_cube_layout = asset::packedLayout(ibl_cube.format, ibl_cube.extent, 2, 6);
+  if (!ibl_cube_layout) return 25;
+  ibl_cube.data.assign(ibl_cube_layout->byte_size, std::byte{0});
+  ibl_cube.subresources = ibl_cube_layout->subresources;
+  asset::ImageData ibl_lut;
+  ibl_lut.format = asset::PixelFormat::rg32f;
+  ibl_lut.interpretation = asset::ColorInterpretation::linear;
+  ibl_lut.extent = {2, 2, 1};
+  auto ibl_lut_layout = asset::packedLayout(ibl_lut.format, ibl_lut.extent, 1, 1);
+  if (!ibl_lut_layout) return 26;
+  ibl_lut.data.assign(ibl_lut_layout->byte_size, std::byte{0});
+  ibl_lut.subresources = ibl_lut_layout->subresources;
+  asset::IblData ibl_data(ibl_cube, asset::RoughnessMipMapping::linear_in_mip, ibl_lut, 1.0,
+                          asset::kIdentityRotation);
+  ibl_data.irradiance_sh = asset::Sh9Coefficients{};
+  ibl_data.irradiance_sh->rgb[0][0] = 0.5;
+  const auto ibl_plan = ag::planIblUpload(ibl_data, {});
+  if (!ibl_plan || ibl_plan->specular.image.array_layers != 6 ||
+      ibl_plan->specular.image.mip_levels != 2 ||
+      ibl_plan->specular.image.flags != vk::ImageCreateFlagBits::eCubeCompatible ||
+      ibl_plan->specular.format != vk::Format::eR32G32B32A32Sfloat ||
+      ibl_plan->brdf_lut.format != vk::Format::eR32G32Sfloat || !ibl_plan->irradiance_sh ||
+      ibl_plan->irradiance_sh->coefficients[0][0] != 0.5F || sizeof(ag::GpuSh9) != 144 ||
+      ag::iblSpecularViewDescription(*ibl_plan).view_type != vk::ImageViewType::eCube ||
+      ag::iblSpecularSamplerDescription(*ibl_plan).max_lod != 1.0F)
+    return 27;
+  ibl_data.irradiance_sh.reset();
+  const auto no_ibl_diffuse = ag::planIblUpload(ibl_data, {});
+  if (no_ibl_diffuse ||
+      no_ibl_diffuse.error().code() != asset::make_error_code(asset::IblError::missing_irradiance))
+    return 28;
+  auto *const submit_ibl = &ag::submitIblUpload;
+  auto *const upload_ibl_blocking = &ag::uploadIblBlocking;
+  if (submit_ibl == nullptr || upload_ibl_blocking == nullptr) return 29;
   std::puts("package.asset_graphics: plan=PASS");
   return 0;
 }

@@ -134,6 +134,8 @@ and coverage rasterization) is in
 [FreeType Adapter](asset_freetype.md).
 The glyph rendering of the Font Asset to Graphics path (#344: the CPU glyph index and instance data, the GPU atlas, the baseline shaders and draw helper, and the `examples/text` walk-through; no shaping) is in
 [Glyph quads](asset_graphics_glyph.md).
+The GPU half of image-based lighting (#290 part 4: uploading `asset::IblData` as a cube-compatible specular image with all mip levels, the optional irradiance cube, the BRDF LUT and the packed SH9, with the sampling contract; no shader) is in
+[Image-based lighting on the GPU](asset_graphics_ibl.md).
 The Platform-Graphics
 Integration's contract is in [Surface ownership and the Window Integration](surface.md);
 the other pages follow the topic they name and predate the
