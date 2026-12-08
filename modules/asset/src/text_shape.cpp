@@ -247,9 +247,13 @@ terreate::Result<void> checkRunFields(const ShapedRun &run, const RunSlot &slot,
 // Text ranges of runs must not overlap (they may come in any order).
 terreate::Result<void> checkTextOverlap(const ShapeResult &result) {
   std::vector<std::tuple<std::uint32_t, std::uint32_t, std::size_t>> ranges;
-  ranges.reserve(result.runs.size());
-  for (std::size_t i = 0; i < result.runs.size(); ++i)
-    ranges.emplace_back(result.runs[i].text_begin, result.runs[i].text_end, i);
+  try {
+    ranges.reserve(result.runs.size());
+    for (std::size_t i = 0; i < result.runs.size(); ++i)
+      ranges.emplace_back(result.runs[i].text_begin, result.runs[i].text_end, i);
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(Error{make_error_code(TextShapeError::size_overflow)});
+  }
   std::ranges::sort(ranges);
   for (std::size_t i = 1; i < ranges.size(); ++i) {
     if (std::get<1>(ranges[i - 1]) > std::get<0>(ranges[i]))
@@ -345,6 +349,9 @@ terreate::Result<void> checkRunContent(const ShapeResult &result, const ShapedRu
   if (face == nullptr)
     return fail(TextShapeError::unknown_font, op,
                 runName(run_index) + ": font " + str(run.font.value) + " is not in the font set");
+  if (face->units.units_per_em == 0)
+    return std::unexpected(Error{make_error_code(FontError::zero_units_per_em), op,
+                                 runName(run_index) + ": the face has units_per_em 0"});
   if (!(run.units == face->units))
     return fail(TextShapeError::invalid_run, op,
                 runName(run_index) + ": units_per_em " + str(run.units.units_per_em) +

@@ -53,7 +53,8 @@ enum class TextShapeError : std::uint8_t {
   invalid_shape_result,
   /// A Utf8Policy or MissingCoverage is not an enumerator (a zero-initialized policy is one).
   invalid_policy,
-  /// A computed value does not fit its type or is not finite.
+  /// A computed value does not fit its type or is not finite, or memory for a result could not
+  /// be allocated (functions that allocate return this instead of throwing std::bad_alloc).
   size_overflow,
 };
 
@@ -190,6 +191,7 @@ private:
 /// feature value (0 off, 1 on, larger for alternates). `start` and `end` are UTF-8 byte offsets
 /// into the request text and select the half-open range `[start, end)`; a feature for the whole
 /// text uses `start == 0` and `end == text.size()`. There is no "to the end" sentinel.
+/// The range is not checked against UTF-8 character boundaries (the text is not decoded).
 struct ShapeFeature {
   /// The feature tag.
   std::array<char, 4> tag{};
@@ -376,10 +378,12 @@ struct ShapeResult {
 /// with the index of the offending run or glyph in the message (never repairing):
 /// `runs.size() <= limits.max_runs` and `glyphs.size() <= limits.max_glyphs` (limit_exceeded);
 /// per run, in order: direction (unsupported_direction), script (unsupported_script), glyph range
-/// contiguous, non-empty and inside `glyphs`, text range non-empty, bidi level (invalid_run);
+/// non-empty and inside `glyphs`, text range non-empty, bidi level, glyph range contiguous with
+/// the previous run (invalid_run);
 /// every glyph in some run (invalid_shape_result); text ranges of runs not overlapping
 /// (invalid_run); then per run: the font is in `set` (unknown_font), `units` equal the face's
-/// (invalid_run), and per glyph: its font is in `set` (unknown_font), equals the run's font,
+/// (invalid_run; FontError::zero_units_per_em when 0), and per glyph: its font is in `set`
+/// (unknown_font), equals the run's font,
 /// `glyph < glyph_count` of the face, advances and flags, and the cluster rules (see ShapeResult)
 /// (invalid_shape_result).
 [[nodiscard]] auto validate(const ShapeResult &result, const FontSet &set,
@@ -505,8 +509,9 @@ struct TextMetrics {
 /// `fontUnitsToPixels(sum, units, scale)` exactly.
 ///
 /// Fails with FontError::invalid_scale for a bad scale, FontError::zero_units_per_em, unknown_font
-/// for a run's face missing from `set`, invalid_run for run ranges or units that break the rules
-/// of validate(), and invalid_shape_result for a glyph outside every run. Glyph ids and cluster
+/// for a run's face missing from `set`, unsupported_direction, unsupported_script and invalid_run
+/// for runs (and units) that break the run rules of validate() (not the glyph rules),
+/// and invalid_shape_result for a glyph outside every run. Glyph ids and cluster
 /// values are NOT checked (use validate()).
 [[nodiscard]] auto measureShaped(const ShapeResult &result, const FontSet &set,
                                  const FontScale &scale) -> terreate::Result<TextMetrics>;

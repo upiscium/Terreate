@@ -699,6 +699,9 @@ void validateResultRules() {
       "text range past a smaller text", [](ShapeResult &) {}, TextShapeError::invalid_run,
       "past the text of 8 bytes", 8);
   expectInvalid(
+      "a run containing another", [](ShapeResult &r) { r.runs[0].text_end = 9; },
+      TextShapeError::invalid_run, "have overlapping text ranges");
+  expectInvalid(
       "overlapping text ranges", [](ShapeResult &r) { r.runs[1].text_begin = 2; },
       TextShapeError::invalid_run, "run 0 and run 1 have overlapping text ranges");
   expectInvalid(
@@ -1074,6 +1077,22 @@ void measureCases() {
   const auto converted = fontUnitsToPixels(1500, FontUnits{1000}, scale);
   check(one && converted && one->width == *converted,
         "a single run's width equals fontUnitsToPixels");
+
+  // Runs in another order: the taller face first and the unsorted text ranges are valid, and the
+  // maxima do not depend on the order.
+  ShapeResult swapped = baseResult();
+  std::swap(swapped.runs[0], swapped.runs[1]);
+  swapped.runs[0].glyph_begin = 0;
+  swapped.runs[0].glyph_end = 3;
+  swapped.runs[1].glyph_begin = 3;
+  swapped.runs[1].glyph_end = 6;
+  for (std::size_t i = 0; i < 3; ++i)
+    std::swap(swapped.glyphs[i], swapped.glyphs[i + 3]);
+  check(validate(swapped, kBaseTextSize, set, limits()).has_value(),
+        "runs with unsorted text ranges are valid");
+  const auto swapped_measure = measureShaped(swapped, set, scale);
+  check(swapped_measure && both && *swapped_measure == *both,
+        "maxima and width do not depend on the run order");
 
   // A face whose numbers are not exact in binary: 800 / -200 / 90 at 16 px = 12.8 / 3.2 / 1.44.
   ShapeResult inexact;
