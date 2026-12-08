@@ -9,7 +9,7 @@ the package, so the installed component set and `cmake.package_smoke` are unchan
 | --- | --- | --- |
 | `examples/getting_started` | Instance, physical device and Device, headless ([source](getting-started.md)) | `example.getting_started` |
 | `examples/textured_quad` | Vertex, index and uniform buffers, an uploaded texture with a sampler, a descriptor set, depth, and the gap report of what the API could not do | `example.textured_quad` |
-| `examples/text` | Hand-placed glyphs from baked atlases drawn with the glyph renderer: one distance-field bake at several sizes against a stretched coverage raster, and a line rebuilt every frame through a `TransientBufferPool` (no shaping; `--font` with the FreeType Adapter). The walk-through is "Drawing text with a baked atlas" in [Glyph quads](architecture/asset_graphics_glyph.md) | `example.text` (window), `example.text_scene` (offscreen, runs in the gate) |
+| `examples/text` | Hand-placed glyphs from baked atlases drawn with the glyph renderer: one distance-field bake at several sizes against a stretched coverage raster, and a line rebuilt every frame through a `TransientBufferPool` (no shaping; `--font` with the FreeType Adapter). The walk-through is "Drawing text with a baked atlas" in [Glyph quads](architecture/asset_graphics_glyph.md). Its distance-field lines are a single-channel `sdf` baseline, so sharp corners look rounder the larger they are drawn: expected, see "Known visual properties" there | `example.text` (window), `example.text_scene` (offscreen, runs in the gate) |
 | `examples/triangle` | A window, a Swapchain and an application-owned frame loop that draws a triangle, recreates the Swapchain on resize and reports which paths ran | `example.triangle` |
 
 ## The windowed triangle

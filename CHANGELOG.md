@@ -313,6 +313,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   "Not stated / gaps" to what is still not established. Four behaviors an application may not expect are stated, not changed
   (the sink threads, `retired()` written through a `const Swapchain &`, the queue lock for blocking uploads, the stale
   `error_target` read after a concurrent Runtime destruction). No code changed.
+- **Real-hardware verification recorded (refs #539, #505, #344; documentation only, no code or test threshold changed)**: on 2026-12-08, commit
+  `d003f1c`, Hyprland 0.57.0 on Wayland. Glyph rendering (#539): the measured differences on the RTX 4070 Laptop, the Intel RPL-S and
+  llvmpipe are within the thresholds, which are unchanged (`asset_graphics_glyph.md`, "Real-hardware verification (#539)"); float filtering
+  passes on all three, the scripted and interactive checks of the examples passed on the RTX 4070. Compressed textures (#505): ETC2 RGB/RGBA
+  and ASTC 4x4 verified at pixel level on the Intel RPL-S with measured errors recorded (UASTC to ETC2 max 116 of 140, the closest to its bound;
+  bounds unchanged; `asset_basisu.md`). The documentation now states that corners of single-channel `sdf` shapes round off with magnification
+  (expected), documents the window rule `^(terreate)( .*)?$` (the title of `examples/text` has a description after `terreate`), and the
+  Hyprland 0.57 close request `hl.dsp.window.close`. **Not verified: AMD, Apple and mobile GPUs, other Mesa versions, ETC2 and ASTC on
+  any device other than the one Intel RPL-S, the `--font` window path, and the `SKIP reason=no optimal-tiling transfer support` lines of
+  `graphics.image_upload_formats` that are not attributed to a device.**
 
 ## [0.2.0] - 2026-12-03
 

@@ -729,8 +729,12 @@ and to `rgba8` (the reference), both are uploaded with the explicit steps above 
 `consumer_stages` = the compute shader), an `e2DArray` `ImageView` (one layer per face) and a nearest `Sampler` are created for
 each, a compute shader `texelFetch`es every texel of every (level, layer), and the result is compared per channel with bounds
 chosen after measuring, with negative controls (a wrong channel, a shifted level, a swapped layer or cube face must break a bound). Verified on the
-NVIDIA GeForce RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5 and BC7. **Not verified: ETC2 and ASTC** (neither device
-supports them: `SKIP`, never a pass), other drivers, HDR and XUASTC (not supported). The measurements, bounds and the reasoning
+NVIDIA GeForce RTX 4080 and on Mesa llvmpipe: BC1 RGB, BC3, BC4, BC5 and BC7. ETC2 RGB, ETC2 RGBA and ASTC 4x4 RGBA were verified on one
+device, the Intel RPL-S (Mesa 26.2.0 / 26.3.0, Vulkan instance 1.4.350, 2026-12-08, commit `d003f1c`, #505): `graphics.image_upload_formats`
+(`tested=11 of 12`), `integration.asset_graphics.compressed` and `compressed_pixels` PASS, with the bounds of the test unchanged. The NVIDIA
+GPUs and llvmpipe do not support ETC2 and ASTC (`SKIP`, never a pass). `image_upload_formats` also logs
+`SKIP reason=no optimal-tiling transfer support` lines that are not attributed to a specific device (open observation). **Not verified: ETC2 and
+ASTC on any other device** (AMD, Apple, mobile GPUs, other Mesa versions), other drivers, HDR and XUASTC (not supported). The measurements, bounds and the reasoning
 are in [Basis Universal Adapter: pixel-level verification](asset_basisu.md).
 
 Both GPU tests of this part (`integration.asset_graphics.compressed` and `...compressed_pixels`), and `graphics.image_upload_formats`,
