@@ -9,12 +9,13 @@ This page records how Terreate's Graphics tests are classified, what each class 
 | CPU | the compiler and linker; no device. Some use GLFW's null backend (`platform.runtime`, `platform.events`, `integration.platform_graphics`). Several tests link with GNU-ld `-Wl,--wrap`, so they need a GNU-compatible linker | `.cpu` suffix, `graphics.spirv_binary`, core and smoke tests, the null-backend tests | `core.error_result`, `graphics.pipeline.cpu`, `graphics.swapchain.cpu` |
 | Headless GPU | a Vulkan 1.3 device (the dev shell's Mesa software device is enough) and the validation layer | `graphics.*` without a window | `graphics.buffer_roundtrip`, `graphics.headless_triangle`, `graphics.synchronization` |
 | Window / presentation | a display (X11 or Wayland) and a Vulkan device that can present to it | tests that print `…=SKIP` without a display | `platform.native_events`, `platform.native_window`, `integration.native_platform_graphics`, `integration.two_window_swapchain` |
-| Example | as the window class | scripted run of an example | `example.triangle` |
+| Example | as the window class | scripted run of an example | `example.triangle`, `example.textured_quad`, `example.text` |
 | Package and CMake | CMake, a temporary install prefix | `cmake.*` | `cmake.component_matrix`, `cmake.package_smoke` |
 
 Notes:
 
 - `graphics.surface`, `graphics.presentation` and the `graphics.swapchain*` tests do not open a window: they use `VK_EXT_headless_surface` (SKIP if the device lacks it) and ran in a no-display run, so they belong to the headless class. A display adds the window class above, which is the only coverage of a real window system and compositor.
+- `example.text_scene` is the headless counterpart of `example.text`: it draws the scene of the text example (its own headers) offscreen on every usable device and reads it back, so the gate runs the example's glyph code without a window system. It cannot test the window path (Swapchain, resize, presentation), which is the manual verification of `release-verification.md`.
 - `graphics.headless_triangle` is the offscreen end-to-end test (Shader, Pipeline, Command, Submission, readback) and needs no window.
 - `graphics.synchronization`, `graphics.swapchain_*` and `example.triangle` additionally need the layer: without it they fail (see below).
 - Some headless tests depend on a capability, not on the environment: timeline semaphores (`graphics.submission.timeline`, `graphics.retirement.timeline`), two distinct queues (`graphics.retirement.multiqueue`), an image format feature (`graphics.image`), `VK_EXT_debug_utils` (`graphics.debug_utils`).

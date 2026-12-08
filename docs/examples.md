@@ -1,11 +1,15 @@
 # Examples
 
-The examples are built with `TERREATE_BUILD_EXAMPLES` and run by CTest.
+The examples are built with `TERREATE_BUILD_EXAMPLES` and run by CTest. `examples/text` also needs
+the Asset-Graphics Integration (`TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS`, its glyph renderer) and
+takes `--font` only when the FreeType Adapter is built. No example is installed: they are not part of
+the package, so the installed component set and `cmake.package_smoke` are unchanged.
 
 | Example | What it shows | CTest |
 | --- | --- | --- |
 | `examples/getting_started` | Instance, physical device and Device, headless ([source](getting-started.md)) | `example.getting_started` |
 | `examples/textured_quad` | Vertex, index and uniform buffers, an uploaded texture with a sampler, a descriptor set, depth, and the gap report of what the API could not do | `example.textured_quad` |
+| `examples/text` | Hand-placed glyphs from baked atlases drawn with the glyph renderer: one distance-field bake at several sizes against a stretched coverage raster, and a line rebuilt every frame through a `TransientBufferPool` (no shaping; `--font` with the FreeType Adapter). The walk-through is "Drawing text with a baked atlas" in [Glyph quads](architecture/asset_graphics_glyph.md) | `example.text` (window), `example.text_scene` (offscreen, runs in the gate) |
 | `examples/triangle` | A window, a Swapchain and an application-owned frame loop that draws a triangle, recreates the Swapchain on resize and reports which paths ran | `example.triangle` |
 
 ## The windowed triangle

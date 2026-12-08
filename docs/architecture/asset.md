@@ -1504,8 +1504,8 @@ skips unknown chain entries.
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.
 - **#343 (SDF/MSDF)** generators consume glyph data by `GlyphKey` and `GlyphMetrics`; they add no type here.
-- **#344 (GPU glyph atlas)** is the Asset-Graphics side. It uploads what the atlas types (`glyph_atlas.hpp`)
-  describe; this header holds no GPU handle.
+- **#344 (GPU glyph atlas)** is the Asset-Graphics side (implemented: [Glyph quads](asset_graphics_glyph.md)). It uploads what
+  the atlas types (`glyph_atlas.hpp`) describe; this header holds no GPU handle.
 
 ### Out of scope
 
@@ -1634,7 +1634,7 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 - **#343 (SDF/MSDF and packing)** produces `GlyphBitmap` values ([generator](#glyph-distance-fields-343): `sdf`, `psdf`, `msdf`, `mtsdf`) (any distance-field kind with its `DistanceFieldInfo`) and a packer reads
   an `AtlasPackPolicy` and returns a `GlyphAtlas`; it validates the result with `validate(GlyphAtlas)`. A packer needs no type change: pack
   results are `entries` with `rect`/`content`, backend facts go into `custom`. Rotation needs a new, append-only field later.
-- **#344 (GPU glyph atlas)** uploads each `pages[i]` (an `ImageData`) with the existing Asset-Graphics image upload and samples with
+- **#344 (GPU glyph atlas)** uploads the `pages` (`ImageData`) as one array image (see [Glyph quads](asset_graphics_glyph.md)) and samples with
   `uvFromRect(entry.content, page_extent, inset)`. The `kind` and the `ImageData` format tell it the Vulkan format and the shader, `df` the shader constants.
 - **#527 (rasterization and decoding)** returns `GlyphBitmap` values and checks them with `validate(GlyphBitmap)`.
 - **#301 (shaping)** reports `GlyphKey` values; the renderer builds a `RasterKey` with `makeRasterKey(key, kind, em_pixels)` and calls
@@ -1756,7 +1756,7 @@ All functions are pure (no global state); const inputs may be shared between thr
 ### How other work plugs in
 
 - **#344 (GPU glyph atlas)** takes a `GlyphAtlas` with pages (`packAtlas`) or builds one from a plan and its own bitmaps (`planAtlas` then `blitAtlas`),
-  uploads each `pages[i]` and samples with `uvFromRect(entry.content, page_extent, inset)`. A page is never trimmed, so its size is `page_extent`.
+  uploads the pages and samples with `uvFromRect(entry.content, page_extent, inset)` (implemented, and drawn by `examples/text`: [Glyph quads](asset_graphics_glyph.md)). A page is never trimmed, so its size is `page_extent`.
 - The distance-field generator (`glyph_field.hpp`) produces `GlyphBitmap` values with a `DistanceFieldInfo`; `makePackItems` + `packAtlas` consume them.
   Use `PadFill::replicate_edge` for distance fields.
 
