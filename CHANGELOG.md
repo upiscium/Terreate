@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Geometry bounds, part 2 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/bounds.hpp>` adds `computeAabb` (strided positions,
+  plus an indexed overload over `IndexSpan` of u16 or u32 with a `[first, first + count)` range; static bind-pose bounds only), exact
+  `merge`/`expand`/`contains`/`overlaps` for `Aabb` (touching boxes overlap), `merge(Sphere, Sphere)` (smallest enclosing sphere, rounded
+  up so both inputs stay inside), `aabbToSphere`, `sphereToAabb`, `obbToAabb`, and the affine transforms `transformAabb` (exact Arvo
+  method, minimum rounded down and maximum up), `transformSphere` (radius times a Gershgorin upper bound of the largest stretch) and
+  `transformObb` (uniform scale times rotation only). `<terreate/geometry/matrix_ops.hpp>` adds `invert` (Gauss-Jordan, partial pivoting,
+  binary64; singular below a pivot of 1e-12 of the largest element), `invertAffine`, `transpose` and `isAffine`. `GeometryError` gains
+  `singular_matrix`, `index_out_of_range`, `invalid_matrix` and `invalid_option` (appended). Rules and measured accuracy are in
+  `docs/architecture/geometry.md`. Test: `geometry.bounds`. Not included: frustum, culling, rays (later parts).
+
 - **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
   math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
   `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).

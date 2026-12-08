@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstddef>
 #include <expected>
+#include <limits>
+#include <string>
 #include <utility>
 
 #include "make_error.hpp"
@@ -33,14 +35,17 @@ auto nonFinite(const char *operation) -> Error {
                            "a matrix element is NaN or infinite");
 }
 
-auto singular(const char *operation, const char *detail_text) -> Error {
+auto singular(const char *operation, const std::string &detail_text) -> Error {
   return detail::makeError(GeometryError::singular_matrix, operation, detail_text);
 }
 
 // One rounding to float; false when an element does not fit.
 bool storeRounded(double value, float &out) {
+  if (!(std::fabs(value) <= static_cast<double>(std::numeric_limits<float>::max()))) {
+    return false; // NaN, or outside the float range (the conversion would be undefined)
+  }
   out = static_cast<float>(value);
-  return std::isfinite(out);
+  return true;
 }
 
 } // namespace

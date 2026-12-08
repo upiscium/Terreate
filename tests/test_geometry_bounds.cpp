@@ -312,6 +312,14 @@ void testComputeAabb() {
   check(hasError(computeAabb(vertices, 3, IndexSpan{std::span<const std::uint32_t>(wide)}, 0, 0),
                  GeometryError::invalid_extent),
         "an index count of zero");
+  // Indexed with an interleaved stride of 5: the vertex offset is index * 5.
+  const std::array<float, 15> padded{0, 0, 0, 9, 9, 1, 2, 3, 9, 9, -4, 5, 6, 9, 9};
+  const std::array<std::uint16_t, 2> padded_indices{2, 1};
+  const auto interleaved_box =
+      computeAabb(padded, 5, IndexSpan{std::span<const std::uint16_t>(padded_indices)}, 0, 2);
+  check(interleaved_box.has_value() && interleaved_box->min == Vec3{-4, 2, 3} &&
+            interleaved_box->max == Vec3{1, 5, 6},
+        "indexed, stride 5");
   check(hasError(computeAabb(vertices, 2, IndexSpan{std::span<const std::uint32_t>(wide)}, 0, 1),
                  GeometryError::invalid_option),
         "indexed, stride below 3");
@@ -546,6 +554,10 @@ void testObb() {
   Mat4 bad = identity();
   bad[0] = kNaN;
   check(hasError(transformObb(bad, straight), GeometryError::non_finite_input), "NaN matrix");
+  Obb stretched_axis = straight;
+  stretched_axis.axes[0] = {2, 0, 0};
+  check(hasError(transformObb(identity(), stretched_axis), GeometryError::invalid_axes),
+        "a non-unit axis is refused (the box would shrink)");
   Obb negative = straight;
   negative.half_extent[1] = -1.0F;
   check(hasError(transformObb(identity(), negative), GeometryError::invalid_extent),
@@ -907,9 +919,12 @@ void testInvert() {
   check(invert(small).has_value() && invertAffine(small).has_value(),
         "a small scale far from the origin");
   // The inverse does not fit in a float.
-  check(hasError(invert(scalingMatrix({1.0e-39F, 1.0e-39F, 1.0e-39F})),
-                 GeometryError::singular_matrix),
-        "an inverse that overflows float");
+  Mat4 tiny{};
+  tiny[0] = 1.0e-39F;
+  tiny[5] = 1.0e-39F;
+  tiny[10] = 1.0e-39F;
+  tiny[15] = 1.0e-39F; // every pivot is the largest element: only the overflow can refuse it
+  check(hasError(invert(tiny), GeometryError::singular_matrix), "an inverse that overflows float");
   check(hasError(invertAffine(scalingMatrix({1.0e-39F, 1.0e-39F, 1.0e-39F})),
                  GeometryError::singular_matrix),
         "an inverse that overflows float (affine)");

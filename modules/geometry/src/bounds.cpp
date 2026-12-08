@@ -19,8 +19,6 @@ namespace {
 
 using Vec3d = std::array<double, 3>;
 
-constexpr const char *axis_names[3] = {"x", "y", "z"};
-
 Vec3d widen(const Vec3 &value) {
   return {static_cast<double>(value[0]), static_cast<double>(value[1]),
           static_cast<double>(value[2])};
@@ -50,7 +48,7 @@ Vec3d transformPointDouble(const Mat4 &matrix, const Vec3d &point) {
   return result;
 }
 
-auto nonFinite(const char *operation, const char *what) -> Error {
+auto nonFinite(const char *operation, const std::string &what) -> Error {
   return detail::makeError(GeometryError::non_finite_input, operation, what);
 }
 
@@ -294,16 +292,8 @@ auto transformSphere(const Mat4 &matrix, const Sphere &sphere) -> Result<Sphere>
 
 auto transformObb(const Mat4 &matrix, const Obb &box) -> Result<Obb> {
   constexpr const char *operation = "geometry::transformObb";
-  if (!isFinite(box.center) || !isFinite(box.half_extent) || !isFinite(box.axes[0]) ||
-      !isFinite(box.axes[1]) || !isFinite(box.axes[2])) {
-    return std::unexpected(nonFinite(operation, "an input component is NaN or infinite"));
-  }
-  for (std::size_t axis = 0; axis < 3; ++axis) {
-    if (box.half_extent[axis] < 0.0F) {
-      return std::unexpected(detail::makeError(GeometryError::invalid_extent, operation,
-                                               std::string("the half extent is negative on the ") +
-                                                   axis_names[axis] + " axis"));
-    }
+  if (auto checked = validate(box); !checked) {
+    return std::unexpected(checked.error());
   }
   if (auto checked = checkAffine(matrix, operation); !checked) {
     return std::unexpected(checked.error());

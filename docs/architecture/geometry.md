@@ -320,6 +320,11 @@ element is `non_finite_input`.
   rounding, exact bottom row `(0, 0, 0, 1)`. Singular when `|det| <= 1e-12 * scale^3` (`scale` = largest
   absolute element of the linear part). Errors as `invert`, plus `invalid_matrix` for a projective bottom row.
   On the 1000 test matrices it agrees with `invert` to the last float bit (a test bound of 2e-6 relative).
+- The two thresholds differ: `invert` compares against the largest element of the WHOLE matrix (translation
+  included), `invertAffine` against the linear part only. They agree away from the singular boundary, but a
+  linear scale far below the translation (for example 1e-7 with a translation of 1e6) can be singular for
+  `invert` and not for `invertAffine`. "Contains" claims for the transforms hold up to binary64 rounding
+  (about 1e-16 relative) of the exact value, before the directed rounding to `float`.
 - `transpose` is exact. `trsToMatrix` is not provided: composing translation, rotation and scale belongs to
   #286 and the caller; the inverse needs only a matrix.
 

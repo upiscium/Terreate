@@ -149,8 +149,8 @@ using IndexSpan = std::variant<std::span<const std::uint16_t>, std::span<const s
 /// Conservative rounding rule: the binary64 minimum is rounded DOWN and the maximum UP to
 /// `float` (directed rounding by one `float` step at most when the binary64 value is not a
 /// `float`; no step when it is). The result therefore contains the eight transformed corners
-/// computed in binary64 and exceeds the exact box by less than one `float` ulp per face. A
-/// rotation by a multiple of 90 degrees of a `float` box is exact.
+/// computed in binary64 and exceeds the exact box by at most about two `float` ulps per face
+/// (measured below one). A rotation by a multiple of 90 degrees of a `float` box is exact.
 ///
 /// Errors (`GeometryError`): `non_finite_input` for a NaN or infinite input element or a result
 /// that does not fit in a `float`; `invalid_extent` for a box whose minimum is above its maximum;
@@ -176,14 +176,19 @@ using IndexSpan = std::variant<std::span<const std::uint16_t>, std::span<const s
 /// `similarity_tolerance`, relative): the centre is transformed as a point, each axis is the
 /// normalised image of the old axis, and each half extent is multiplied by the largest column
 /// length, rounded up. The axes of the result are not validated again: they are orthonormal to
-/// within the deviation of the input plus about `similarity_tolerance`.
+/// within the deviation of the input plus about `similarity_tolerance`. NOT guaranteed to contain
+/// the exact image: the centre and axes are rounded to nearest and the matrix may deviate from a
+/// similarity by `similarity_tolerance`, so the box can miss the image by about
+/// `similarity_tolerance` of its extent plus a few `float` ulps. For a guaranteed bound use
+/// `transformAabb(matrix, obbToAabb(box))`.
 ///
 /// For any other affine matrix (non-uniform scale, shear) the image of an oriented box is not an
 /// oriented box with these axes: use `transformAabb(matrix, obbToAabb(box))`, which is
 /// conservative.
 ///
-/// Errors: `non_finite_input`; `invalid_extent` for a negative half extent; `invalid_matrix` for a
-/// projective bottom row, a degenerate (zero-length column) or non-similarity linear part.
+/// Errors: those of `validate(const Obb &)` (`non_finite_input`, `invalid_extent`, `invalid_axes`;
+/// the input must be a valid box); `invalid_axes` also when an axis maps to zero; `invalid_matrix`
+/// for a projective bottom row, a degenerate (zero-length column) or non-similarity linear part.
 [[nodiscard]] auto transformObb(const Mat4 &matrix, const Obb &box) -> Result<Obb>;
 
 } // namespace terreate::geometry
