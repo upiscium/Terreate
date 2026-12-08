@@ -12,6 +12,7 @@ add_library(terreate_asset STATIC
   src/image_data.cpp
   src/image_process.cpp
   src/image_convert.cpp
+  src/ibl_brdf.cpp
   src/image_cube.cpp
   src/image_resize.cpp
   src/ktx2.cpp
@@ -34,6 +35,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/glyph_field.hpp
   include/terreate/asset/glyph_outline.hpp
   include/terreate/asset/glyph_pack.hpp
+  include/terreate/asset/ibl_brdf.hpp
   include/terreate/asset/image_convert.hpp
   include/terreate/asset/image_cube.hpp
   include/terreate/asset/image_data.hpp

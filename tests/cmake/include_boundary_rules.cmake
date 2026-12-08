@@ -144,4 +144,6 @@ set(TERREATE_BOUNDARY_PRIVATE_REACH_EXCEPTIONS
   # Tests the Vulkan instance query helper behind Instance creation.
   "tests/test_graphics_instance.cpp|instance_query.hpp"
   # Tests the physical-device query helper behind PhysicalDevice enumeration.
-  "tests/test_graphics_physical_device.cpp|physical_device_query.hpp")
+  "tests/test_graphics_physical_device.cpp|physical_device_query.hpp"
+  # Tests the importance-sampling building blocks shared by the CPU IBL code of Asset (#290).
+  "tests/test_asset_ibl_sampling.cpp|ibl_sampling.hpp")
