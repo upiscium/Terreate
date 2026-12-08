@@ -20,10 +20,10 @@ double element(const Mat4 &matrix, std::size_t row, std::size_t column) {
   return static_cast<double>(matrix[column * 4 + row]);
 }
 
-double largestAbsolute(const Mat4 &matrix, std::size_t rows, std::size_t columns) {
+double largestAbsolute(const Mat4 &matrix, std::size_t size) {
   double largest = 0.0;
-  for (std::size_t column = 0; column < columns; ++column) {
-    for (std::size_t row = 0; row < rows; ++row) {
+  for (std::size_t column = 0; column < size; ++column) {
+    for (std::size_t row = 0; row < size; ++row) {
       largest = std::fmax(largest, std::fabs(element(matrix, row, column)));
     }
   }
@@ -55,7 +55,7 @@ auto invert(const Mat4 &matrix) -> Result<Mat4> {
   if (!isFinite(matrix)) {
     return std::unexpected(nonFinite(operation));
   }
-  const double scale = largestAbsolute(matrix, 4, 4);
+  const double scale = largestAbsolute(matrix, 4);
   if (scale == 0.0) {
     return std::unexpected(singular(operation, "the matrix is zero"));
   }
@@ -129,7 +129,7 @@ auto invertAffine(const Mat4 &matrix) -> Result<Mat4> {
   const double c01 = l12 * l20 - l10 * l22;
   const double c02 = l10 * l21 - l11 * l20;
   const double determinant = (l00 * c00 + l01 * c01) + l02 * c02;
-  const double scale = largestAbsolute(matrix, 3, 3);
+  const double scale = largestAbsolute(matrix, 3);
   if (std::fabs(determinant) <= singular_pivot_tolerance * ((scale * scale) * scale) ||
       scale == 0.0) {
     return std::unexpected(singular(operation, "the determinant is below the relative threshold"));
