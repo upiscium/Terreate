@@ -1039,7 +1039,7 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 
 ## Image-based lighting (#290)
 
-#290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan is delivered in steps; only the finished ones have a section below:
+#290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan was delivered in five steps, all implemented; each has a section below or in the linked page:
 
 | Step | Content | State |
 | --- | --- | --- |
@@ -1047,9 +1047,9 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 | 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`, [below](#split-sum-brdf-integration-lut)) | implemented |
 | 3 | The prefiltered specular environment: a roughness mip chain of a cube (`ibl_specular.hpp`, [below](#specular-prefilter)) | implemented |
 | 4 | `IblData`: the environment, its irradiance and its LUT as one value (`ibl_data.hpp`, [below](#ibldata-the-consumption-contract)), and its GPU upload (`ibl_upload.hpp`, [Image-based lighting on the GPU](asset_graphics_ibl.md)) | implemented |
-| 5 | An example | planned |
+| 5 | An example: `examples/ibl` samples the uploaded cube, the SH9 and the LUT in a shader and is the end-to-end reference of the contract ([Using the IBL data in a shader](asset_graphics_ibl.md#using-the-ibl-data-in-a-shader); a demonstration, not a renderer) | implemented |
 
-**What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
+**What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's: `examples/ibl` only demonstrates the sampling contract, it is not a renderer. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
 
 The failures of this family are `IblError` (`ibl_error.hpp`, category `terreate.asset.ibl`, values from 1, new values appended at the end). Failures of an input image are the `ImageDataError` of `validate`; a size above the `DecodeLimits` is `DecodeError::dimension_exceeded` / `pixel_count_exceeded`, both unchanged.
 
@@ -2392,7 +2392,7 @@ the bytes of a fixed result, its clusters and its metrics.
 
 ## Image-based lighting (#290)
 
-Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload is in [Image-based lighting on the GPU](asset_graphics_ibl.md); an example follows in a later part of #290). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, the specular prefilter and `IblData`.
+Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and the example that samples the result are in [Image-based lighting on the GPU](asset_graphics_ibl.md)). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, the specular prefilter and `IblData`.
 
 ### Split-sum BRDF integration LUT
 
@@ -2479,7 +2479,7 @@ Designed to give the same bytes on every platform and compiler (only `+ - * / sq
 
 #### Not covered
 
-The specular prefilter of environment maps, the irradiance (SH) part and the GPU upload of the LUT and of environments are separate parts of #290. The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
+The specular prefilter of environment maps, the irradiance (SH) part, the GPU upload of the LUT and of environments and the example are the other parts of #290 (all implemented, see the table at the top of this section). The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
 
 ### Specular prefilter
 
