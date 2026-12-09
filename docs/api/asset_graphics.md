@@ -20,3 +20,7 @@ descriptor write (`updateGlyphAtlasDescriptor`) and the draw recorder (`recordGl
 
 The whole path from a baked atlas to pixels, with the example `examples/text` as the reference (#344 part 4), is
 "Drawing text with a baked atlas" in [Glyph quads](../architecture/asset_graphics_glyph.md).
+
+The GPU half of image-based lighting (`planIblUpload`, `createIblImages`, `iblUploadItems`, `iblSpecularViewDescription`,
+`iblSpecularSamplerDescription`, `checkIblSupport`, `checkIblLimits`, `packSh9ForGpu` and the `IblGpu` convenience; #290
+part 4) is described in [Image-based lighting on the GPU](../architecture/asset_graphics_ibl.md).

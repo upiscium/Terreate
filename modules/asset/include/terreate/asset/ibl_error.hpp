@@ -41,6 +41,18 @@ enum class IblError : std::uint8_t {
   output_too_large,
   /// The operation would evaluate more samples than the option `max_total_samples` allows.
   sample_limit_exceeded,
+  /// `IblData` has neither `irradiance_sh` nor `irradiance_cube`: the diffuse term needs at least
+  /// one of them (#290, `ibl_data.hpp`).
+  missing_irradiance,
+  /// `IblData::specular_mip_count` is not the number of mip levels of `specular_cube`.
+  mip_count_mismatch,
+  /// `IblData::brdf_lut` is not a square, single-layer, single-level, linear `rg32f` image.
+  invalid_brdf_lut,
+  /// `IblData::intensity` is NaN, infinite or negative.
+  invalid_intensity,
+  /// `IblData::rotation` has a NaN or infinite entry, or is not a proper rotation (orthonormal
+  /// with determinant +1 within the documented tolerance).
+  invalid_rotation,
 };
 
 /// The category of IblError codes (name "terreate.asset.ibl").

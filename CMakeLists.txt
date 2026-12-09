@@ -1666,6 +1666,15 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.ibl_brdf: ibl-brdf=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.ibl_brdf: (assertion=FAIL|.*BLOCKED)")
 
+    # #290 part 4: IblData (the consumption contract), its validate and buildIblData. CPU only.
+    add_executable(terreate_asset_ibl_data_tests tests/test_asset_ibl_data.cpp)
+    target_link_libraries(terreate_asset_ibl_data_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_ibl_data_tests)
+    add_test(NAME asset.ibl_data COMMAND terreate_asset_ibl_data_tests)
+    set_tests_properties(asset.ibl_data PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.ibl_data: ibl-data=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.ibl_data: (assertion=FAIL|.*BLOCKED)")
+
     # The sampling building blocks are private to Asset (documented exception in
     # tests/cmake/include_boundary_rules.cmake); the test compiles them, so it also needs no FMA
     # contraction.
@@ -2785,6 +2794,38 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=PASS validation-layer=PASS"
       SKIP_REGULAR_EXPRESSION
         "integration\\.asset_graphics\\.glyph_atlas_upload: glyph_atlas_upload=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #290 part 4: the GPU half of IblData. The plan test is CPU only (formats, mip structure, cube
+    # flag, views, samplers, the packed SH9 and its pinned bytes, synthetic device support, the
+    # errors); the GPU test needs the validation layer and a device, uploads a small environment
+    # (three-level specular cube, irradiance cube, LUT), creates the eCube views and reads every
+    # (layer, mip) back bit for bit through an array view (SKIP, never PASS, when the device lacks
+    # the float formats or their linear filtering).
+    add_executable(terreate_integration_asset_graphics_ibl_plan_tests
+      tests/test_integration_asset_graphics_ibl_plan.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_ibl_plan_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_ibl_plan_tests)
+    add_test(NAME integration.asset_graphics.ibl_plan
+      COMMAND terreate_integration_asset_graphics_ibl_plan_tests)
+    set_tests_properties(integration.asset_graphics.ibl_plan PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.ibl_plan: ibl_plan=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    add_executable(terreate_integration_asset_graphics_ibl_upload_tests
+      tests/test_integration_asset_graphics_ibl_upload.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_ibl_upload_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_ibl_upload_tests)
+    add_test(NAME integration.asset_graphics.ibl_upload
+      COMMAND terreate_integration_asset_graphics_ibl_upload_tests)
+    set_tests_properties(integration.asset_graphics.ibl_upload PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.ibl_upload: ibl_upload=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.ibl_upload: ibl_upload=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 

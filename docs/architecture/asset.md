@@ -1046,7 +1046,7 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 | 1 | Diffuse irradiance as 9 spherical harmonics coefficients (`ibl_sh.hpp`, below) | implemented |
 | 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`, [below](#split-sum-brdf-integration-lut)) | implemented |
 | 3 | The prefiltered specular environment: a roughness mip chain of a cube (`ibl_specular.hpp`, [below](#specular-prefilter)) | implemented |
-| 4 | `IblData`: the environment, its irradiance and its LUT as one value, and the upload of the cube through the existing image upload | planned |
+| 4 | `IblData`: the environment, its irradiance and its LUT as one value (`ibl_data.hpp`, [below](#ibldata-the-consumption-contract)), and its GPU upload (`ibl_upload.hpp`, [Image-based lighting on the GPU](asset_graphics_ibl.md)) | implemented |
 | 5 | An example | planned |
 
 **What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
@@ -2277,7 +2277,7 @@ cubic path is tested with hand-built outlines and, end to end, with a programmat
 
 ## Image-based lighting (#290)
 
-Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and an example follow in later parts of #290). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, and the specular prefilter.
+Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload is in [Image-based lighting on the GPU](asset_graphics_ibl.md); an example follows in a later part of #290). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, the specular prefilter and `IblData`.
 
 ### Split-sum BRDF integration LUT
 
@@ -2427,3 +2427,46 @@ result = sum(c(L_i) w_i) / sum(w_i)
 #### Tests
 
 `asset.ibl_specular` (public API only; it links Asset alone): a uniform environment is reproduced exactly in every texel of every level for four configurations (different counts, offsets, a clamp); level 0 (byte-exact copy of RGB for equal sizes, the clamped copy, bilinear resampling to 8, 16, 32 and 48 texels of a smooth function: at most 9.4e-4, and a uniform upsampling); the result structure (`validate`, format, extent, tight table, the floor rule for an odd base, input unchanged, only level 0 of the input read); every option and shape error with the error order, exact limits (`max_total_samples` and `max_output_bytes` by one), overflow, the NaN/Inf texels; a padded, reordered input layout; the roughness mapping (`mip_count = 2` has roughness 1 at level 1, and a libm oracle that re-implements the formulas and tells a roughness 30% smaller apart: maximum deviation 4e-4 at 256 samples for the smooth function); the energy and maximum of a bright spot; the symmetry and mirror tests; the convergence against an 8192-sample reference; the zero-weight fallback; the clamp (a firefly of 5000 with and without; per channel; negative values); three golden hashes; a loose performance bound.
+
+### IblData: the consumption contract
+
+`<terreate/asset/ibl_data.hpp>`: `IblData` is the whole input of image-based lighting as GPU-free plain data, so that a renderer, a tool or a test passes one value instead of five. Nothing else depends on it: `projectRadianceSh9`, `prefilterSpecular` and `integrateBrdfLut` stay usable without it, and an application that makes its own lighting data can fill the struct or skip it. The upload is in [Image-based lighting on the GPU](asset_graphics_ibl.md).
+
+```cpp
+#include <terreate/asset/ibl_data.hpp>
+
+namespace asset = terreate::asset;
+
+// By hand: the required members are constructor arguments (no default intensity or rotation).
+asset::IblData data(std::move(specular_cube), asset::RoughnessMipMapping::linear_in_mip,
+                    std::move(brdf_lut), /*intensity*/ 1.0, asset::kIdentityRotation);
+data.irradiance_sh = convolved;          // the IRRADIANCE E(n) (see below)
+auto ok = asset::validate(data);         // named errors, nothing repaired
+
+// Or from an environment cube with the CPU functions of this section, options as they are:
+const asset::IblBuildOptions options(sh_options, specular_options, brdf_options, 1.0,
+                                     asset::kIdentityRotation);
+auto built = asset::buildIblData(environment, options);
+```
+
+| Member | Meaning |
+| --- | --- |
+| `irradiance_sh` (optional) | `Sh9Coefficients` of the cosine-convolved IRRADIANCE: `evaluateSh9(*irradiance_sh, n) = E(n)`, not `E / pi`, not radiance. The type is the same for the three, so `validate` cannot tell them apart: the member name is the contract (a value that is a projection without `convolveCosineSh9` is accepted and wrong). |
+| `irradiance_cube` (optional) | The same `E(n)` as an `rgba32f` linear six-layer cube, any mip count, kept as given. Asset has no function that makes one; it comes from the application. |
+| `specular_cube`, `specular_mip_count` | The result of `prefilterSpecular`; the count must equal the cube's `mip_levels` (it is recorded so that a consumer maps roughness to a level without opening the image; the constructor takes it from the cube). |
+| `roughness_mapping` | `RoughnessMipMapping`: with `linear_in_mip`, `lod = roughness * (specular_mip_count - 1)`. |
+| `brdf_lut` | The result of `integrateBrdfLut`: `rg32f`, linear, square, one layer, one level, R = A, G = B. |
+| `intensity` | An application-owned scalar, finite and at least 0, multiplied into BOTH the diffuse and the specular environment light. No default (a constructor argument): Asset has no exposure (#291). |
+| `rotation` | A proper rotation, 3x3, row-major (see below). |
+
+At least one of `irradiance_sh` and `irradiance_cube` is required (`IblError::missing_irradiance`); both may be present, and which one a shader reads is the application's choice.
+
+**Rotation convention.** `rotation` is a matrix `R` stored row-major: `rotation[3 * i + j]` is row `i`, column `j`. The shader computes `d_env = R * d_world` (`rotateDirection` does it on the CPU) from the world direction (the normal for the diffuse term, the reflection vector for the specular term) and looks up the environment with `d_env`, in the direction space of the cube (the Vulkan cube map space of `cubeDirection`, the same as for `evaluateSh9`). So `R` maps world directions into the environment's own frame, the identity leaves the environment as stored, and the environment as seen from the world is rotated by `R^T`. The rule is the same for the cube lookups and for `evaluateSh9(*irradiance_sh, R * n)`. Asset never rotates any stored data: the cubes and the coefficients stay in the environment's own frame, which is why the rotation is a value that an application can change every frame at no cost. Validity: every entry finite, `|R R^T - I| <= kRotationTolerance` per entry and `|det R - 1| <= kRotationTolerance` with `kRotationTolerance = 1e-6` (a rotation stored in `float` has an error of about 1e-7 and passes; a scale, a shear or a mirror, determinant -1, is `IblError::invalid_rotation`). A mirror is refused on purpose: it would flip the handedness of the lookup silently.
+
+**`validate(const IblData&)`** reports the first violation, in this order: `specular_cube` (its `ImageDataError`, then `invalid_cube` for a layer count other than 6, a non-square face or depth above 1; `unsupported_format` unless `rgba32f`; `invalid_interpretation` unless linear (a float image cannot be anything else, so this one is a second line of defence, tested only through the order)); `mip_count_mismatch`; `invalid_option` for a `roughness_mapping` that is not an enumerator; `missing_irradiance`; the irradiance cube (the same rules, any mip count); non-finite SH coefficients (`non_finite_input`); `brdf_lut` (`ImageDataError`, then `invalid_brdf_lut` for anything but a square linear `rg32f`, one layer, one level); `invalid_intensity`; `invalid_rotation`; and last a scan of every texel component of the cubes and the LUT (`non_finite_input`; row padding is not read). The detail of the error names the member. It reads every texel once, so it is a function for load time, not for a frame.
+
+**`buildIblData(environment, IblBuildOptions)`** runs the three functions of this section with the option structures it is given and nothing else: `projectRadianceSh9` then `convolveCosineSh9` (the result is `irradiance_sh`), `prefilterSpecular` (its `roughness_mapping` is recorded) and `integrateBrdfLut`; `irradiance_cube` stays empty. `IblBuildOptions` has no default constructor: the SH, prefilter and LUT options (each with its own required members), `intensity` and `rotation` are all arguments. Their errors are returned unchanged; `intensity` and `rotation` are checked FIRST, before the expensive steps, and `validate` of the result last. It adds no policy, it is a convenience (about the length of the code an application would write) and it is included because the three calls plus the matching of `mip_count` and `roughness_mapping` is where a consumer would otherwise make a mismatch. Cost: the sum of the three functions (the projection reads level 0 only; pass a 64 or 128 px cube, see the SH9 cost note).
+
+**Errors added to `IblError`** (appended, values 12 to 16): `missing_irradiance`, `mip_count_mismatch`, `invalid_brdf_lut`, `invalid_intensity`, `invalid_rotation`.
+
+Tests: `asset.ibl_data` (public API only; it links Asset alone): the constructor and `kIdentityRotation`; the rotation convention by hand (`x` goes to `y` for the 90 degree rotation about `z`, rows are rows) and the validity rules (identity, rotations, a float-rounded one, one inside and one outside the tolerance, a scale, zero, a mirror, a permutation mirror, a shear, NaN, infinity); intensity (0, 1, 1e30; negative, NaN, infinity); every rule of the specular cube, the irradiance cube, the SH coefficients and the LUT, positive and negative; NaN and infinite texels in every image (the last mip of the last face, a padded row with NaN in the padding, which is valid, and NaN inside it, which is not); the order of the checks; `buildIblData` against the three functions it forwards to (byte-exact), the uniform environment of radiance 2 giving `E = 2 pi`, a rotation recorded without changing any data, and every error path including the check order; the error values.
