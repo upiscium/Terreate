@@ -274,13 +274,13 @@ void testShapes() {
 void testErrors() {
   const auto &category = geometry_error_category();
   check(std::string(category.name()) == "terreate.geometry", "the category name");
-  for (int value = 1; value <= 6; ++value) {
+  for (int value = 1; value <= 10; ++value) {
     check(!category.message(value).empty() && category.message(value) != "unknown geometry error",
           "every value has a message");
   }
   check(category.message(0) == "unknown geometry error" &&
             category.message(257) == "unknown geometry error" &&
-            category.message(7) == "unknown geometry error",
+            category.message(11) == "unknown geometry error",
         "an unknown value has the unknown message");
   const std::error_code code = GeometryError::invalid_plane;
   check(code == make_error_code(GeometryError::invalid_plane) && code.category() == category &&

@@ -25,6 +25,19 @@ enum class GeometryError : std::uint8_t {
   invalid_plane,
   /// A vector that must have a direction has length zero.
   zero_length_vector,
+  /// A matrix cannot be inverted: a pivot is zero or below the documented relative threshold
+  /// (`invert`, `invertAffine`), or the inverse does not fit in a `float`.
+  singular_matrix,
+  /// A vertex index is not below the vertex count, or an index range lies outside the index span
+  /// (`computeAabb`).
+  index_out_of_range,
+  /// A matrix is not of the class the function accepts: a projective bottom row where an affine
+  /// matrix is required, or a linear part that is not a uniform scale times a rotation
+  /// (`transformObb`).
+  invalid_matrix,
+  /// An argument that selects a layout or a mode is invalid: a position stride below 3 floats, or a
+  /// position span whose size is not a multiple of the stride.
+  invalid_option,
 };
 
 /// The category of GeometryError codes (name "terreate.geometry").
