@@ -32,6 +32,16 @@ public:
       return "the result is larger than the allowed output size";
     case IblError::sample_limit_exceeded:
       return "the total sample count is above the allowed limit";
+    case IblError::missing_irradiance:
+      return "the IBL data has neither irradiance SH coefficients nor an irradiance cube";
+    case IblError::mip_count_mismatch:
+      return "the specular mip count differs from the mip levels of the specular cube";
+    case IblError::invalid_brdf_lut:
+      return "the BRDF LUT is not a square single-level linear rg32f image";
+    case IblError::invalid_intensity:
+      return "the intensity is not finite and at least 0";
+    case IblError::invalid_rotation:
+      return "the rotation is not finite or not a proper rotation matrix";
     }
     return "unknown image-based lighting error";
   }

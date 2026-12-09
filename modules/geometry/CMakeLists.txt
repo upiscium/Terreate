@@ -7,12 +7,16 @@ endif()
 # Geometry is CPU-only: it has no native dependency (no Vulkan, no GLFW) and links neither Asset,
 # Graphics nor Platform, so a consumer of Geometry alone receives nothing but Core (#326, #327).
 add_library(terreate_geometry STATIC
+  src/bounds.cpp
   src/geometry_error.cpp
+  src/matrix_ops.cpp
   src/shapes.cpp
   src/vector.cpp
+  include/terreate/geometry/bounds.hpp
   include/terreate/geometry/geometry_error.hpp
   include/terreate/geometry/intersection.hpp
   include/terreate/geometry/matrix.hpp
+  include/terreate/geometry/matrix_ops.hpp
   include/terreate/geometry/shapes.hpp
   include/terreate/geometry/vector.hpp)
 target_include_directories(terreate_geometry

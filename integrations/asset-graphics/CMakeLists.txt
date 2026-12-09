@@ -20,6 +20,8 @@ add_library(terreate_integration_asset_graphics STATIC
   src/glyph_atlas_upload_convenience.cpp
   src/glyph_render.cpp
   src/glyph_spirv.cpp
+  src/ibl_upload.cpp
+  src/ibl_upload_convenience.cpp
   include/terreate/integration/asset_graphics/mesh_upload.hpp
   include/terreate/integration/asset_graphics/image_upload.hpp
   include/terreate/integration/asset_graphics/compressed_image_upload.hpp
@@ -31,7 +33,9 @@ add_library(terreate_integration_asset_graphics STATIC
   include/terreate/integration/asset_graphics/glyph_atlas_upload.hpp
   include/terreate/integration/asset_graphics/glyph_atlas_upload_convenience.hpp
   include/terreate/integration/asset_graphics/glyph_shaders.hpp
-  include/terreate/integration/asset_graphics/glyph_render.hpp)
+  include/terreate/integration/asset_graphics/glyph_render.hpp
+  include/terreate/integration/asset_graphics/ibl_upload.hpp
+  include/terreate/integration/asset_graphics/ibl_upload_convenience.hpp)
 target_include_directories(terreate_integration_asset_graphics
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

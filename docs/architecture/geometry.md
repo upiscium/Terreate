@@ -174,10 +174,13 @@ returns a `Result`, because a direction without a length has no value to propaga
 | `invalid_axes` | 4 | The axes of an `Obb` are not orthonormal within the tolerance. |
 | `invalid_plane` | 5 | A plane normal is zero or (in `validate`) not unit length, or a normalized offset overflows. |
 | `zero_length_vector` | 6 | `normalize` was given the zero vector. |
+| `singular_matrix` | 7 | `invert` / `invertAffine`: a pivot below the relative threshold, or an inverse that does not fit in a `float`. |
+| `index_out_of_range` | 8 | `computeAabb`: an index not below the vertex count, or an index range outside the index span. |
+| `invalid_matrix` | 9 | A projective bottom row where an affine matrix is required, or a non-similarity linear part (`transformObb`). |
+| `invalid_option` | 10 | `computeAabb`: a stride below 3 floats, or a position span that is not a multiple of the stride. |
 
-Later parts append the values they use (for example `singular_matrix` for a matrix that cannot be inverted,
-`index_out_of_range`, `output_too_small`, `invalid_matrix`, `degenerate_ray`, `invalid_option`); only values
-a part uses are declared.
+Later parts append the values they use (for example `output_too_small`, `degenerate_ray`); only values a part
+uses are declared.
 
 A `Result` error carries the operation name as context and a short detail text. Failures are values; there is
 no exception and no assertion in the validating functions.
@@ -234,10 +237,112 @@ const geometry::Vec3 moved = geometry::transformPoint(model, box.max); // (6, 2,
 | #357 (GPU culling) | The CPU functions are its oracle; the conservative semantics above are what a GPU version must match. |
 | #320, #321 (animation) | Not served: static bind-pose bounds only. |
 
-## What this part does not contain
+## Bounds (part 2: `bounds.hpp`, `matrix_ops.hpp`)
 
-No bounds computation, no `transformAabb`, no matrix inverse, no frustum, no ray, no triangle test, no
-`DepthRange`: these are the later parts of #326/#327/#328 and add to this page when they land.
+Static bounds of mesh data and their transformation. Hot-path rule as above: the box and sphere operations
+(`merge`, `contains`, `overlaps`, `expand`, `aabbCenter`, `aabbToSphere`, `sphereToAabb`, `obbToAabb`) do not
+validate; the functions that return `Result` (`computeAabb`, the `transform*` functions, `invert*`) validate
+what they read once.
+
+### Bounds of positions
+
+`computeAabb(positions, stride_floats)` and the indexed overload `computeAabb(positions, stride_floats,
+IndexSpan, first, count)`. `positions` are consecutive vertices of `stride_floats >= 3` floats; `(x, y, z)` is
+at the start of each (the rest of a stride is ignored, so an interleaved vertex buffer is passed as it is).
+`IndexSpan` is a `std::variant` of `std::span<const std::uint16_t>` and `std::span<const std::uint32_t>`; the
+range `[first, first + count)` selects the indices, every index must be below the vertex count, and an
+unreferenced vertex is ignored (not even checked for finiteness). The result is exact (min and max of the
+input floats). No empty box exists: no vertex, or `count == 0`, is `invalid_extent`. A stride below 3 or a
+size that is not a multiple of the stride is `invalid_option`; an index out of range, or a range outside the
+index span, is `index_out_of_range`; a NaN or infinity in a read position is `non_finite_input`. No
+primitive-restart index is recognised.
+
+CAVEAT: this is a STATIC, bind-pose bound of the positions given. A skinned or morphed mesh moves outside it;
+animated bounds are #320/#321 and are not served here (the application may enlarge the box itself).
+
+### Merge, contain, overlap
+
+`merge(Aabb, Aabb)`, `expand(Aabb, Vec3)` are exact. `contains` is inclusive (a point on a face is inside; a
+box contains itself); `overlaps` counts a shared face, edge or corner as overlap (conservative: a caller never
+misses a contact). `aabbCenter` and `aabbHalfExtent` are computed in binary64 and rounded to nearest (no
+overflow for a box from -3e38 to 3e38).
+
+`merge(Sphere, Sphere)`: let `d` be the distance of the centres. If `d + r2 <= r1` (or the converse) the larger
+sphere is returned unchanged (nested, internally tangent and equal spheres, a point inside a sphere). Otherwise
+the smallest enclosing sphere has radius `(d + r1 + r2) / 2` and its centre lies on the segment between the
+centres at `(R - r1) / d` of the way (all binary64). The centre is rounded to nearest; the radius is then
+RECOMPUTED from the rounded centre as `max(|c - c1| + r1, |c - c2| + r2)` and rounded UP, so the result always
+contains both inputs and is within a few ulps of the smallest sphere (measured: <= 4 ulps over 500 random
+pairs). `aabbToSphere` uses the same idea (radius from the rounded centre to the farthest corner, rounded up).
+`sphereToAabb` and `obbToAabb` round the minimum down and the maximum up.
+
+### Transformation
+
+All three accept an AFFINE matrix only: the bottom row must be `(0, 0, 0, 1)` within `affine_row_tolerance`
+(1e-6 absolute; a deviation inside it is ignored). A projective matrix is `invalid_matrix`; a non-finite
+element is `non_finite_input`.
+
+- `transformAabb(M, box)`: the EXACT Arvo method, valid for any affine matrix (rotation, non-uniform and negative
+  scale, shear): on each output axis `r`, `min'[r] = t[r] + sum_j min(L[r][j] * min[j], L[r][j] * max[j])` and
+  `max'[r]` with the maxima. This is the box of the eight transformed corners, formed without the corners. The
+  products are exact in binary64 and the sum is `((a0 + a1) + a2) + t`.
+- CONSERVATIVE ROUNDING RULE: the binary64 minimum is rounded DOWN and the maximum UP to `float` (exact
+  directed rounding: one `std::nextafter` step when the binary64 value is not a `float`, none when it is, so a
+  box that is exactly representable, such as a quarter-turn rotation or a translation, is exact). The result
+  contains the eight corners computed in binary64. Measured over 300 random rotations/shears: containment
+  always, over-coverage below 1 ulp per face (the test allows 2). A result that does not fit in a `float` is
+  `non_finite_input`.
+- `transformSphere(M, sphere)`: the centre is transformed as a point and the radius is multiplied by an upper
+  bound of the largest stretch of the linear part `L`: `sqrt(max_i sum_j |(L^T L)[i][j]|)` (Gershgorin bound of
+  the largest eigenvalue of `L^T L`, in binary64), rounded up, plus the rounding error of the centre. It is
+  exact (to 1e-6) for a uniform scale times a rotation or reflection and conservative for everything else.
+  The maximum COLUMN norm was NOT used: it under-estimates a non-uniform scale applied after a rotation
+  (`diag(2, 1, 1) * R(45 deg)` has column norms `sqrt(2.5)` but stretches by 2; the test pins this case).
+  For a strongly non-uniform matrix the sphere is loose: use `transformAabb`.
+- `transformObb(M, obb)`: only when the linear part is a UNIFORM scale times a rotation or reflection: the
+  three columns have lengths within `similarity_tolerance` (1e-5, relative) of the longest and are pairwise
+  perpendicular within the same relative tolerance. Any other matrix (non-uniform scale, shear, zero) is
+  `invalid_matrix`: use `transformAabb(M, obbToAabb(obb))`, which is conservative. The new axes are the
+  normalised images of the old ones, the half extents are multiplied by the longest column length (rounded
+  up), the centre is rounded to nearest. The result is not re-validated.
+
+### Matrix inverse
+
+- `invert(M)`: general 4x4, Gauss-Jordan on `[M | I]` in binary64 with partial pivoting in fixed order (pivot
+  row = first of the largest `|a[r][c]|`, `r >= c`; divide the pivot row; eliminate the other rows in
+  increasing order), one rounding to `float` at the end. SINGULAR when the largest absolute element `scale` is 0
+  or a pivot has `|pivot| <= 1e-12 * scale` (`singular_pivot_tolerance`, relative to the whole matrix), or when
+  an element of the inverse does not fit in a `float`. A matrix that is near singular but above the threshold
+  IS inverted and carries the error of its condition number (about `1e-7 + cond * 1e-16` relative). Measured on
+  1000 well-conditioned matrices (condition <= about 4): `max |M * inverse(M) - I| = 6.4e-7` (affine, with
+  translations to 10) and `7e-8` (general diagonally dominant); the test bounds are 2e-6 and 5e-7.
+- `invertAffine(M)`: the 3x3 linear part by adjugate / determinant plus translation `-L^-1 t`, binary64, one
+  rounding, exact bottom row `(0, 0, 0, 1)`. Singular when `|det| <= 1e-12 * scale^3` (`scale` = largest
+  absolute element of the linear part). Errors as `invert`, plus `invalid_matrix` for a projective bottom row.
+  On the 1000 test matrices it agrees with `invert` to the last float bit (a test bound of 2e-6 relative).
+- The two thresholds differ: `invert` compares against the largest element of the WHOLE matrix (translation
+  included), `invertAffine` against the linear part only. They agree away from the singular boundary, but a
+  linear scale far below the translation (for example 1e-7 with a translation of 1e6) can be singular for
+  `invert` and not for `invertAffine`. "Contains" claims for the transforms hold up to binary64 rounding
+  (about 1e-16 relative) of the exact value, before the directed rounding to `float`.
+- `transpose` is exact. `trsToMatrix` is not provided: composing translation, rotation and scale belongs to
+  #286 and the caller; the inverse needs only a matrix.
+
+### Determinism of the bounds results
+
+`geometry.bounds` pins a golden FNV-1a hash of a fixed sequence of results (no libm transcendental in it).
+Captured under Nix GCC (-O2 -ffp-contract=off) and equal under `-O2 -mfma -ffp-contract=off`,
+`-O3 -mavx2 -mfma -ffp-contract=off` and `-O0` with ASan/UBSan. The CONTROL build `-O2 -mfma
+-ffp-contract=fast` (the whole library and the test) gives a DIFFERENT hash (which operation changes the bits was not isolated; the
+Gauss-Jordan elimination `a - f * b` is the likely one). So the hash does detect contraction, and
+`-ffp-contract=off` on the target is necessary, not decorative. A test that is itself built with contraction
+would fail for that reason, which is why the test target also sets `-ffp-contract=off`.
+
+## What is not covered
+
+No frustum extraction, no frustum/plane/sphere/box classification or culling, no ray, no triangle test, no
+`DepthRange`: these are the later parts of #326/#327/#328 and add to this page when they land. No animated
+bounds (#320, #321). No `trsToMatrix`, no quaternion, no determinant function, no surface area.
 
 ## Tests
 
@@ -248,3 +353,11 @@ golden hash of the determinism rule. A generated translation unit per public hea
 compiles alone. `cmake.include_boundary` rejects a Geometry include of an Asset header (and its selftest
 shows it can fail); `cmake.component_matrix` and `cmake.package_smoke` check an independent Geometry build and
 install.
+
+`geometry.bounds` (CPU-only, links `Terreate::Geometry` alone): `computeAabb` on literal vertex data (strides,
+indexed u16 and u32 ranges, every error), the box and sphere operations at their boundaries (touching, nested,
+disjoint, equal, zero radius), `transformAabb` against the eight corners in an independent binary64 reference
+(containment and over-coverage of at most 2 ulps), `transformSphere` against sampled sphere points, `transformObb`
+acceptance and rejection, `invert` and `invertAffine` on 1000 + 1000 pseudo-random matrices (fixed-seed LCG),
+the singular and near-singular boundary, the golden hash and a loose performance bound (1e6 `transformAabb`
+calls).

@@ -9,7 +9,7 @@ class GeometryErrorCategory final : public std::error_category {
 public:
   const char *name() const noexcept override { return "terreate.geometry"; }
   std::string message(int value) const override {
-    if (value < 1 || value > 6) {
+    if (value < 1 || value > 10) {
       return "unknown geometry error";
     }
     switch (static_cast<GeometryError>(value)) {
@@ -25,6 +25,14 @@ public:
       return "the plane normal is zero or not unit length";
     case GeometryError::zero_length_vector:
       return "the vector has length zero";
+    case GeometryError::singular_matrix:
+      return "the matrix is singular";
+    case GeometryError::index_out_of_range:
+      return "an index is out of range";
+    case GeometryError::invalid_matrix:
+      return "the matrix is not of the accepted class";
+    case GeometryError::invalid_option:
+      return "an argument selecting a layout or mode is invalid";
     }
     return "unknown geometry error";
   }

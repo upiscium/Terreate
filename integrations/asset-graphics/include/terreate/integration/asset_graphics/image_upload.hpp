@@ -174,7 +174,10 @@ struct ImageUploadPlan {
   /// The image `createImage` will create: format, extent, `mip_levels`,
   /// `array_layers`, 2D, one sample, optimal tiling, usage (always
   /// `eTransferDst | eSampled` plus the extra usage), undefined initial layout
-  /// and the allocation.
+  /// and the allocation. `flags` is empty (the plan never states a cube); it is
+  /// plain data that `createImage` forwards, so a six-layer plan can be made cube
+  /// compatible by naming `eCubeCompatible` in it, as `planIblUpload` does for its
+  /// cubes (`ibl_upload.hpp`).
   graphics::ImageDescription image;
   /// The layout the copy requires: `eTransferDstOptimal`. The Integration
   /// records no transition. Before `graphics::recordUploadBatch` the application
