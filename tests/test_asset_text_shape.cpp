@@ -165,7 +165,9 @@ void errorValues() {
   check(static_cast<int>(TextShapeError::size_overflow) == 13, "size_overflow is 13");
   check(std::string(text_shape_error_category().name()) == "terreate.asset.text_shape",
         "category name");
-  for (int value = 1; value <= 13; ++value) {
+  check(static_cast<int>(TextShapeError::glyph_source_not_bound) == 14,
+        "glyph_source_not_bound is 14");
+  for (int value = 1; value <= 14; ++value) {
     const std::string message = text_shape_error_category().message(value);
     check(!message.empty() && message != "unknown text_shape error",
           "every error has a message: " + std::to_string(value));

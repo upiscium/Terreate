@@ -1579,7 +1579,7 @@ skips unknown chain entries.
   its own errors to its own category. Nothing here depends on FreeType or any other library. Its first parts, opening a
   face into a `FontFace`, looking up a glyph, reading `GlyphMetrics`, rasterizing a coverage `GlyphBitmap` and reading a `GlyphOutline`, are the optional
   [FreeType Adapter](asset_freetype.md) (distance fields are #343).
-- **#301 (text shaping; its contract is `text_shape.hpp`, [below](#text-shaping-contract-301), the shaper itself follows in later parts)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
+- **#301 (text shaping; its contract is `text_shape.hpp`, [below](#text-shaping-contract-301), the itemization, the shaper view and the reference simple shaper are [part 2](#itemization-the-shaper-view-and-the-simple-shaper-part-2), the rest follows in later parts)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.
 - **#343 (SDF/MSDF)** generators consume glyph data by `GlyphKey` and `GlyphMetrics`; they add no type here.
@@ -2280,18 +2280,18 @@ cubic path is tested with hand-built outlines and, end to end, with a programmat
 `<terreate/asset/text_shape.hpp>` is part 1 of #301: the CONTRACT between a text shaper and everything that uses its output. It holds the
 request, the result, the UTF-8 helpers, the cluster and measurement helpers and the validation of all of it. Like the font contracts it is
 CPU-only, deterministic, free of hidden state and of any third-party include, and tested with hand-built values (no font file). It contains no
-shaper: itemization with font fallback, the simple built-in shaper, the glue to `GlyphPlacement`, wrapping and the HarfBuzz adapter are later
+shaper (part 1): the glue to `GlyphPlacement`, wrapping and the HarfBuzz adapter are later
 parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, values from 1, append-only: `invalid_utf8`, `text_too_long`,
 `limit_exceeded`, `invalid_run`, `unknown_font`, `unsupported_direction`, `unsupported_script`, `invalid_language`, `invalid_feature`,
-`shaper_not_bound`, `invalid_shape_result`, `invalid_policy`, `size_overflow`); `FontError` is not extended, and its errors (for example
+`shaper_not_bound`, `invalid_shape_result`, `invalid_policy`, `size_overflow`, `glyph_source_not_bound` since part 2); `FontError` is not extended, and its errors (for example
 `invalid_scale`) are returned unchanged where a font function is used.
 
 ### Plan of #301
 
 | Part | Content | Needs |
 | --- | --- | --- |
-| 1 (this page) | the contract: types, UTF-8, validation, clusters, measurement | Asset |
-| 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset |
+| 1 (implemented) | the contract: types, UTF-8, validation, clusters, measurement | Asset |
+| 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset (implemented, [below](#itemization-the-shaper-view-and-the-simple-shaper-part-2)) |
 | 3 | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics |
 | 4 | line wrapping and alignment helper | Asset |
 | 5 | HarfBuzz adapter | a new third-party dependency (separately approved) |
@@ -2371,15 +2371,54 @@ fused multiply-add) but kept in binary64 so an advance sum above `INT32_MAX` is 
 and gap are the maxima over the runs of the per-run pixel values, and every output is rounded ONCE to float (`size_overflow` if it does not fit). For a single
 run whose advance sum fits `int32` the width equals `fontUnitsToPixels` exactly. Offsets do not count. No value is clamped.
 
+### Itemization, the shaper view and the simple shaper (part 2)
+
+Part 2 adds `<terreate/asset/text_itemize.hpp>` and `<terreate/asset/text_shaper.hpp>`. It is still pure Asset: no font parser and no third-party include. The one change to the part 1 header is an appended error value, `TextShapeError::glyph_source_not_bound` (14).
+
+#### Itemization: `itemizeFonts`
+
+`itemizeFonts(codepoints, set, requested, selector, missing, limits) -> Result<std::vector<TextRun>>` splits the decoded code points into runs of ONE face each. A `TextRun` is `{ font, text_begin, text_end, cp_begin, cp_end }`: the byte offsets index the ORIGINAL text (also after U+FFFD replacement), the code point indices index the `decodeUtf8` output. The runs partition the text, are maximal (two neighbouring runs never share a face) and cost O(n) plus the selector calls, at most one per code point. The `FallbackSelector` is a required argument: the reference policy `selectFallbackByCoverage` is passed by the caller, there is no hidden default, and an unbound selector fails with `FontError::selector_not_bound` at once, also for a text that would never consult it.
+
+The rule, per code point (the "current" face is the face of the previous code point, the requested face before the first):
+
+1. **Inheriting code points.** A code point of the table below takes the current face, is never sent to the selector and is not checked against the coverage (so `MissingCoverage::error` does not apply to it either; a shaper shows `.notdef` if the face has no glyph for it). At the start of the text the current face is the requested face.
+2. **Sticky runs.** Otherwise, if the current face covers the code point, it stays. The selector is NOT asked while the current face covers, even if another face would be "better": a run is as long as the face allows.
+3. **Selector.** Otherwise the selector is called with the code point, the requested face and the set. Its answer is used as given, but a face that is not in the set (or 0) is `unknown_font`; it is not required to cover the code point (the policy decides). Another selector error is returned unchanged.
+4. **Nothing covers** (`FontError::no_font_covers_codepoint`): with `MissingCoverage::notdef` the REQUESTED face takes the code point (a shaper then gives its `.notdef`, glyph 0, flagged `notdef`; when the current run is a fallback face this ends that run); with `MissingCoverage::error` the error is returned unchanged.
+
+Runs stay in LOGICAL order for both directions: an rtl text with several runs is not reordered visually (a later bidi stage does that, see the Result rules). An empty text is zero runs, not an error (`shapeText` then returns an empty `ShapeResult`). `limits.max_runs` is checked before a run is added (`limit_exceeded`). Nothing partial is returned on failure.
+
+The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+036F, U+1AB0..U+1AFF, U+1DC0..U+1DFF, U+20D0..U+20FF and U+FE20..U+FE2F (combining marks), U+200B..U+200F (zero width space, ZWNJ U+200C, ZWJ U+200D, LRM, RLM), U+202A..U+202E (bidi embedding and override controls), U+2060..U+206F (word joiner, invisible operators, deprecated format controls), U+FEFF, U+FE00..U+FE0F and U+E0100..U+E01EF (variation selectors) and U+E0020..U+E007F (tag characters). What is NOT handled, on purpose: there is no Unicode character database (the general categories Mn, Me and Cf and Grapheme_Extend need Unicode-version-dependent data, and a small fixed table is predictable), so combining marks of other blocks (Indic, Hebrew, Arabic, Thai, Hangul jamo), emoji modifiers (U+1F3FB..U+1F3FF) and regional indicators are ordinary code points that the selector may place in another face than their base; there is no script itemization (a request has ONE script, see `ShapeRequest`), no bidi and no grapheme clusters.
+
+#### The shaper view and capabilities
+
+`ShaperView` is a non-owning view of a callable `Result<void>(const TextRun &run, std::span<const DecodedCodepoint> codepoints, const RunShapeHints &hints, ShapedRunOut &out)`, bound like `FallbackSelector` (`ShaperView::bind(object)` takes a non-const lvalue: a temporary or a const object does not compile; an unbound view fails with `TextShapeError::shaper_not_bound`). `codepoints` is the WHOLE decoded text (context), the run is `codepoints[run.cp_begin, run.cp_end)`. `RunShapeHints` holds the request's direction, script, language (`std::string_view`) and ALL features (their byte ranges refer to the original text). The shaper APPENDS glyphs to `out.glyphs` in the visual order of the contract with `cluster` values that are original byte offsets and keys of `run.font`; the framework fills the `ShapedRun` (font, the face's units, direction, script, `bidi_level` 0 for ltr and 1 for rtl, text and glyph ranges). A shaper's own error is returned unchanged.
+
+`ShaperCapabilities { kerning, ligatures, complex_scripts, bidi, script_itemize }` is reported by the shaper object (`SimpleShaper::capabilities()` is all false; HarfBuzz will report true) and handed to `shapeText`. Two of the flags GATE: `Direction::rtl` needs `bidi` (else `unsupported_direction`) and a script outside `isSimpleScript` (`Latn`, `Cyrl`, `Grek`, `Zyyy`, `Zinh`) needs `complex_scripts` (else `unsupported_script`); the gate runs before any decoding or shaping. `bidi` means "shapes rtl runs with decreasing clusters in visual order", NOT "runs UAX #9": one request is one direction. `kerning` and `ligatures` are informational (features are never rejected; a shaper without the feature ignores them), `script_itemize` is reserved.
+
+#### The glyph source and the simple shaper
+
+`GlyphSourceView` is the borrowed bundle through which a shaper without a font parser reads a font: an object with `Result<GlyphId> glyphIndex(FontId, char32_t)` (glyph 0 is `.notdef` for an unmapped code point) and `Result<std::int32_t> glyphAdvance(FontId, GlyphId)` (x advance in the font units of that face). It binds like the other views (a non-const lvalue; unbound functions fail with `glyph_source_not_bound`). Kerning is NOT part of this version: a pair-adjustment callable can be added later without changing these two. Part 3 binds it to FreeType in the Adapter integration; the tests use a fake table.
+
+`SimpleShaper` (the reference shaper, `ShaperView`-compatible) makes ONE glyph per code point of the run: `glyph = glyphIndex`, `x_advance = glyphAdvance`, `cluster` the code point's byte offset, no offsets, flag `notdef` for glyph 0. Control characters and zero-width code points go through the character map like any other (the font decides). It serves only `Direction::ltr` and the scripts `Latn`, `Cyrl`, `Grek`, `Zyyy` and `Zinh` and fails with `unsupported_direction` or `unsupported_script` for anything else (also when called directly), so it never returns silently wrong output. It has no ligatures, kerning, mark positioning (a combining mark is a glyph of its own drawn at the pen), default-ignorable removal or mirroring. A negative advance from the source is not repaired: the validation in `shapeText` rejects it.
+
+#### `shapeText`
+
+`shapeText(request, set, selector, shaper, capabilities, limits) -> Result<ShapeResult>` runs, in order: `validate(request)`; the shaper is bound (`shaper_not_bound`); the capability gate; `decodeUtf8` with the request's policy; `itemizeFonts` with `request.font` and `request.missing`; each run through the shaper (`max_glyphs` is enforced after each run, so later runs are not shaped once it is exceeded); and finally `validate(result, text size, set, limits)`. Any violation found there (a run without glyphs, a glyph of another face or outside its face, a negative advance, clusters off the rules) is `TextShapeError::invalid_shape_result` with the underlying code and detail in the message: the shaper is at fault. The function allocates only what the limits and the shaper allow, uses no hidden state and no thread, and returns an error with no partial result (allocation failure is `size_overflow`).
+
+#### How the later parts plug in
+
+Part 3 (`placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`, binds a FreeType-backed `GlyphSourceView` for a consistency test against `SimpleShaper`, and drives `examples/text --text`; the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (HarfBuzz) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way.
+
 ### How other work plugs in
 
-- Part 2 produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
+- Part 2 (above) produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
 - #299 (layout) uses `measureShaped` for the text measurement boundary, and the later wrap helper uses the clusters.
 - #298 (text input, IME, caret) uses the cluster ranges; Asset owns no text field state.
 
 ### Not covered
 
-The shaper, font-fallback itemization, the glue to `GlyphPlacement`, line wrapping and alignment, HarfBuzz, bidi reordering and bidi levels (the field is
+Ligatures, kerning and complex scripts (HarfBuzz), a Unicode character database (the inheriting table is small and fixed), script itemization, the glue to `GlyphPlacement`, line wrapping and alignment, HarfBuzz, bidi reordering and bidi levels (the field is
 reserved), line breaking, vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
 
 ### Tests
@@ -2389,6 +2428,8 @@ trip of every scalar value, limits); tag and request rules; hand-built results (
 with two glyphs) and `validate` positive and negative for every rule; `buildClusters` on those and its properties (cover, no overlap, monotone) on 400
 random results from a fixed-seed generator; `measureShaped` with hand-computed numbers (units per em 1000 and 2048 at 16 px); and golden FNV-1a hashes of
 the bytes of a fixed result, its clusters and its metrics.
+
+`asset.text_itemize` (CPU only, hand-built coverage ranges): a single covering face, a middle run in a second face, a three-way switch, the selector never asked while the current face covers (and asked exactly at the switch points), combining marks, ZWJ and variation selectors inheriting the previous face (also at the text start and under `MissingCoverage::error`), every boundary of the inherit table, both `MissingCoverage` policies, a selector answering an unknown face or failing, adjacent same-face merging, byte offsets of 2-, 3- and 4-byte characters and of U+FFFD-replaced bytes, an empty text, `max_runs`, and a fixed-seed property test of the partition invariants. `asset.text_shaper` (CPU only, a fake character map and advance table): the binding rules of both views (`static_assert` on temporaries and const objects, unbound errors), capabilities and the gate, the `SimpleShaper` glyph ids, advances, clusters and `notdef` flags with exact numbers, its refusals (rtl, a script outside the set, a bad run range, a failing source), `shapeText` end to end with two fallback faces (keys carry the fallback `FontId`, the result validates, the clusters cover the text exactly, `measureShaped` width equals the converted sum of the fake advances), an rtl-capable shaper, eight deliberately misbehaving shapers (each `invalid_shape_result`), limits, a fixed-seed property test, and golden FNV-1a hashes of a fixed result and its clusters.
 
 ## Image-based lighting (#290)
 

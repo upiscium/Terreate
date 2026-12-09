@@ -1634,6 +1634,22 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.text_shape: text-shape=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.text_shape: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_text_itemize_tests tests/test_asset_text_itemize.cpp)
+    target_link_libraries(terreate_asset_text_itemize_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_itemize_tests)
+    add_test(NAME asset.text_itemize COMMAND terreate_asset_text_itemize_tests)
+    set_tests_properties(asset.text_itemize PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_itemize: text-itemize=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_itemize: (assertion=FAIL|.*BLOCKED)")
+
+    add_executable(terreate_asset_text_shaper_tests tests/test_asset_text_shaper.cpp)
+    target_link_libraries(terreate_asset_text_shaper_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_shaper_tests)
+    add_test(NAME asset.text_shaper COMMAND terreate_asset_text_shaper_tests)
+    set_tests_properties(asset.text_shaper PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_shaper: text-shaper=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_shaper: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)
