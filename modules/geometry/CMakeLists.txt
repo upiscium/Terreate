@@ -8,11 +8,15 @@ endif()
 # Graphics nor Platform, so a consumer of Geometry alone receives nothing but Core (#326, #327).
 add_library(terreate_geometry STATIC
   src/bounds.cpp
+  src/cull.cpp
+  src/frustum.cpp
   src/geometry_error.cpp
   src/matrix_ops.cpp
   src/shapes.cpp
   src/vector.cpp
   include/terreate/geometry/bounds.hpp
+  include/terreate/geometry/cull.hpp
+  include/terreate/geometry/frustum.hpp
   include/terreate/geometry/geometry_error.hpp
   include/terreate/geometry/intersection.hpp
   include/terreate/geometry/matrix.hpp

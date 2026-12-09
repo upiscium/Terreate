@@ -38,6 +38,14 @@ enum class GeometryError : std::uint8_t {
   /// An argument that selects a layout or a mode is invalid: a position stride below 3 floats, or a
   /// position span whose size is not a multiple of the stride.
   invalid_option,
+  /// An output span is smaller than the number of elements the call may write (`cullAabbs`,
+  /// `classifyAabbs`, `cullSpheres`, `classifySpheres`).
+  output_too_small,
+  /// A projection matrix does not describe a frustum: some plane of `extractFrustum` has a zero
+  /// normal (or an offset that does not fit in a `float` once normalised), or the far side
+  /// is neither a plane nor an infinite far plane; or `frustumCorners` meets a corner at
+  /// infinity (`w = 0`).
+  degenerate_frustum,
 };
 
 /// The category of GeometryError codes (name "terreate.geometry").

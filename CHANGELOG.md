@@ -8,6 +8,16 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Geometry frustum and batch culling, part 3 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/frustum.hpp>` adds `DepthRange` and
+  the all-required `FrustumOptions` (depth range, `reversed_z`, `normalize_planes`; a zero-initialised value is `invalid_option`),
+  `extractFrustum` (Gribb-Hartmann planes in the fixed order `left, right, y_min, y_max, near_plane, far_plane` named after the clip-space
+  bound because Vulkan clip y points down; `plane_count` 5 for an infinite far plane; the row table for the four depth/reversed
+  combinations is in `docs/architecture/geometry.md`), `frustumCorners` (near ring then far ring, for DebugDraw) and the inline tri-state
+  `classify` of `Aabb`, `Sphere` and `Obb` against a `Frustum` (touching is `intersecting`; conservative; no validation).
+  `<terreate/geometry/cull.hpp>` adds `cullAabbs`/`cullSpheres` (indices of the elements not `outside`, ascending, with a `(first, count)`
+  range overload, capacity of at least `count` required up front) and `classifyAabbs`/`classifySpheres` (tri-state per element); no
+  thread inside. `GeometryError` gains `output_too_small` and `degenerate_frustum` (appended). Tests: `geometry.frustum`,
+  `geometry.cull`. Not included: rays and picking, a BVH, structure-of-arrays batches.
 - **Geometry bounds, part 2 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/bounds.hpp>` adds `computeAabb` (strided positions,
   plus an indexed overload over `IndexSpan` of u16 or u32 with a `[first, first + count)` range; static bind-pose bounds only), exact
   `merge`/`expand`/`contains`/`overlaps` for `Aabb` (touching boxes overlap), `merge(Sphere, Sphere)` (smallest enclosing sphere, rounded

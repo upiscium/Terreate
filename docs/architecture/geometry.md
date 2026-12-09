@@ -178,8 +178,10 @@ returns a `Result`, because a direction without a length has no value to propaga
 | `index_out_of_range` | 8 | `computeAabb`: an index not below the vertex count, or an index range outside the index span. |
 | `invalid_matrix` | 9 | A projective bottom row where an affine matrix is required, or a non-similarity linear part (`transformObb`). |
 | `invalid_option` | 10 | `computeAabb`: a stride below 3 floats, or a position span that is not a multiple of the stride. |
+| `output_too_small` | 11 | An output span is smaller than the number of elements examined (`cullAabbs`, `classifyAabbs`, `cullSpheres`, `classifySpheres`). |
+| `degenerate_frustum` | 12 | `extractFrustum`: a plane with a zero normal (including the all-zero matrix), an infinite far side that excludes everything, or a plane that does not fit in a `float`; `frustumCorners`: a corner with `w = 0`. |
 
-Later parts append the values they use (for example `output_too_small`, `degenerate_ray`); only values a part
+Later parts append the values they use (for example `degenerate_ray`); only values a part
 uses are declared.
 
 A `Result` error carries the operation name as context and a short detail text. Failures are values; there is
@@ -232,7 +234,7 @@ const geometry::Vec3 moved = geometry::transformPoint(model, box.max); // (6, 2,
 | Work | Relation |
 | --- | --- |
 | #286 (common data: Transform, Light, Bounds, View) | Geometry defines the `Bounds` shapes and the View/unproject conventions (matrix layout, clip space). #286 keeps `Transform` and `Light`. |
-| #327, #328 (culling, picking) | The next parts: bounds computation and transform, frustum extraction and culling tests, rays and picking. |
+| #327, #328 (culling, picking) | Bounds (part 2), frustum extraction, classification and culling (part 3); rays and picking are the next part. |
 | #331 (DebugDraw) | A consumer of `Aabb`, `Sphere`, `Obb` and `Plane`. |
 | #357 (GPU culling) | The CPU functions are its oracle; the conservative semantics above are what a GPU version must match. |
 | #320, #321 (animation) | Not served: static bind-pose bounds only. |
@@ -338,11 +340,179 @@ Gauss-Jordan elimination `a - f * b` is the likely one). So the hash does detect
 `-ffp-contract=off` on the target is necessary, not decorative. A test that is itself built with contraction
 would fail for that reason, which is why the test target also sets `-ffp-contract=off`.
 
+## Frustum, classification and batch culling (part 3: `frustum.hpp`, `cull.hpp`)
+
+Frustum planes from a view-projection matrix, tri-state tests of boxes, spheres and oriented boxes against
+them, and batch culling of boxes and spheres. Hot-path rule as above: `classify` and the batch functions do
+not validate; `extractFrustum` and `frustumCorners` return a `Result` and validate once.
+
+### Options: nothing is guessed
+
+`FrustumOptions { DepthRange depth; bool reversed_z; bool normalize_planes; }` is REQUIRED by `extractFrustum`
+and `frustumCorners`. `DepthRange` is `zero_to_one` (Vulkan; value 1) or `minus_one_to_one` (value 2); the
+zero value is not a `DepthRange`, so `FrustumOptions{}` and a designated initialiser that forgets `depth` are
+`invalid_option`. A `bool` cannot be made "required" in C++: a designated initialiser that omits
+`reversed_z` or `normalize_planes` silently gets `false`, so name all three fields. The matrix is NOT
+inspected to guess the depth range or the direction of depth.
+
+### Plane order and naming (the contract, also for #357)
+
+`Frustum { std::array<Plane, 6> planes; std::uint32_t plane_count; bool normalized; }`. The order of `planes` is
+FIXED, named by `FrustumPlane` (`frustumPlane(frustum, FrustumPlane::left)` reads one):
+
+| Index | `FrustumPlane` | Clip-space bound | On the image (Vulkan, clip `y` DOWN) |
+| --- | --- | --- | --- |
+| 0 | `left` | `x_clip >= -w` | left edge |
+| 1 | `right` | `x_clip <= w` | right edge |
+| 2 | `y_min` | `y_clip >= -w` | TOP edge (world `y <= -z` for a symmetric camera looking down -z with +y up) |
+| 3 | `y_max` | `y_clip <= w` | BOTTOM edge |
+| 4 | `near_plane` | the plane nearer to the camera | |
+| 5 | `far_plane` | the plane farther from the camera | |
+
+Naming decision: indices 2 and 3 are named after the CLIP-SPACE bound, `y_min` and `y_max`, NOT "bottom" and
+"top", because with Vulkan's y-down clip space "bottom/top" would be swapped with respect to world up and
+every reader would have to remember it. `left` and `right` are the `x` bounds (left and right edges of the
+image). The test pins this: a point above the image top violates `y_min` and satisfies `y_max`. `near_plane` and
+`far_plane` are geometric: with `reversed_z` the roles of the matrix rows are swapped (table below), so
+`near_plane` is still the plane nearer to the camera.
+
+GPU packing (#357): the contract layout for a GPU culling shader is six `vec4` `(normal.xyz, d)` in exactly
+this order, `dot(normal, p) + d >= 0` meaning inside. The CPU functions are its oracle.
+
+### Extraction (Gribb and Hartmann)
+
+With `r0..r3` the ROWS of the matrix (`r_i = (m[i], m[4 + i], m[8 + i], m[12 + i])` for the column-major
+`m[column * 4 + row]`) and `clip = M * p`, the six planes (before normalisation) are:
+
+| Plane | `zero_to_one`, standard | `zero_to_one`, `reversed_z` | `minus_one_to_one`, standard | `minus_one_to_one`, `reversed_z` |
+| --- | --- | --- | --- | --- |
+| `left` | `r3 + r0` | same | same | same |
+| `right` | `r3 - r0` | same | same | same |
+| `y_min` | `r3 + r1` | same | same | same |
+| `y_max` | `r3 - r1` | same | same | same |
+| `near_plane` | `r2` (`z_clip >= 0`) | `r3 - r2` (`z_clip <= w`) | `r3 + r2` (`z_clip >= -w`) | `r3 - r2` (`z_clip <= w`) |
+| `far_plane` | `r3 - r2` (`z_clip <= w`) | `r2` (`z_clip >= 0`) | `r3 - r2` (`z_clip <= w`) | `r3 + r2` (`z_clip >= -w`) |
+
+`reversed_z` swaps the near and far rows: the projection maps near to the larger depth. The volume is the same
+for all four rows of the table; only which plane is called near differs. The sums are formed in binary64 and
+rounded once to `float`. With `normalize_planes` each plane (normal and `d`) is first divided by the length
+of its normal (binary64 `sqrt`) and `Frustum::normalized` is `true`; without it the planes stay as the rows
+produce them. `M` is whatever the caller multiplied: `P * V` gives world-space planes. The test builds real
+perspective and orthographic matrices (finite and infinite far, standard and reversed, both depth ranges, with
+a translated and a rotated view) and checks the planes analytically, the membership of random points against an
+independent clip-space reference, and interior/exterior points interpolated in the NDC cube and unprojected
+with `invert`.
+
+Errors: `invalid_option` (`depth` not a named value), `non_finite_input` (a NaN or infinity in the matrix),
+`degenerate_frustum` (a plane with a zero normal, which includes the all-zero matrix and a matrix such as
+zero except its last row `(0, 0, 0, 1)`; a plane that does not fit in a `float`).
+
+### Infinite far plane
+
+For an infinite-far projection the far plane degenerates: its normal is the zero vector (the standard
+construction gives `(0, 0, 0, near)` exactly). RULE: let `n_far` be the xyz part of the far-side row of the
+table and `s` the larger of the lengths of the xyz parts of `r3` and `r2`; when `length(n_far) <= 1e-6 * s`
+(`infinite_far_tolerance`) the far plane is at infinity: `plane_count` is 5 and `planes[5]` is zeroed (and
+ignored). The tolerance is a relative size: a finite far plane whose far/near ratio exceeds about 1e6 cannot
+be told from an infinite one in `float` matrices anyway, and dropping a far plane only makes culling more
+conservative. A far side with no normal and a NEGATIVE offset excludes every point and is
+`degenerate_frustum`. Orthographic projections never have an infinite far plane. `classify` tests only the
+first `plane_count` planes (a count above 6 is read as 6, 0 means "everything is inside").
+
+### Classification
+
+`classify(frustum, Aabb)`, `classify(frustum, Sphere)`, `classify(frustum, Obb)` return `Intersection`
+(`outside`, `intersecting`, `inside`), inline in `frustum.hpp`, in binary64, with the same boundary rule: STRICT
+comparisons, touching is `intersecting`.
+
+- Box: per plane the p-vertex (farthest along the normal) and the n-vertex (farthest against it) are evaluated;
+  `p < 0` for some plane is `outside`; `n > 0` for EVERY plane is `inside`; everything else, including `p == 0`
+  or `n == 0` (a face, an edge or a vertex on a plane), is `intersecting`. A box whose face lies on a plane
+  from the inside is `intersecting`, not `inside`.
+- Sphere: with `s = dot(normal, center) + d`, `s < -radius` is `outside`, `s > radius` for every plane is
+  `inside`, else `intersecting` (tangent included).
+- Obb: `s` as for the sphere and the projected radius `r = sum_i |dot(normal, axes[i])| * half_extent[i]`
+  (fixed order, binary64); `s < -r` is `outside`, `s > r` for every plane `inside`.
+- Conservative: `outside` is reported only when a plane separates the volume from the frustum, up to the
+  binary64 rounding of the plane value (about 1e-16 relative; the inputs are `float` and their products are
+  exact in binary64). The tests check this on random boxes and spheres against sampled points.
+
+NORMALISED PLANES. Boxes and oriented boxes give the same answer for any positive scale of the planes (the
+tests compare `s` with `0` or with `r`, both scale together). The SPHERE test needs unit normals to read `s`
+as a distance. Design: `Frustum::normalized` records whether the planes are unit; for an unnormalised frustum
+`classify(Sphere)` multiplies the radius by the length of each plane normal (one `sqrt` per plane), so the
+answer is correct either way and equals the normalised one (tested on 4000 random spheres), and the normalised
+path costs nothing extra. A hand-built `Frustum` must set `normalized` truthfully (a value-initialised one has
+`false`, the safe value); claiming `true` for non-unit planes gives wrong sphere results (the test shows it).
+Distances `dot(normal, p) + d` are only meaningful when the planes are normalised.
+
+Not-a-number input: unspecified but safe. In practice a NaN component makes the comparisons false, so the
+volume is `intersecting` (visible); there is no crash and no undefined behaviour. `plane_count` above 6 is
+clamped. No validation of `min <= max` or of `radius >= 0`.
+
+ACCURACY LIMITS (known conservative false positives). The test uses the six planes only, with no
+separating-axis test against the frustum edges and corners, so a volume that straddles two planes without
+touching the frustum can be `intersecting`. The test constructs one: a box beyond the far-left edge of a
+45 degree frustum whose p-vertex is inside both the left and the far half-space while no point of the box is
+inside both. The oriented box has the same limit and, in addition, its projected radius is exact for the axes
+given but a rotated box near a corner is reported `intersecting` more often than its true overlap. A
+spatial index (BVH) or a hierarchical test would reduce the false positives; neither is in this part.
+
+### `frustumCorners`
+
+`frustumCorners(inverse_view_proj, options) -> Result<std::array<Vec3, 8>>` unprojects the corners of the clip
+cube with the inverse of the matrix given to `extractFrustum` (from `invert` or `invertAffine`; a w divide in
+binary64, rounded once). Order, a contract for DebugDraw (#331): the four NEAR corners, then the four FAR ones,
+each ring as `(x_min, y_min)`, `(x_max, y_min)`, `(x_max, y_max)`, `(x_min, y_max)` of clip space (on the image:
+top-left, top-right, bottom-right, bottom-left); corner `i + 4` is the far end of the edge through corner `i`.
+`options.depth` and `reversed_z` select which clip depth is near. An infinite-far projection has no finite far
+corners: a corner with `w == 0` is `degenerate_frustum`, but a `float` matrix usually leaves a tiny non-zero `w`
+and a huge corner, so do not use it for those. Errors: `invalid_option`, `non_finite_input` (also a corner that
+does not fit in a `float`), `degenerate_frustum`.
+
+### Batch culling
+
+`cullAabbs(frustum, aabbs, out_visible)` and `cullSpheres(...)` write the INDICES of the elements whose
+classification is not `outside` (so `intersecting` and `inside`) into `out_visible`, ascending (input order),
+and return the count. `classifyAabbs` and `classifySpheres` write the tri-state of every element instead
+(`out_results[i]` for element `i`), for callers that treat `inside` differently. Each has an overload with
+`(first, count)` that processes `[first, first + count)`; the indices written are always positions in the
+WHOLE span, so the results of consecutive ranges concatenate to the full result (tested), and the tri-state
+output of a range starts at `out_results[0]`.
+
+- Capacity rule: the output span must hold at least `count` elements (the whole input for the overloads without a
+  range), checked up front in O(1): otherwise `output_too_small` and nothing is written. This was chosen over
+  checking after counting so that the check is O(1) and the semantics do not depend on the data; a caller sizes the
+  buffer once to the number of elements. An empty input needs no capacity.
+- A range outside the span, or whose last index does not fit in 32 bits, is `index_out_of_range`.
+- NaN elements are VISIBLE by design (the comparisons are false, the conservative answer).
+- No threads inside, no hooks, no options struct: Geometry starts no thread and calls back into nothing. An
+  application that wants parallelism splits the input with the range overloads and runs them on its own tasks,
+  each with its own output span, then concatenates in order. Deterministic: the output depends on the inputs
+  only.
+- Measured (not a guarantee): 100000 boxes against a perspective frustum take about 2 ms (`-O2`, one core, Nix GCC;
+  48 ms at `-O0` with ASan and UBSan); the test only asserts a loose bound (30 s for 10 rounds).
+
+### Determinism of the frustum results
+
+`geometry.cull` pins a golden FNV-1a hash of the plane bits (four depth combinations, perspective, infinite and
+orthographic, normalised and not, a rotated and translated view), the tri-state of 10000 boxes, 2500 spheres and
+1250 oriented boxes against each, and the cull outputs. Captured under Nix GCC; identical under `-O2 -mfma
+-ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off`, `-O2 -ffp-contract=off` and `-O0` with ASan/UBSan, and
+also under the CONTROL `-O2 -mfma -ffp-contract=fast`: unlike the bounds hash this one did NOT change, because
+the frustum code only adds and multiplies exact products of two `float` widened to binary64 (a fused multiply-add
+of an exact product is the same) and extraction only adds and subtracts. So this hash does not detect
+contraction, and `-ffp-contract=off` on the target is kept for consistency with the other code, not because this
+part needs it.
+
 ## What is not covered
 
-No frustum extraction, no frustum/plane/sphere/box classification or culling, no ray, no triangle test, no
-`DepthRange`: these are the later parts of #326/#327/#328 and add to this page when they land. No animated
-bounds (#320, #321). No `trsToMatrix`, no quaternion, no determinant function, no surface area.
+No ray, no triangle test, no picking (the next part, #328). No spatial index or BVH: culling is a linear scan
+(a later part may add one; the tri-state results here are what it would call). No structure-of-arrays batch
+layout (`Aabb` and `Sphere` arrays of structs only). No separating-axis test against frustum edges, so the
+conservative false positives above remain. No frustum from a perspective described by field of view (the
+application builds the matrix; the test file has examples). No animated bounds (#320, #321). No `trsToMatrix`,
+no quaternion, no determinant function, no surface area.
 
 ## Tests
 
@@ -361,3 +531,17 @@ disjoint, equal, zero radius), `transformAabb` against the eight corners in an i
 acceptance and rejection, `invert` and `invertAffine` on 1000 + 1000 pseudo-random matrices (fixed-seed LCG),
 the singular and near-singular boundary, the golden hash and a loose performance bound (1e6 `transformAabb`
 calls).
+
+`geometry.frustum` (CPU-only, links `Terreate::Geometry` alone): `extractFrustum` on perspective and orthographic
+projection matrices built in the test (Vulkan conventions: y down, finite and infinite far, standard and reversed Z,
+both depth ranges, translated and rotated views) with the planes checked analytically, the infinite-far rule at its
+tolerance boundary, point membership against an independent clip-space reference, NDC-interpolated interior and
+exterior points unprojected with `invert`, `frustumCorners` (positions, order, reversed, errors, boxes around and
+beyond each corner), the tri-state of boxes (inside, outside each of the six planes, straddling each, touching a face,
+edge and vertex, the apex, the near boundary, a box containing the frustum, NaN), the documented false positive, spheres
+(tangent and straddling, normalised and unnormalised), oriented boxes (45 degrees), the no-false-outside rule on random
+volumes against sampled points, and every error.
+
+`geometry.cull` (CPU-only): `cullAabbs`, `cullSpheres` and the `classify*` batch functions (order, empty input, all and
+none visible, capacity, NaN boxes, ranges that concatenate to the full result, range errors, consistency with
+`classify`), a performance measurement of 100000 boxes with a loose bound, and the golden hash of the frustum pipeline.
