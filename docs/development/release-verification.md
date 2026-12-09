@@ -38,7 +38,7 @@ its entry must say `xwayland: 0`.
 
 ## 1. Float the example windows
 
-The examples create a window titled `terreate` (`examples/text` appends a description: `terreate text: distance field (warm) against coverage (blue)`). A tiling compositor sizes it itself and may refuse the scripted
+The examples create a window titled `terreate` (`examples/text` and `examples/ibl` append a description: `terreate text: distance field (warm) against coverage (blue)`, `terreate ibl: roughness bands, metal and dielectric spheres, BRDF LUT`). A tiling compositor sizes it itself and may refuse the scripted
 resize. Add a window rule that makes windows whose title starts with `terreate` floating before steps 2 and 3. The rule syntax
 (`windowrule`/`windowrulev2`) depends on the Hyprland version: use the one of your version (see the Hyprland
 wiki, "Window Rules"), and note which you used. Hyprland 0.57 and later is configured
@@ -58,7 +58,7 @@ Expected: every test passes or is skipped for a reason named here. `platform.nat
 design on Wayland**; `graphics.retirement.multiqueue` is skipped on a device that has no two distinct native queues
 ("no valid distinct native queues": the Intel and the software devices); the timeline tests are skipped on a device
 without the feature (an unmapped Wayland window gets no resize event; the test says so). `example.triangle`,
-`example.textured_quad` and `example.text` are reported as *Skipped* when the compositor refuses the resize (`resize=SKIP`): with
+`example.textured_quad`, `example.text` and `example.ibl` are reported as *Skipped* when the compositor refuses the resize (`resize=SKIP`) (`example.ibl` is also skipped, with the reason on its `frames=SKIP` line, on a device that cannot filter 32-bit float images linearly: record that device, it is a finding about the device, not about the example): with
 the rule of step 1 they should run. Any other skipped test, any failure, and any message from the validation
 layer must be recorded. Copy the summary lines (the `tests passed` line and the list of skipped tests) and the
 log path `.build/default/Testing/Temporary/LastTest.log`.
@@ -69,11 +69,15 @@ log path `.build/default/Testing/Temporary/LastTest.log`.
 .build/default/examples/triangle/terreate_example_triangle --frames 90 --resize-at 30 --require-validation --require-resize
 .build/default/examples/textured_quad/terreate_example_textured_quad --frames 90 --resize-at 30 --require-validation --require-resize
 .build/default/examples/text/terreate_example_text --frames 90 --resize-at 30 --require-validation --require-resize
+.build/default/examples/ibl/terreate_example_ibl --frames 90 --resize-at 30 --require-validation --require-resize
 ```
 
 Expected: the last line is `example.<name>: frames=PASS presented=90`, exit status 0, no `validation` lines.
 `example.text` also prints `glyphs=38 atlases=2 kinds=sdf,coverage` (what it drew) and
 `dynamic-line buffers created=1 reused=<frames-1>` (usually 89: one buffer of the transient pool served every frame).
+`example.ibl` also prints `color-format=<format> output=<reinhard | reinhard+gamma>` and
+`ibl: cube=64x6 mips=6 sh9=yes lut=32 build_ms=<n>` (what it uploaded and how long `buildIblData` took on the CPU; about one
+second in a Debug build, record it).
 `resize=SKIP` with no PASS line means the compositor refused the resize (step 1 not in effect), a skip and not a
 failure. Record the printed `device=`, `present-fences=`, `paths` and `retired generation=` lines: they say
 which retirement path ran.
@@ -92,15 +96,36 @@ ctest --test-dir .build/default -R "^(integration\.asset_graphics\.glyph_(render
 and copy the `measure device=... max=... mean=...` lines of `glyph_render` and the `edge-spread sdf96=... coverage96=...`
 line of `example.text_scene` to #539. A device that is not llvmpipe and whose `max` exceeds the thresholds, or whose distance-field edge spread is not clearly below the coverage one (0.18 to 0.48 against 1.91 to 2.05 on the three devices measured on 2026-12-08), is a finding.
 
+### 3c. Image-based lighting measurements (#290)
+
+`example.ibl_scene` draws the scene of `examples/ibl` offscreen into a float image and compares it with CPU expectations of the
+sampling contract of `docs/architecture/asset_graphics_ibl.md`. Its tolerances are PROVISIONAL (stated in
+`tests/test_example_ibl_scene.cpp` and printed with every measurement) and were measured only on lavapipe and one NVIDIA
+device (an RTX 4080): see "Verification of part 5" in that page. #290 is closed by the owner, so there is no Issue to post to: record
+the lines below in the report of step 6. Run, on each real device (see step 5 for choosing one; the test uses every device the
+loader offers, so restrict the loader to the device you want to measure):
+
+```sh
+ctest --test-dir .build/default -R "^(example\.ibl_scene|example\.ibl_shader_drift)$" -V
+```
+
+and copy the `measure device=... ` lines (`uniform-bands`, `band-peaks`, `lut-strip`, `90 degrees about Y`, `mirror direction on the sun`,
+`diffuse`, `output-modes`). Expected on the measured devices: every deviation is far below its stated tolerance (the largest
+was a relative 1.7e-3 on NVIDIA against 1e-2; llvmpipe was below 1e-5), the band peaks fall from about 27 (roughness 0) to about
+0.8 (roughness 1) and the same on every device. A device that does not filter 32-bit floats linearly reports `SKIP reason=...`
+(never PASS): record it. A device whose deviation exceeds a tolerance, or whose `band-peaks` differ clearly from the numbers
+above, is a finding (AMD, Intel, Apple and mobile GPUs are not measured).
+
 ## 4. Interactive checks (not covered by any test)
 
-Run `terreate_example_triangle`, `terreate_example_textured_quad` and then `terreate_example_text` **without arguments** (they run until
+Run `terreate_example_triangle`, `terreate_example_textured_quad`, `terreate_example_text` and then `terreate_example_ibl` **without arguments** (they run until
 the window is closed). The window is floating by the rule of step 1.
 
 | Check | How | Expected |
 | --- | --- | --- |
 | Picture | Look at the window | The triangle / the two textured quads, correct colors, the nearer quad in front |
 | Text (`terreate_example_text`) | Look at the window, then resize it large and small for about 20 s (and maximize it, if your compositor lets you) | Mid-grey background; three warm lines (distance field at 32, 64, 96 px per em) and three blue lines (coverage raster: 32 px, then stretched to 64 and 96) of five shapes (bar, ring, disc, square, triangle); a pink line of eight bars and rings that changes every frame (the frame number in binary). The warm lines stay sharp at every size and while the window is resized; the blue 64 and 96 px lines are visibly blurrier than the warm ones at the same size; no dark or light fringes around any shape; no flicker, tearing artifact or missing line; no `validation` line in the terminal |
+| Image-based lighting (`terreate_example_ibl`) | Look at the window for about 30 s (the environment turns about +Y at a quarter of a degree a frame; `--rotate 0` keeps it still), then resize it large and small | Top row: five bands of one sky (blue gradient, a warm band on the horizon that is cool towards one side, a dark ground, a bright sun disc) that blur from left to right: sharp at roughness 0, nearly featureless at roughness 1; the sun disc is a bright spot in the first band, a glow in the second and gone in the last, and it moves across the bands as the environment turns. Middle rows: two rows of five spheres. The upper row (gold-coloured metals) mirrors the sky, sharp at the left and blurred to the right, with the sun as a bright spot on the first spheres. The lower row (red dielectrics) is tinted red all over by the diffuse term, with a weak mirror image of the sky that also blurs to the right. Nothing in the spheres is black, speckled or banded, and there are no hard seams. Bottom strip: the BRDF LUT as colour: red over most of it (the scale A, dark red at the bottom right where roughness is high), a green corner at the TOP LEFT (the bias B, large at grazing angles and low roughness): x is NdotV (left is grazing), the top row is roughness 0. The spheres are round; no magenta (an undrawn pixel) anywhere; no validation line in the terminal |
 | Resize | Drag the window edges for about 20 s, large and small | No persisting artifacts, no crash, no `validation` line in the terminal |
 | `out_of_date` | The resizing above | At exit the `paths` line is printed: note `present_out_of_date` and `acquire_out_of_date` |
 | Hidden window | Move it to the special workspace without focusing it (`hyprctl dispatch movetoworkspacesilent special`; on Hyprland 0.57 and later `hl.dsp.window.move({ workspace = "special", window = "address:0x...", follow = false })`), wait 10 s, bring it back (`hyprctl dispatch togglespecialworkspace`, then move it to your workspace; on 0.57 `hl.dsp.workspace.toggle_special("special")` and `hl.dsp.window.move({ workspace = 1, ... })`) | Rendering resumes; no crash; no validation message. Hyprland does **not** minimize the window, so the framebuffer keeps its size: `zero_size_waits` and `deferred_zero_extent` in the `paths` line stay 0, and the zero-size recovery path is **not** exercised by this check. Record the two counters |
@@ -134,8 +159,8 @@ Release verification of vX.Y.Z-rc.N (commit <hash>)
 Environment: <GPU, driver, Vulkan>, <compositor and version>, session type, xwayland: <0|1>, window rule: <syntax used>
 Real GPU confirmed (device= is not llvmpipe): <yes/no>
 2. Gate on Wayland: <pass / fail>; skipped: <list>; log: <where>
-3. Scripted triangle: <frames=PASS | resize=SKIP | failure>; textured_quad: <...>; text: <...> (glyphs=, kinds=, dynamic-line buffers created/reused)
-4. Interactive: picture <ok>, text <sharp distance-field lines at every size / blurry coverage lines / fringes / validation lines>, resize <ok>, out_of_date <counts>, hidden window <ok; zero_size_waits=<n> deferred_zero_extent=<n>>, close <exit 0>, idle <ok>
+3. Scripted triangle: <frames=PASS | resize=SKIP | failure>; textured_quad: <...>; text: <...> (glyphs=, kinds=, dynamic-line buffers created/reused); ibl: <...> (color-format=, ibl: cube= mips= build_ms=); 3c: the measure lines of example.ibl_scene
+4. Interactive: picture <ok>, text <sharp distance-field lines at every size / blurry coverage lines / fringes / validation lines>, ibl <bands blur with roughness / sun visible and moving / LUT strip orientation / spheres plausible / validation lines>, resize <ok>, out_of_date <counts>, hidden window <ok; zero_size_waits=<n> deferred_zero_extent=<n>>, close <exit 0>, idle <ok>
 5. Other devices: <device -> result>
 Problems: <none | description and the output lines>
 ```

@@ -1,4 +1,4 @@
-# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324), image-based lighting (#290), font and glyph data contracts (#342)
+# Asset: MeshData (#345), primitive generators (#346), ImageData and ModelData (#276), decode contracts (#280), mip chain generation (#467), image resize, format conversion and cubemap conversion (#324), image-based lighting (#290), font and glyph data contracts (#342), text shaping contract (#301)
 
 `Terreate::Asset` (`terreate::asset`) holds CPU-side asset data that primitive
 generators, model decoders and rendering code share. Its types are `MeshData`, declared in
@@ -1039,7 +1039,7 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 
 ## Image-based lighting (#290)
 
-#290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan is delivered in steps; only the finished ones have a section below:
+#290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan was delivered in five steps, all implemented; each has a section below or in the linked page:
 
 | Step | Content | State |
 | --- | --- | --- |
@@ -1047,9 +1047,9 @@ panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit
 | 2 | The split-sum BRDF lookup table (`ibl_brdf.hpp`, [below](#split-sum-brdf-integration-lut)) | implemented |
 | 3 | The prefiltered specular environment: a roughness mip chain of a cube (`ibl_specular.hpp`, [below](#specular-prefilter)) | implemented |
 | 4 | `IblData`: the environment, its irradiance and its LUT as one value (`ibl_data.hpp`, [below](#ibldata-the-consumption-contract)), and its GPU upload (`ibl_upload.hpp`, [Image-based lighting on the GPU](asset_graphics_ibl.md)) | implemented |
-| 5 | An example | planned |
+| 5 | An example: `examples/ibl` samples the uploaded cube, the SH9 and the LUT in a shader and is the end-to-end reference of the contract ([Using the IBL data in a shader](asset_graphics_ibl.md#using-the-ibl-data-in-a-shader); a demonstration, not a renderer) | implemented |
 
-**What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
+**What is not included.** Colour management, exposure and tone mapping are #291 (radiance is used as stored, in the unit of the image; Asset has no exposure). Generation on the GPU (compute shaders) is a later, separate change: the CPU functions are the reference that a GPU version is tested against, and are also what runs offline or in a tool. Consuming the data in a shader (the lighting model, the sampling of the cube and the LUT) is the application's or a renderer's: `examples/ibl` only demonstrates the sampling contract, it is not a renderer. No external tool is needed. Asset does not own a scene's lighting: an environment is a value the application creates, keeps and passes.
 
 The failures of this family are `IblError` (`ibl_error.hpp`, category `terreate.asset.ibl`, values from 1, new values appended at the end). Failures of an input image are the `ImageDataError` of `validate`; a size above the `DecodeLimits` is `DecodeError::dimension_exceeded` / `pixel_count_exceeded`, both unchanged.
 
@@ -1579,7 +1579,7 @@ skips unknown chain entries.
   its own errors to its own category. Nothing here depends on FreeType or any other library. Its first parts, opening a
   face into a `FontFace`, looking up a glyph, reading `GlyphMetrics`, rasterizing a coverage `GlyphBitmap` and reading a `GlyphOutline`, are the optional
   [FreeType Adapter](asset_freetype.md) (distance fields are #343).
-- **#301 (text shaping)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
+- **#301 (text shaping; its contract is `text_shape.hpp`, [below](#text-shaping-contract-301), the shaper itself follows in later parts)** reports glyphs as `GlyphKey` (`FontId` + `GlyphId`) and positions in font units; the
   renderer converts with `fontUnitsToPixels` and looks glyphs up by key. A shaper that needs a fallback face asks a
   `FallbackSelector`.
 - **#343 (SDF/MSDF)** generators consume glyph data by `GlyphKey` and `GlyphMetrics`; they add no type here.
@@ -1589,7 +1589,7 @@ skips unknown chain entries.
 ### Out of scope
 
 Reading font files and rasterizing glyphs (#527), glyph outlines (`GlyphOutline`, added append-only in [Glyph outline contract](#glyph-outline-contract-527)),
-shaping (#301), GPU resources (#344), SDF/MSDF generation (#343). The glyph bitmap and atlas types are part 2 of
+shaping (#301; the shaping contract is [below](#text-shaping-contract-301), the shaper is not part of it), GPU resources (#344), SDF/MSDF generation (#343). The glyph bitmap and atlas types are part 2 of
 #342 (`glyph_atlas.hpp`, below). Names are not validated beyond what is listed; `family` and `style` may be empty.
 
 ## Glyph bitmaps and atlas contracts (#342)
@@ -1716,12 +1716,12 @@ external synchronization. See [ownership](ownership.md#cpu-only-asset-data).
 - **#344 (GPU glyph atlas)** uploads the `pages` (`ImageData`) as one array image (see [Glyph quads](asset_graphics_glyph.md)) and samples with
   `uvFromRect(entry.content, page_extent, inset)`. The `kind` and the `ImageData` format tell it the Vulkan format and the shader, `df` the shader constants.
 - **#527 (rasterization and decoding)** returns `GlyphBitmap` values and checks them with `validate(GlyphBitmap)`.
-- **#301 (shaping)** reports `GlyphKey` values; the renderer builds a `RasterKey` with `makeRasterKey(key, kind, em_pixels)` and calls
+- **#301 (shaping, [contract](#text-shaping-contract-301))** reports `GlyphKey` values; the renderer builds a `RasterKey` with `makeRasterKey(key, kind, em_pixels)` and calls
   `GlyphAtlas::find`.
 
 ### Not covered
 
-The packing algorithm, SDF/MSDF generation (#343), rasterization and font decoding (#527), GPU upload and glyph quads (#344), and shaping (#301). There
+The packing algorithm, SDF/MSDF generation (#343), rasterization and font decoding (#527), GPU upload and glyph quads (#344), and the shaper of #301 (only its [contract](#text-shaping-contract-301) exists). There
 is no atlas index type, no eviction or growth policy, no rotation, and `validate` does not check that the padding of entries matches an `AtlasPackPolicy` (glyph packing, below, does: `checkPackResult`).
 
 ## Glyph atlas packing (#343)
@@ -2275,9 +2275,124 @@ bitmap), hinting, color glyphs, and any approach to making the interior magnitud
 [part 2](#glyph-atlas-packing-343) (this generator returns one bitmap per call and packs nothing). Image-based lighting (IBL) is unrelated. The
 cubic path is tested with hand-built outlines and, end to end, with a programmatic OpenType/CFF font through the FreeType Adapter (`adapter.asset_freetype_field`; hinting operators, subroutines, CID-keyed CFF and real fonts are not covered).
 
+## Text shaping contract (#301)
+
+`<terreate/asset/text_shape.hpp>` is part 1 of #301: the CONTRACT between a text shaper and everything that uses its output. It holds the
+request, the result, the UTF-8 helpers, the cluster and measurement helpers and the validation of all of it. Like the font contracts it is
+CPU-only, deterministic, free of hidden state and of any third-party include, and tested with hand-built values (no font file). It contains no
+shaper: itemization with font fallback, the simple built-in shaper, the glue to `GlyphPlacement`, wrapping and the HarfBuzz adapter are later
+parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, values from 1, append-only: `invalid_utf8`, `text_too_long`,
+`limit_exceeded`, `invalid_run`, `unknown_font`, `unsupported_direction`, `unsupported_script`, `invalid_language`, `invalid_feature`,
+`shaper_not_bound`, `invalid_shape_result`, `invalid_policy`, `size_overflow`); `FontError` is not extended, and its errors (for example
+`invalid_scale`) are returned unchanged where a font function is used.
+
+### Plan of #301
+
+| Part | Content | Needs |
+| --- | --- | --- |
+| 1 (this page) | the contract: types, UTF-8, validation, clusters, measurement | Asset |
+| 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset |
+| 3 | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics |
+| 4 | line wrapping and alignment helper | Asset |
+| 5 | HarfBuzz adapter | a new third-party dependency (separately approved) |
+| 6 | bidi and line-break (UAX #9, #14) adapters | separate Issues |
+
+### Identity and units
+
+A glyph is named by `GlyphKey` (`FontId` plus `GlyphId`), the same key the glyph atlas and the renderer use. Because a `ShapedGlyph` carries the
+face it was shaped with, a glyph that came from a FALLBACK face is just a key with another `FontId`: a renderer looks it up in the atlas with
+`makeRasterKey(key, kind, em_pixels)` like any other glyph and needs no knowledge of the fallback. All lengths of a `ShapedGlyph` are in the font
+units of the run's face (`ShapedRun::units`, equal to `FontFace::units`), with y pointing DOWN and the pen on the baseline: the convention of
+`GlyphMetrics`. A run uses one face, so one run has one unit; the conversion to pixels is `fontUnitsToPixels` (or `measureShaped`) at a `FontScale`.
+Positions are not in pixels because the same shaping serves every size.
+
+### Request
+
+`ShapeRequest` is one piece of text with ONE face request, direction, script and language. Its constructor takes every member, so no policy can be
+forgotten: `Utf8Policy` (`error`, `replace_fffd`) and `MissingCoverage` (`notdef`, `error`) are required, and their enumerators start at 1, so a
+zero-initialized value is `invalid_policy` instead of a silent default. `text` and the feature span are BORROWED for the call. `ScriptTag` is an
+ISO 15924 code in the canonical case (`Latn`; constants `kScriptLatn`, `kScriptZyyy` for common and `kScriptZinh` for inherited), `LanguageTag` an owning,
+validated BCP 47 style string (the empty tag is "unspecified"; syntax in the header), `ShapeFeature` an OpenType feature setting with a byte range of
+the text. `validate(ShapeRequest, FontSet, ShapeLimits)` checks the font, direction, script, policies, language, text length and features, in that
+order, and does not decode the text. Vertical directions are rejected (`unsupported_direction`).
+
+`ShapeLimits` has six explicit members (text bytes, code points, runs, glyphs, features, language bytes) with no default for a caller who builds one
+by hand (a value-initialized one is all zero and permits nothing); `defaultShapeLimits()` returns 65536 / 65536 / 1024 / 262144 / 32 / 35. No function
+picks limits itself.
+
+### Result: visual order, clusters and the pen
+
+A `ShapeResult` is plain, owning data: `glyphs` and `runs` that partition them. The rules, all checked by `validate` and never repaired:
+
+- **Visual order.** Within a run the glyphs are in VISUAL order, left to right on the screen, for both directions: drawing walks the glyphs in index
+  order. For an rtl run the visual order is the reverse of the logical order, so `cluster` values DEcrease along the run.
+- **Pen.** Draw a glyph at `pen + (x_offset, y_offset)`, then `pen += (x_advance, y_advance)`. Offsets move the drawing only. `x_advance >= 0` and
+  `y_advance == 0` (horizontal text only).
+- **Cluster.** `cluster` is the UTF-8 byte offset, into the ORIGINAL text, of the first byte of the text the glyph stands for. A cluster is a maximal
+  group of consecutive glyphs of a run with the same value; its text ends where the next cluster in LOGICAL order starts (or at the run's `text_end`).
+  A ligature ("fi" as one glyph) is one cluster of two characters; one character that makes two glyphs is one cluster with two glyphs. The logically first
+  cluster starts at the run's `text_begin`, so the clusters of a run cover its text range exactly once. Cluster values must be monotone along the run
+  (non-decreasing for ltr, non-increasing for rtl); a shaper whose output is not monotone (some reordering Indic shapers) must regroup before it returns.
+  That a value is on a UTF-8 character boundary cannot be checked without the text; the shaper's tests do.
+- **Runs.** A run has at least one glyph and a non-empty text range; its `font`, `units`, `direction` and `script` are those it was shaped with. Run
+  glyph ranges are contiguous from glyph 0 to the end. Run order is the order the producer chose: this contract never reorders runs, and a cross-direction
+  VISUAL reordering of runs (UAX #9 rule L2) is the job of a bidi stage, which is not part of this version. Text ranges of runs may not overlap but need not
+  be sorted or cover the whole text.
+- **`bidi_level`** is reserved: a shaper writes 0 for ltr and 1 for rtl, a later bidi stage may write other levels. `validate` requires at most 125 and
+  the parity of the direction (even ltr, odd rtl), so a bidi stage's output remains valid.
+- **Flags.** `ShapedGlyphFlags::unsafe_to_break` (breaking before this glyph's cluster could change the shaping of neighbours) and `notdef` (the glyph stands
+  for a code point no face covers). `validate` rejects other bits and does not tie `notdef` to glyph 0.
+
+`validate(ShapeResult, FontSet, ShapeLimits)` (and the overload that also takes the text length) checks, and reports the first violation with the index of
+the run or glyph: limits, per-run fields and ranges, contiguity, overlap, the run's face and units, per glyph the face, the glyph id (below the face's
+`glyph_count`), advances and flags, and the cluster rules.
+
+### UTF-8
+
+`decodeUtf8` is strict: only the well-formed sequences of the Unicode Standard (Table 3-7) decode; overlong forms, surrogates, values above U+10FFFF,
+truncated sequences and stray continuation bytes are ill-formed. `Utf8Policy::error` fails at the first one (`invalid_utf8`, naming the byte offset).
+`Utf8Policy::replace_fffd` follows the Unicode recommendation (section 3.9, "U+FFFD Substitution of Maximal Subparts", the WHATWG practice): each
+MAXIMAL SUBPART of an ill-formed subsequence, that is the longest prefix of a well-formed sequence found at that position, becomes ONE U+FFFD. So a
+truncated euro sign `E2 82` is one replacement, `ED A0 80` (an encoded surrogate) three, and `61 F1 80 80 E1 80 C2 62 80 63 80 BF 64` decodes to
+`a`, FFFD (3 bytes), FFFD (2), FFFD (1), `b`, FFFD, `c`, FFFD, FFFD, `d`. Every `DecodedCodepoint` carries the offset and length of the ORIGINAL bytes it came
+from, so a replacement still maps back into the text. `max_text_bytes` and `max_codepoints` are checked here. `encodeUtf8` appends one scalar value.
+
+### Clusters and measurement
+
+`buildClusters` groups the glyphs of every run into `ShapedCluster` values (run index, text range, glyph range, summed `x_advance` as `std::int64_t`),
+run after run, each run in glyph (visual) order; for rtl runs the text ranges descend. It checks only the structure it relies on. This is the data for caret
+and selection mapping (#298) and for line breaking at cluster boundaries.
+
+`measureShaped(result, set, scale)` returns `TextMetrics { width, ascent, descent, line_height }` in pixels, y DOWN from the baseline: `ascent` is the distance
+from the baseline UP to the top of the line (the top edge is at `y = -ascent`), `descent` the distance DOWN to the bottom (`y = +descent`; it is
+`-FontMetrics::descender`, so it is positive for the usual negative descender), and `line_height = ascent + descent + line_gap`. Per run the advance is
+summed in `std::int64_t` font units; each quantity is converted with the formula of `fontUnitsToPixels` (`units * em_pixels / units_per_em` in binary64, no
+fused multiply-add) but kept in binary64 so an advance sum above `INT32_MAX` is exact; the width is the binary64 sum over the runs in order, ascent, descent
+and gap are the maxima over the runs of the per-run pixel values, and every output is rounded ONCE to float (`size_overflow` if it does not fit). For a single
+run whose advance sum fits `int32` the width equals `fontUnitsToPixels` exactly. Offsets do not count. No value is clamped.
+
+### How other work plugs in
+
+- Part 2 produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
+- #299 (layout) uses `measureShaped` for the text measurement boundary, and the later wrap helper uses the clusters.
+- #298 (text input, IME, caret) uses the cluster ranges; Asset owns no text field state.
+
+### Not covered
+
+The shaper, font-fallback itemization, the glue to `GlyphPlacement`, line wrapping and alignment, HarfBuzz, bidi reordering and bidi levels (the field is
+reserved), line breaking, vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
+
+### Tests
+
+`asset.text_shape` (CPU only, no font file): valid and invalid UTF-8 with both policies (exact replacement counts and offsets, the Unicode example, a round
+trip of every scalar value, limits); tag and request rules; hand-built results (ltr `abc`, an rtl run with decreasing clusters, a ligature, one character
+with two glyphs) and `validate` positive and negative for every rule; `buildClusters` on those and its properties (cover, no overlap, monotone) on 400
+random results from a fixed-seed generator; `measureShaped` with hand-computed numbers (units per em 1000 and 2048 at 16 px); and golden FNV-1a hashes of
+the bytes of a fixed result, its clusters and its metrics.
+
 ## Image-based lighting (#290)
 
-Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload is in [Image-based lighting on the GPU](asset_graphics_ibl.md); an example follows in a later part of #290). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, the specular prefilter and `IblData`.
+Image-based lighting on the CPU is a series of small parts in Asset (the GPU upload and the example that samples the result are in [Image-based lighting on the GPU](asset_graphics_ibl.md)). This page documents each part under its own subsection; this one has the split-sum BRDF integration LUT, the private importance-sampling blocks that the LUT and the specular prefilter share, the specular prefilter and `IblData`.
 
 ### Split-sum BRDF integration LUT
 
@@ -2364,7 +2479,7 @@ Designed to give the same bytes on every platform and compiler (only `+ - * / sq
 
 #### Not covered
 
-The specular prefilter of environment maps, the irradiance (SH) part and the GPU upload of the LUT and of environments are separate parts of #290. The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
+The specular prefilter of environment maps, the irradiance (SH) part, the GPU upload of the LUT and of environments and the example are the other parts of #290 (all implemented, see the table at the top of this section). The LUT is for a single-scattering GGX with Schlick Fresnel: no multiple-scattering compensation (Kulla-Conty), no anisotropy, no clear coat or sheen, no Fresnel model other than Schlick, no LUT for a different `NdotV` or roughness mapping, no 16-bit or compressed output (convert with `convertImage`), no cancellation and no work limit, and no GPU-side generation. A shader that wants the LUT as a texture needs the (later) upload part or `asset_graphics` image upload of the `rg32f` image.
 
 ### Specular prefilter
 
