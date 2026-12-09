@@ -39,8 +39,8 @@ struct Itemizer {
   const FontFace *face = nullptr;
 
   // The face for a code point the current face does not cover.
-  terreate::Result<FontId> choose(char32_t codepoint, std::size_t index) const {
-    const auto answer = selector.select(codepoint, requested, set);
+  terreate::Result<FontId> choose(const DecodedCodepoint &point, std::size_t index) const {
+    const auto answer = selector.select(point.cp, requested, set);
     if (!answer) {
       if (isMissing(answer.error()) && missing == MissingCoverage::notdef)
         return requested;
@@ -74,7 +74,7 @@ struct Itemizer {
   terreate::Result<void> step(const DecodedCodepoint &point, std::size_t index) {
     FontId chosen = current;
     if (!isFontInheritingCodepoint(point.cp) && !face->coverage.covers(point.cp)) {
-      const auto next = choose(point.cp, index);
+      const auto next = choose(point, index);
       if (!next)
         return std::unexpected(next.error());
       chosen = *next;
