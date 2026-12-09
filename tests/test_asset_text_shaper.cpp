@@ -84,7 +84,8 @@ FontSet makeSet() {
 
 // The fake character map: ASCII -> cp - 0x1F (1..95), Latin-1 -> cp - 0xA0 + 100 (100..195) in A;
 // kana -> cp - 0x3040 + 1 (1..192) in B; emoji -> cp - 0x1F600 + 1 (1..80) in C; 0 otherwise.
-std::uint32_t fakeGlyph(std::uint32_t font, char32_t cp) {
+std::uint32_t fakeGlyph(FontId face, char32_t cp) {
+  const std::uint32_t font = face.value;
   const auto value = static_cast<std::uint32_t>(cp);
   if (font == kFontA && value >= 0x20 && value <= 0x7E)
     return value - 0x1F;
@@ -98,7 +99,9 @@ std::uint32_t fakeGlyph(std::uint32_t font, char32_t cp) {
 }
 
 // The fake advances in font units: a base per face plus the glyph id.
-std::int32_t fakeAdvance(std::uint32_t font, std::uint32_t glyph) {
+std::int32_t fakeAdvance(FontId face, GlyphId id) {
+  const std::uint32_t font = face.value;
+  const std::uint32_t glyph = id.value;
   const std::int32_t base = font == kFontA ? 500 : (font == kFontB ? 1000 : 1500);
   return base + static_cast<std::int32_t>(glyph);
 }
@@ -115,12 +118,12 @@ struct FakeSource {
     if (fail_index_from != 0 && index_calls >= fail_index_from)
       return std::unexpected(
           terreate::Error{make_error_code(FontError::glyph_out_of_range), "FakeSource", "boom"});
-    return GlyphId{fakeGlyph(font.value, codepoint)};
+    return GlyphId{fakeGlyph(font, codepoint)};
   }
 
   terreate::Result<std::int32_t> glyphAdvance(FontId font, GlyphId glyph) {
     ++advance_calls;
-    const std::int32_t advance = fakeAdvance(font.value, glyph.value);
+    const std::int32_t advance = fakeAdvance(font, glyph);
     return negative_advance ? -advance : advance;
   }
 };
