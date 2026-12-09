@@ -8,6 +8,22 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Image-based lighting example, part 5 of #290 (refs #290)**: `examples/ibl` (target `terreate_example_ibl`, built with
+  `TERREATE_BUILD_EXAMPLES` and the Asset-Graphics Integration; not installed) builds a procedural HDR sky on the CPU, runs
+  `buildIblData` with every option stated, uploads the result with `uploadIblBlocking` and samples it in a window with its own
+  shaders (offline SPIR-V, `examples/ibl/shaders/make_ibl_spirv.sh`, drift check `example.ibl_shader_drift`): five bands of the
+  specular cube at roughness 0 to 1 (`textureLod` of the `eCube` view), metal and dielectric sphere impostors shaded with the
+  documented contract (SH9 in a std140 uniform from `GpuSh9`, the split-sum LUT) and the BRDF LUT as a strip; options as the other
+  examples plus `--rotate <degrees>`. It demonstrates the sampling contract and is **not a renderer** (#289), and no library API was
+  added or changed. CTests: `example.ibl` (window, SKIP without one or when the device cannot filter 32-bit floats linearly),
+  `example.ibl_scene` (offscreen into a float image on every device, compared with CPU expectations of the contract: flat
+  environment, sun sharpness by roughness, LUT orientation, metal centres for two rotations with a transposed-rotation negative
+  control, the diffuse term isolated by two albedos, output modes) and `example.ibl_shader_drift`. This is the first end-to-end
+  check of the contract: nothing in the merged code or docs had to change. Docs: "Using the IBL data in a shader" and
+  "Verification of part 5" in `docs/architecture/asset_graphics_ibl.md`, `docs/architecture/asset.md` (all five steps implemented),
+  `docs/examples.md`, `docs/development/release-verification.md` (steps 3, 3c and 4). Not covered: real hardware other than the
+  development machine's NVIDIA RTX 4080 and llvmpipe, a PBR renderer, GPU generation.
+
 - **Geometry bounds, part 2 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/bounds.hpp>` adds `computeAabb` (strided positions,
   plus an indexed overload over `IndexSpan` of u16 or u32 with a `[first, first + count)` range; static bind-pose bounds only), exact
   `merge`/`expand`/`contains`/`overlaps` for `Aabb` (touching boxes overlap), `merge(Sphere, Sphere)` (smallest enclosing sphere, rounded
