@@ -338,6 +338,12 @@ void testInfiniteFarRule() {
   empty[14] = 1.0F;
   check(hasError(extractFrustum(empty, options), GeometryError::degenerate_frustum),
         "a far side with no normal and a negative offset is degenerate");
+  // A tiny non-zero far normal with a negative offset is an ordinary far plane, not an error.
+  Mat4 far_away = infinite;
+  far_away[10] = -1.0F - 5.0e-7F;
+  far_away[14] = 1.0F;
+  const auto kept = extractFrustum(far_away, options);
+  check(kept && kept->plane_count == 6, "a tiny far normal with a negative offset stays a plane");
   // An orthographic frustum never has an infinite far plane.
   const auto ortho = extractFrustum(
       geometry_test::orthographic(specOf(combo, false, {2.0F, 1.0F, 1.0F, 5.0F})), options);

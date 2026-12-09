@@ -415,8 +415,10 @@ table and `s` the larger of the lengths of the xyz parts of `r3` and `r2`; when 
 (`infinite_far_tolerance`) the far plane is at infinity: `plane_count` is 5 and `planes[5]` is zeroed (and
 ignored). The tolerance is a relative size: a finite far plane whose far/near ratio exceeds about 1e6 cannot
 be told from an infinite one in `float` matrices anyway, and dropping a far plane only makes culling more
-conservative. A far side with no normal and a NEGATIVE offset excludes every point and is
-`degenerate_frustum`. Orthographic projections never have an infinite far plane. `classify` tests only the
+conservative. A far side with an exactly zero normal and a NEGATIVE offset excludes every point and is
+`degenerate_frustum`; a tiny but non-zero normal with a negative offset (a finite far plane of a huge far/near ratio
+whose camera is far from the origin) is kept as an ordinary sixth plane. Orthographic projections never have an
+infinite far plane. `classify` tests only the
 first `plane_count` planes (a count above 6 is read as 6, 0 means "everything is inside").
 
 ### Classification
@@ -445,6 +447,12 @@ answer is correct either way and equals the normalised one (tested on 4000 rando
 path costs nothing extra. A hand-built `Frustum` must set `normalized` truthfully (a value-initialised one has
 `false`, the safe value); claiming `true` for non-unit planes gives wrong sphere results (the test shows it).
 Distances `dot(normal, p) + d` are only meaningful when the planes are normalised.
+
+Precision limits: the sphere test with `normalized == true` trusts unit normals, which hold to about 1e-7 relative
+(the `float` rounding of the normalisation), so a sphere overlapping a plane by less than that can be reported
+`outside`; the box and oriented-box tests are exact for the stored planes. The oriented-box `reach` multiplies a
+binary64 value by a `float`, so a consumer that compiles the inline header with FMA contraction may differ in the
+last bit at an exact boundary (the library and tests use `-ffp-contract=off`).
 
 Not-a-number input: unspecified but safe. In practice a NaN component makes the comparisons false, so the
 volume is `intersecting` (visible); there is no crash and no undefined behaviour. `plane_count` above 6 is
@@ -500,7 +508,7 @@ orthographic, normalised and not, a rotated and translated view), the tri-state 
 1250 oriented boxes against each, and the cull outputs. Captured under Nix GCC; identical under `-O2 -mfma
 -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off`, `-O2 -ffp-contract=off` and `-O0` with ASan/UBSan, and
 also under the CONTROL `-O2 -mfma -ffp-contract=fast`: unlike the bounds hash this one did NOT change, because
-the frustum code only adds and multiplies exact products of two `float` widened to binary64 (a fused multiply-add
+the frustum code (apart from the oriented-box `reach` and the sphere radius scale) only adds exact products of two `float` widened to binary64 (a fused multiply-add
 of an exact product is the same) and extraction only adds and subtracts. So this hash does not detect
 contraction, and `-ffp-contract=off` on the target is kept for consistency with the other code, not because this
 part needs it.

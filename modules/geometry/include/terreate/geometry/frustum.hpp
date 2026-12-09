@@ -106,13 +106,12 @@ struct Frustum {
 /// Hartmann): with `r0..r3` the ROWS of `M` (`r_i = (m[i], m[4 + i], m[8 + i], m[12 + i])`
 /// for the column-major `m[column * 4 + row]`), the planes, before normalisation, are:
 ///
-/// | plane | `zero_to_one`, standard | `zero_to_one`, reversed | `minus_one_to_one`, standard |
-/// `minus_one_to_one`, reversed | | --- | --- | --- | --- | --- | | `left` (`x >= -w`) | `r3 + r0`
-/// | same | same | same | | `right` (`x <= w`) | `r3 - r0` | same | same | same | | `y_min` (`y >=
-/// -w`) | `r3 + r1` | same | same | same | | `y_max` (`y <= w`) | `r3 - r1` | same | same | same |
-/// | `near_plane` | `r2` (`z >= 0`) | `r3 - r2` (`z <= w`) | `r3 + r2` (`z >= -w`) | `r3 - r2` (`z
-/// <= w`) | | `far_plane` | `r3 - r2` (`z <= w`) | `r2` (`z >= 0`) | `r3 - r2` (`z <= w`) | `r3 +
-/// r2` (`z >= -w`) |
+/// - `left` (`x >= -w`) `r3 + r0`; `right` (`x <= w`) `r3 - r0`; `y_min` (`y >= -w`) `r3 + r1`;
+///   `y_max` (`y <= w`) `r3 - r1`, for every option.
+/// - `zero_to_one`, standard: `near_plane = r2` (`z >= 0`), `far_plane = r3 - r2` (`z <= w`).
+/// - `zero_to_one`, reversed: `near_plane = r3 - r2` (`z <= w`), `far_plane = r2` (`z >= 0`).
+/// - `minus_one_to_one`, standard: `near_plane = r3 + r2` (`z >= -w`), `far_plane = r3 - r2`.
+/// - `minus_one_to_one`, reversed: `near_plane = r3 - r2`, `far_plane = r3 + r2`.
 ///
 /// The sums are formed in binary64 and rounded once to `float`; with `normalize_planes` each
 /// plane (normal and `d`) is first divided by the length of its normal (`sqrt` in binary64).
@@ -123,8 +122,10 @@ struct Frustum {
 /// table) and `s` the larger of the lengths of the xyz parts of `r3` and `r2`. When
 /// `length(n_far) <= infinite_far_tolerance * s` the far plane is at infinity (the standard
 /// infinite-far projection gives `(0, 0, 0, near)` exactly): `plane_count` is 5 and `planes[5]` is
-/// zeroed. Such a plane with a negative offset (it would exclude everything) is
-/// `degenerate_frustum`. Every other plane with a zero normal is `degenerate_frustum`.
+/// zeroed, provided its offset is not negative. With a negative offset and a normal that is tiny
+/// but not zero it is an ordinary (finite) plane; with a negative offset and an exactly zero normal
+/// (it would exclude everything) the result is `degenerate_frustum`, like every other plane with a
+/// zero normal.
 ///
 /// Errors (`GeometryError`): `invalid_option` when `options.depth` is not a named `DepthRange`;
 /// `non_finite_input` for a NaN or infinite element of `view_proj`; `degenerate_frustum` as
@@ -218,7 +219,9 @@ namespace detail {
 /// NORMALISED PLANES. `s` is a distance only for unit normals. When `frustum.normalized` is
 /// `false` the radius is multiplied by the length of each plane normal (binary64 `sqrt`, one more
 /// per plane), so the result is correct for any scale of the planes; when `true` the normals
-/// are trusted to be unit. A hand-built `Frustum` must set `normalized` truthfully (the zero
+/// are trusted to be unit, which they are only to about 1e-7 relative (the `float` rounding of the
+/// normalisation): a sphere that overlaps a plane by less than that can be reported `outside`. A
+/// hand-built `Frustum` must set `normalized` truthfully (the zero
 /// value is the safe one). Requires `radius >= 0`; a NaN input gives `intersecting`.
 [[nodiscard]] inline auto classify(const Frustum &frustum, const Sphere &sphere) noexcept
     -> Intersection {
@@ -248,7 +251,10 @@ namespace detail {
 /// `inside`, else `intersecting` (touching included). Exact for the axes given (they need not be
 /// perfectly unit). The same plane-only conservative false positives as the box test apply
 /// (docs/architecture/geometry.md, "Accuracy limits"). The result does not depend on whether the
-/// planes are normalised. Requires `half_extent >= 0`; a NaN input gives `intersecting`.
+/// planes are normalised. Requires `half_extent >= 0`; a NaN input gives `intersecting`. The
+/// `reach` sum multiplies a binary64 value by a `float`, so a consumer built with FMA contraction
+/// can differ from the reference in the last bit at an exact boundary (still conservative to
+/// rounding error).
 [[nodiscard]] inline auto classify(const Frustum &frustum, const Obb &box) noexcept
     -> Intersection {
   bool all_inside = true;

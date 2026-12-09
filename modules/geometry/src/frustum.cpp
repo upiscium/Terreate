@@ -121,14 +121,14 @@ auto extractFrustum(const Mat4 &view_proj, const FrustumOptions &options) -> Res
     }
     frustum.planes[index] = *plane;
   }
-  if (isInfiniteFar(rows, depth.far_side)) {
-    if (depth.far_side[3] < 0.0) {
-      return std::unexpected(
-          degenerate(operation, "the far side has no normal and excludes every point"));
-    }
+  const bool far_is_infinite = isInfiniteFar(rows, depth.far_side);
+  if (far_is_infinite && depth.far_side[3] >= 0.0) {
     frustum.plane_count = static_cast<std::uint32_t>(frustum_plane_capacity - 1);
     return frustum;
   }
+  // A far side with a tiny but non-zero normal and a negative offset (a finite far plane of a huge
+  // far/near ratio, seen from far away from the origin) is an ordinary plane; only an exactly
+  // zero normal with a negative offset excludes every point.
   auto far_plane = toPlane(depth.far_side, options.normalize_planes, operation);
   if (!far_plane) {
     return std::unexpected(far_plane.error());
