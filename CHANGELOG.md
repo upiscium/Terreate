@@ -8,6 +8,21 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
+  math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
+  `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).
+  Headers: `geometry_error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
+  `invalid_axes`, `invalid_plane`, `zero_length_vector`; later parts append), `vector.hpp` (`Vec3 = std::array<float, 3>`, `isFinite`,
+  `dot`, `cross`, `add`, `sub`, `scale`, `length`, `normalize`), `matrix.hpp` (`Mat4 = std::array<float, 16>`, column-major like glTF and
+  Vulkan, column vectors, `clip = P * V * M * p`; `identity`, `multiply`, `transformPoint` (affine, bottom row ignored)), `shapes.hpp`
+  (`Aabb`, `Sphere`, `Obb`, `Plane` with `validate` and `makeAabb` / `makeSphere` / `makeObb` / `makePlane`, `orthonormal_tolerance` and
+  `unit_normal_tolerance` of 1e-4) and `intersection.hpp` (`Intersection { outside, intersecting, inside }`). Numerics: binary32 values,
+  binary64 accumulation in a fixed order and one rounding, only `+ - * /` and `sqrt`, `-ffp-contract=off` as Asset. Hot-path functions of
+  the later parts will not validate. The conventions (right-handed, +Y up, CCW front faces, Vulkan clip space with y down and z in
+  `[0, w]`, conservative culling semantics, non-goals) are in `docs/architecture/geometry.md`. Not included: bounds computation, matrix
+  inverse, frustum culling, ray picking (later parts). Test: `geometry.types`; the include-boundary rules, the component matrix and the
+  package smoke cover the new component.
+
 - **CPU diffuse irradiance as spherical harmonics, part 1 of #290 (refs #290)**: `<terreate/asset/ibl_sh.hpp>` adds
   `projectRadianceSh9(cube, IrradianceSh9Options)` (a six-layer linear `rgba32f` cube to nine radiance SH coefficients per channel;
   the clamp decision `std::optional<double> max_radiance` (per channel, `nullopt` = none) and the `DecodeLimits` are constructor
@@ -457,6 +472,21 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
   on Wayland, native Vulkan calls in the examples).
 
 ### Added
+
+- **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
+  math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
+  `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).
+  Headers: `geometry_error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
+  `invalid_axes`, `invalid_plane`, `zero_length_vector`; later parts append), `vector.hpp` (`Vec3 = std::array<float, 3>`, `isFinite`,
+  `dot`, `cross`, `add`, `sub`, `scale`, `length`, `normalize`), `matrix.hpp` (`Mat4 = std::array<float, 16>`, column-major like glTF and
+  Vulkan, column vectors, `clip = P * V * M * p`; `identity`, `multiply`, `transformPoint` (affine, bottom row ignored)), `shapes.hpp`
+  (`Aabb`, `Sphere`, `Obb`, `Plane` with `validate` and `makeAabb` / `makeSphere` / `makeObb` / `makePlane`, `orthonormal_tolerance` and
+  `unit_normal_tolerance` of 1e-4) and `intersection.hpp` (`Intersection { outside, intersecting, inside }`). Numerics: binary32 values,
+  binary64 accumulation in a fixed order and one rounding, only `+ - * /` and `sqrt`, `-ffp-contract=off` as Asset. Hot-path functions of
+  the later parts will not validate. The conventions (right-handed, +Y up, CCW front faces, Vulkan clip space with y down and z in
+  `[0, w]`, conservative culling semantics, non-goals) are in `docs/architecture/geometry.md`. Not included: bounds computation, matrix
+  inverse, frustum culling, ray picking (later parts). Test: `geometry.types`; the include-boundary rules, the component matrix and the
+  package smoke cover the new component.
 
 - **CPU glyph bitmap and atlas contracts (#342, part 2 of 2)**: `<terreate/asset/glyph_atlas.hpp>` adds `GlyphRasterKind`
   (`coverage`, `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`; separate from `PixelFormat`, with `rasterKindAllows` listing the

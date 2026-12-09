@@ -9,6 +9,7 @@ below. For the contract behind each part (what holds, ownership, lifetimes, erro
 
 core
 asset
+geometry
 platform
 graphics
 integration
@@ -29,6 +30,7 @@ asset_freetype
 | --- | --- | --- | --- |
 | Core | `Terreate::Core` | `terreate` | [Core](core.md) |
 | Asset | `Terreate::Asset` | `terreate::asset` | [Asset](asset.md) |
+| Geometry | `Terreate::Geometry` | `terreate::geometry` | [Geometry](geometry.md) |
 | Platform | `Terreate::Platform` | `terreate::platform` | [Platform](platform.md) |
 | Graphics | `Terreate::Graphics` | `terreate::graphics` | [Graphics](graphics.md) |
 | Platform-Graphics Integration | `Terreate::IntegrationPlatformGraphics` | `terreate::integration` | [Integration](integration.md) |

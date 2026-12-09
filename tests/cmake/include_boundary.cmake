@@ -379,6 +379,13 @@ _terreate_case(asset_includes_graphics
   "dependency-direction: modules/asset/src/a\\.cpp:2: component 'asset' includes component 'graphics'"
   ${_fx_core} ${_fx_asset}
   "modules/asset/src/a.cpp" "#include <terreate/asset/image.hpp>\n#include <terreate/graphics/device.hpp>")
+_terreate_case(geometry_includes_asset
+  "dependency-direction: modules/geometry/src/a\\.cpp:2: component 'geometry' includes component 'asset'"
+  ${_fx_core} ${_fx_asset}
+  "modules/geometry/src/a.cpp" "#include <terreate/core/result.hpp>\n#include <terreate/asset/image.hpp>")
+_terreate_case(geometry_includes_vulkan
+  "third-party: modules/geometry/src/v\\.cpp:1: component 'geometry' includes the vulkan header"
+  "modules/geometry/src/v.cpp" "#include <vulkan/vulkan.hpp>")
 _terreate_case(graphics_includes_asset
   "dependency-direction: modules/graphics/include/terreate/graphics/x\\.hpp:1: component 'graphics' includes component 'asset'"
   ${_fx_core} ${_fx_asset}
