@@ -179,6 +179,8 @@ namespace shaped_detail {
 /// Bakes one glyph of `shaping` into the two bitmap lists; a glyph without ink is blank.
 [[nodiscard]] inline terreate::Result<void> bakeGlyph(Shaping &shaping, const asset::GlyphKey &key,
                                                       font_detail::FontGlyphs &out) {
+  if (key.font.value == 0 || key.font.value > shaping.rasterizers.size())
+    return std::unexpected(font_detail::problem("a glyph of a font that was not opened"));
   ft::FontRasterizer &rasterizer = shaping.rasterizers[key.font.value - 1U];
   auto field = font_detail::fieldOf(rasterizer, key.glyph);
   if (!field)
@@ -216,6 +218,11 @@ shapedRows(const asset::ShapeResult &shaped, const asset::FontSet &set, float em
        {AtlasSlot::coverage, em, 50.0F + (2.0F * em) + (2.0F * bake_em), ag::PenRounding::none}}};
   std::vector<TextRow> rows;
   for (const Spec &spec : specs) {
+    // At the baked size the stretched coverage line would be the exact one again (and a subpixel
+    // pen is not allowed there): skip it.
+    if (spec.atlas == AtlasSlot::coverage && spec.rounding == ag::PenRounding::none &&
+        spec.em_pixels == bake_em)
+      continue;
     TextRow row;
     row.atlas = spec.atlas;
     row.em_pixels = spec.em_pixels;

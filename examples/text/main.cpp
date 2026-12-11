@@ -114,6 +114,8 @@ struct Options {
   float em = 48.0F;
   /// `--script <tag>`: the declared script of `--text`, an ISO 15924 code (default `Latn`).
   std::string script = "Latn";
+  bool em_given = false;
+  bool script_given = false;
 };
 
 int fail(const char *what) {
@@ -242,10 +244,12 @@ bool parseOptions(int argc, char **argv, Options &options) {
       if (end == argv[i] || *end != '\0' || !std::isfinite(value) || !(value > 0.0F))
         return false;
       options.em = value;
+      options.em_given = true;
     } else if (argument == "--script") {
       if (i + 1 >= argc)
         return false;
       options.script = argv[++i];
+      options.script_given = true;
 #endif
     } else {
       return false;
@@ -256,6 +260,10 @@ bool parseOptions(int argc, char **argv, Options &options) {
     std::fputs("example.text: --text needs --font <file> (the hand-built shapes have no character "
                "map)\n",
                stderr);
+    return false;
+  }
+  if (!options.text && (options.em_given || options.script_given)) {
+    std::fputs("example.text: --em and --script need --text\n", stderr);
     return false;
   }
   // Requiring a resize needs one to be asked for.
@@ -278,9 +286,12 @@ terreate::Result<std::vector<char>> readFile(const std::string &path) {
 }
 
 // `--text`: the string shaped over the font files (the first requested, the second a fallback).
-terreate::Result<text_example::SceneContent> shapedFromFiles(const Options &options) {
+terreate::Result<text_example::SceneContent> shapedFromFiles(const Options &options,
+                                                             const std::string &text) {
   std::vector<std::vector<char>> raw;
   std::vector<text_example::FontFile> files;
+  raw.reserve(options.fonts.size());
+  files.reserve(options.fonts.size());
   for (const std::string &path : options.fonts) {
     auto bytes = readFile(path);
     if (!bytes)
@@ -295,8 +306,7 @@ terreate::Result<text_example::SceneContent> shapedFromFiles(const Options &opti
   text_example::Shaping shaping;
   if (auto opened = text_example::openShaping(files, shaping); !opened)
     return std::unexpected(opened.error());
-  return text_example::shapedContent(shaping, *options.text, *script, options.em,
-                                     options.fonts.front());
+  return text_example::shapedContent(shaping, text, *script, options.em, options.fonts.front());
 }
 #endif
 
@@ -307,7 +317,7 @@ terreate::Result<text_example::SceneContent> loadContent(const Options &options)
     return text_example::handBuiltContent();
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
   if (options.text)
-    return shapedFromFiles(options);
+    return shapedFromFiles(options, *options.text);
   if (options.fonts.size() > 1)
     return std::unexpected(
         terreate::Error(std::make_error_code(std::errc::invalid_argument),

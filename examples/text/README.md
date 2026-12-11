@@ -20,7 +20,7 @@ the first `--font` is the requested font, the second is the fallback for the cod
 Without `--font`, `--text` is refused: the hand-built shapes have no character map. **This is the SimpleShaper**: one glyph per code
 point, no kerning, no ligatures, no right-to-left text, no complex scripts (Arabic, Indic). A script it does not serve is refused by a named
 error that is printed (`--script Arab`: `unsupported_script`); text of such a script declared as `Latn` is drawn glyph by glyph, wrongly.
-HarfBuzz is a later part of #301. `--em` and `--script` are ignored without `--text`.
+HarfBuzz is a later part of #301. `--em` and `--script` without `--text` are refused. With `--em 32` the stretched coverage line is left out (it would equal the exact one).
 
 The scripted form is the CTest `example.text` (SKIP, never PASS, without a window system or when
 the window system does not resize the window; see `examples/triangle`). The same scene is drawn
