@@ -8,6 +8,14 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Font itemization, shaper view and simple shaper, part 2 of #301 (refs #301, #203)**: `<terreate/asset/text_itemize.hpp>` and `<terreate/asset/text_shaper.hpp>`, still CPU-only with no third-party include.
+  `itemizeFonts` splits decoded text into `TextRun` values (face, original byte range, code point range) with a caller-supplied `FallbackSelector` (no default): the current face continues while it
+  covers, the selector is asked only when it does not, and a small documented table of combining marks, ZWJ/ZWNJ, bidi and format controls and variation selectors
+  (`isFontInheritingCodepoint`) inherits the previous face; `MissingCoverage::notdef` uses the requested face, `error` returns `FontError::no_font_covers_codepoint`. `ShaperView` (a borrowed callable, bound like `FallbackSelector`),
+  `ShaperCapabilities` (`bidi` and `complex_scripts` gate `unsupported_direction` / `unsupported_script`), `GlyphSourceView` (character map and advances for a shaper without a font parser), the reference
+  `SimpleShaper` (one glyph per code point, ltr, `Latn` / `Cyrl` / `Grek` / `Zyyy` / `Zinh`, no ligatures or kerning) and `shapeText`, which validates the shaper's output and reports a violation as
+  `invalid_shape_result`. New error value `TextShapeError::glyph_source_not_bound` (14, appended). Not included: the glue to glyph placement, wrapping, HarfBuzz, bidi, a Unicode database. Tests: `asset.text_itemize`, `asset.text_shaper`.
+
 - **Geometry frustum and batch culling, part 3 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/frustum.hpp>` adds `DepthRange` and
   the all-required `FrustumOptions` (depth range, `reversed_z`, `normalize_planes`; a zero-initialised value is `invalid_option`),
   `extractFrustum` (Gribb-Hartmann planes in the fixed order `left, right, y_min, y_max, near_plane, far_plane` named after the clip-space
