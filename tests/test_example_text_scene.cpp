@@ -477,8 +477,10 @@ void fontCase(Rig &rig) {
 /// as its content; the pixels just outside are the clear colour, the first and last inside are the
 /// line colour. The fixture's 'A' is 128..640 by 0..768 of 1024 units: 4 px right of the pen,
 /// 16 px wide and 24 px tall at 32 px per em.
-void checkFirstQuad(const Image &image, const te::TextRow &row, const te::SceneContent &content) {
-  const terreate::asset::GlyphKey key = row.placed->front().glyph;
+void checkFirstQuad(const Image &image, const te::TextRow &row,
+                    const terreate::integration::asset_graphics::GlyphPlacement &first,
+                    const te::SceneContent &content) {
+  const terreate::asset::GlyphKey key = first.glyph;
   const terreate::asset::GlyphAtlasEntry *entry = nullptr;
   for (const auto &candidate : content.coverage.entries) {
     if (candidate.raster.glyph == key)
@@ -489,8 +491,8 @@ void checkFirstQuad(const Image &image, const te::TextRow &row, const te::SceneC
   context.check(entry->bearing_x_px == 4 && entry->bearing_y_px == -24 && entry->content.w == 16 &&
                     entry->content.h == 24,
                 "the fixture 'A' is 16 x 24 px at 4 px from the pen at 32 px per em");
-  const auto left = static_cast<std::int64_t>(row.placed->front().x) + entry->bearing_x_px;
-  const auto top = static_cast<std::int64_t>(row.placed->front().y) + entry->bearing_y_px;
+  const auto left = static_cast<std::int64_t>(first.x) + entry->bearing_x_px;
+  const auto top = static_cast<std::int64_t>(first.y) + entry->bearing_y_px;
   const auto right = left + static_cast<std::int64_t>(entry->content.w);
   const auto bottom = top + static_cast<std::int64_t>(entry->content.h);
   const auto pixel = [&](std::int64_t x, std::int64_t y) {
@@ -542,17 +544,20 @@ void shapedCase(Rig &rig) {
   if (!context.check(exact != nullptr && exact->placed && exact->placed->size() == 4,
                      "the shaped content has an exact coverage row of four placements"))
     return;
+  const std::vector<ag::GlyphPlacement> placed =
+      exact->placed.value_or(std::vector<ag::GlyphPlacement>{});
   std::vector<ag::GlyphPlacement> expected;
   const ag::PlaceOptions options(ag::PenOrigin{exact->x, exact->y}, te::bake_em, exact->color,
                                  ag::PenRounding::round_pen_to_pixel);
   if (!context.succeeded(ag::placeShaped(*shaped, shaping.set, options, expected), "placeShaped"))
     return;
-  context.check(expected.size() == 4 &&
-                    std::equal(expected.begin(), expected.end(), exact->placed->begin(),
-                               [](const auto &a, const auto &b) {
-                                 return a.glyph == b.glyph && a.x == b.x && a.y == b.y &&
-                                        a.em_pixels == b.em_pixels && a.color == b.color;
-                               }),
+  context.check(expected.size() == 4 && std::equal(expected.begin(), expected.end(), placed.begin(),
+                                                   [](const auto &a, const auto &b) {
+                                                     return a.glyph == b.glyph && a.x == b.x &&
+                                                            a.y == b.y &&
+                                                            a.em_pixels == b.em_pixels &&
+                                                            a.color == b.color;
+                                                   }),
                 "the example's placements are those of placeShaped");
   context.check(expected[2].glyph.font == terreate::asset::FontId{2} &&
                     expected[0].glyph.font == terreate::asset::FontId{1},
@@ -567,7 +572,7 @@ void shapedCase(Rig &rig) {
   if (image) {
     for (const te::TextRow &row : saved.rows)
       checkInk(*image, row, rig.gpu.device_name);
-    checkFirstQuad(*image, *exact, saved);
+    checkFirstQuad(*image, *exact, placed.front(), saved);
   }
   rig.scene.reset();
 }
