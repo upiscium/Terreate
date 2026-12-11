@@ -1767,7 +1767,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
 
     # #327: frustum extraction, tri-state classification and batch culling (CPU-only; compiled
     # with -ffp-contract=off like the library, the golden hash of geometry.cull depends on it).
-    foreach(_terreate_geometry_cull_test IN ITEMS frustum cull)
+    foreach(_terreate_geometry_cull_test IN ITEMS frustum cull ray pick)
       add_executable(terreate_geometry_${_terreate_geometry_cull_test}_tests
         tests/test_geometry_${_terreate_geometry_cull_test}.cpp)
       target_link_libraries(terreate_geometry_${_terreate_geometry_cull_test}_tests PRIVATE Terreate::Geometry)
@@ -1783,7 +1783,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
 
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_geometry_header_sources "")
-    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull)
+    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull ray pick)
       set(_terreate_geometry_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_geometry_header_source}"
