@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -673,7 +674,7 @@ void testMeshErrors() {
         "rayMeshAll validates like rayMesh");
   // More validation: an out-of-range cull mode, rayMeshAll on the other overloads, a t beyond
   // float.
-  const auto bogus_cull = static_cast<CullMode>(9);
+  const auto bogus_cull = std::bit_cast<CullMode>(std::uint8_t{9});
   check(hasError(rayMesh(ray, positions, 3, wide, MeshRayOptions{{bogus_cull, 1.0e-12}, true}),
                  GeometryError::invalid_option),
         "cull mode outside the enumeration");
