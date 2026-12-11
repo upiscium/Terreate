@@ -43,10 +43,10 @@ template <typename T, typename E> bool hasCode(const terreate::Result<T> &result
 
 constexpr std::array<std::uint8_t, 4> kColor{10, 20, 30, 255};
 
-asset::FontFace face(std::uint32_t id, std::uint16_t units) {
+asset::FontFace face(asset::FontId id, asset::FontUnits units) {
   asset::FontFace font;
-  font.id = asset::FontId{id};
-  font.units = asset::FontUnits{units};
+  font.id = id;
+  font.units = units;
   font.metrics.ascender = 800;
   font.metrics.descender = -200;
   font.glyph_count = 100;
@@ -56,8 +56,8 @@ asset::FontFace face(std::uint32_t id, std::uint16_t units) {
 // Font 1 has 1000 units per em, font 2 has 2048.
 asset::FontSet makeSet() {
   asset::FontSet set;
-  set.faces.push_back(face(1, 1000));
-  set.faces.push_back(face(2, 2048));
+  set.faces.push_back(face(asset::FontId{1}, asset::FontUnits{1000}));
+  set.faces.push_back(face(asset::FontId{2}, asset::FontUnits{2048}));
   set.fallback_chain = {asset::FontId{2}};
   return set;
 }
@@ -278,7 +278,7 @@ void failures_() {
 
   // 2 units of 1 per em at 3e38 px per em is 6e38 px: not a float.
   asset::FontSet huge_set;
-  huge_set.faces.push_back(face(1, 1));
+  huge_set.faces.push_back(face(asset::FontId{1}, asset::FontUnits{1}));
   asset::ShapeResult huge;
   huge.glyphs = {glyph({1, 1, 1}), glyph({1, 2, 1}), glyph({1, 3, 1})};
   huge.runs = {run({1, 1, 0, 3})};
@@ -293,7 +293,7 @@ void failures_() {
 void largePen() {
   constexpr std::uint32_t count = 100000;
   asset::FontSet set;
-  set.faces.push_back(face(1, 1000));
+  set.faces.push_back(face(asset::FontId{1}, asset::FontUnits{1000}));
   asset::ShapeResult shaped;
   shaped.glyphs.reserve(count);
   for (std::uint32_t i = 0; i < count; ++i)
