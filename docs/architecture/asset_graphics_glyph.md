@@ -765,6 +765,21 @@ is drawn glyph by glyph. HarfBuzz is a later part of #301.
   the parts that remain), a different draw size per font, subpixel positioning of the atlas (the atlas is baked at whole pixels), vertical text.
 - A GPU draw of the shaped example on real hardware and on Wayland (manual; see the release verification).
 
+## Placing laid-out text (#301, part 4)
+
+`placeLayout(shaped, layout, fontSet, options, out)` (in `shaped_placement.hpp`, CPU only) places the glyphs of an `asset::TextLayout` (lines made by `asset::layoutLines`, see "Line wrapping and alignment" in [Asset](asset.md)) like `placeShaped` places a whole result, line after line:
+
+```cpp
+auto laid = asset::layoutLines(shaped, breaks, fontSet, layoutOptions, limits);
+const ag::PlaceLayoutOptions options(ag::LayoutOrigin{20.0F, 40.0F}, color, ag::PenRounding::round_pen_to_pixel);
+auto placed = ag::placeLayout(shaped, *laid, fontSet, options, placements);   // appends
+```
+
+- The origin is the TOP LEFT corner of the layout box (y down), not a pen: a line's pen starts at `origin_x + line.x_offset_px` and its baseline is `origin_y + line.baseline_y_px`, both added in binary64. The size is `layout.em_pixels` (the one the lines were measured at), so measuring and drawing cannot disagree; the colour and the `PenRounding` are as in `PlaceOptions` (rounding is half up on the final position, the pen is not rounded).
+- The pen RESTARTS at 0 at the first glyph of each line, also inside a run (a line may start in the middle of a run). Inside a run segment of a line the pen is an exact `int64` count of font units, each quantity is converted once with the run's own `units_per_em`, and the pen carried from one run segment to the next is a pixel value: exactly the maths of `placeShaped` (the implementation shares it, and the placements of `placeShaped` are byte-identical to before). For a single line `placeLayout` equals `placeShaped` with the pen on that line's baseline, which a test checks byte for byte.
+- Hanging glyphs (trailing spaces, the line terminator) are placed like any other glyph of the line. A terminator's `.notdef` glyph would be drawn as a box: let `buildGlyphInstances` skip it (`MissingGlyphPolicy::skip`) or keep it out of the atlas.
+- Checks: the origin is finite (`GlyphInstanceError::invalid_placement`), the rounding is an enumerator (`invalid_options`), the layout is finite, with a size above 0 and non-empty, ascending, non-overlapping lines inside the glyphs of `shaped` (`asset::TextShapeError::invalid_text_layout`), and the runs and glyphs `placeShaped` checks. That the layout was made from THIS result cannot be checked beyond the ranges. Strong guarantee: on failure `out` is as it was. A layout without lines appends nothing.
+
 ## What is not covered
 
 - What parts 2, 3 and 4 leave out is listed in "Not covered by part 2", "Not covered by part 3" and "Not covered by part 4".

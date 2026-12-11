@@ -31,7 +31,9 @@ add_library(terreate_asset STATIC
   src/model_data.cpp
   src/primitives.cpp
   src/resource_resolver.cpp
+  src/text_break.cpp
   src/text_itemize.cpp
+  src/text_layout.cpp
   src/text_shape.cpp
   src/text_shaper.cpp
   include/terreate/asset/compressed_image.hpp
@@ -60,6 +62,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/primitives.hpp
   include/terreate/asset/resource_resolver.hpp
   include/terreate/asset/text_itemize.hpp
+  include/terreate/asset/text_layout.hpp
   include/terreate/asset/text_shape.hpp
   include/terreate/asset/text_shaper.hpp)
 target_include_directories(terreate_asset

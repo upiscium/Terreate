@@ -1037,6 +1037,8 @@ every layout and shape error, the panorama mapping against hand-computed pixels 
 clamping by hand, the hand-computed use of the neighbour table, the seam and smooth-function measurements above, round trips, cube arrays and
 panorama layers, sRGB / alpha / HDR / NaN handling, every option error and limit, the golden hashes, and that the input is not changed.
 
+`asset.text_layout` (CPU only, hand-built results at 10 px per em with exact advances): `simpleBreakOpportunities` on words, runs of spaces, tabs, hyphens, every terminator (LF, CR, CR LF, VT, FF, NEL, LS, PS), ZWSP, CJK (kana, ideographs, Extension B, Hangul and Latin neighbours), multibyte offsets and ill-formed UTF-8 with replacement; `layoutLines` with no wrap, the exact-fit boundary (equal fits, one float step less wraps), hanging spaces and terminators, emergency breaks and both overflow policies, a ligature cluster that is never split (a break inside it is ignored), empty lines, runs with different units per em, an rtl run as one unit, alignment offsets, baselines of several lines with fonts mixed and with a fixed height, limits, and every error; a fixed-seed property test of 400 random multi-run texts compared line by line with a slow reference of the same rules (consecutive glyph ranges, no split cluster, every line fits unless it is one cluster); a golden FNV-1a hash of 60 layouts at a non-exact size, captured under Nix GCC and identical under Debian GCC. `integration.asset_graphics.placed_layout`: `placeLayout` with hand-computed positions for centre, right and left lines, both roundings, a break inside a second-font run, equality with `placeShaped` for one line, appending, the strong guarantee on every failure, and a golden hash of layouts and placements.
+
 ## Image-based lighting (#290)
 
 #290 asks for utilities that turn an environment into the inputs of image-based lighting (IBL): a diffuse irradiance, a prefiltered specular environment, a BRDF lookup, and the description of an environment. Asset implements the **CPU reference** of these, as stateless functions of the same kind as the [cubemap conversion](#cubemap-conversion-324): explicit options, no default for any policy, deterministic, the input only read, every failure named before the heavy work. The plan was delivered in five steps, all implemented; each has a section below or in the linked page:
@@ -1571,6 +1573,35 @@ requested, set)`: the requested face if it is in the set and covers the code poi
 `fallback_chain`, in order, that covers it; `no_font_covers_codepoint` when none does. What to draw then (`.notdef`
 of the requested face, a replacement character) is the application's decision. It does not validate the set and
 skips unknown chain entries.
+
+### Line wrapping and alignment (part 4)
+
+`<terreate/asset/text_layout.hpp>` is a MINIMAL, explicit helper, not a layout engine: it breaks a `ShapeResult` into lines at caller-supplied break opportunities and aligns each line in a maximum width. CPU only, deterministic, no hidden state, owning results. [#299](https://github.com/upiscium/Terreate/issues/299) (UI layout) may supersede it; it does not do UAX #14 line breaking, kinsoku, hyphenation, justification or bidi reordering, and it never moves a glyph inside a run.
+
+```cpp
+std::vector<asset::BreakOpportunity> breaks;
+auto made = asset::simpleBreakOpportunities(text, asset::Utf8Policy::replace_fffd, limits, breaks);
+const asset::LayoutOptions options(/*max_width_px*/ 320.0F, asset::TextAlignment::center, /*em_pixels*/ 16.0F,
+                                   asset::LineHeight::fromFonts(), asset::OverflowPolicy::allow, /*max_lines*/ 256);
+auto layout = asset::layoutLines(shaped, breaks, fontSet, options, limits);   // lines of glyph ranges
+// then ag::placeLayout(shaped, *layout, fontSet, ag::PlaceLayoutOptions(origin, color, rounding), out)
+```
+
+**Break opportunities.** A `BreakOpportunity` is `{text_offset, kind, hang_begin}`: a line MAY (`optional`) or MUST (`mandatory`) break BEFORE the character at the UTF-8 byte offset `text_offset` of the original text (the offsets of `ShapedGlyph::cluster`). The caller supplies a list sorted by strictly increasing offset, every offset in `[1, end of the text of the runs]`. `hang_begin` names the hanging characters of the line the break ends: clusters whose text lies in `[hang_begin, text_offset)` do not count toward that line's width but stay in its glyph range; it must lie between the previous opportunity's offset and the offset, so hang ranges never overlap (and the algorithm stays linear). It is a field and not derived inside `layoutLines` because the layout does not see the text: a later UAX #14 adapter fills the same list.
+
+**`simpleBreakOpportunities`** makes a small documented SUBSET (it is NOT UAX #14 and needs no Unicode database): a mandatory break after LF, VT, FF, CR (CR LF is one), NEL U+0085, LS U+2028 and PS U+2029; an optional break after a run of SPACE, TAB and ZERO WIDTH SPACE U+200B (the run hangs; other spaces such as U+00A0 are not breaking); an optional break after HYPHEN-MINUS only between ASCII letters or digits (`well-known`, `x-1`; not `-5`, `a--b`, `a- b`); and between two CJK characters, exactly U+3040..U+30FF (Hiragana, Katakana), U+3400..U+4DBF, U+4E00..U+9FFF, U+F900..U+FAFF and U+20000..U+323AF, plus after U+3001, U+3002, U+FF0C and U+FF0E when a CJK character follows. Hangul is not broken between syllables (Korean wraps at spaces), there is no break between a CJK character and a Latin one, and kinsoku (small kana, the prolonged sound mark, brackets and closing punctuation at a line start or end) is NOT implemented. Offsets index the ORIGINAL bytes, also where ill-formed UTF-8 was replaced (`Utf8Policy` as `decodeUtf8`). Spaces at the end of the text, and a terminator at the end, give an opportunity at `text.size()` so they hang too.
+
+**Greedy line breaking.** Candidates are the cluster boundaries where an opportunity applies (offset equal to the cluster's `text_begin`, or to the run's `text_begin` for the first cluster of a run) and the end of the text. A line ends at the LAST candidate whose width fits (`width <= max_width_px`, an exact binary64 comparison: a line equal to the maximum fits), but not beyond the first mandatory candidate. The width of a candidate excludes the hanging clusters of its opportunity (trailing spaces and the line terminator: they are in the line's glyph range, not in its `width_px`, and not in the alignment). An opportunity that matches no cluster boundary, for example one inside a ligature cluster or in a gap between the text ranges of runs, is IGNORED. A cluster is never split. If no candidate fits, the line takes as many clusters as fit and breaks BETWEEN clusters even without an opportunity (the unsafe_to_break flag is not consulted); if not even one cluster fits it gets its own line, wider than the maximum (`OverflowPolicy::allow`) or `layout_overflow` (`OverflowPolicy::error`). The maximum width is a finite value above 0, or `kNoWrap` (infinity: lines end only at mandatory breaks and every offset is 0); NaN and values not above 0 are `invalid_layout_options`.
+
+**Lines and glyphs.** A line is a glyph range `[glyph_begin, glyph_end)` of the result with the text range hull of its clusters; the ranges are consecutive and partition the glyphs. Every line has at least one glyph, so an empty line is a terminator's glyph alone: a shaper must produce a glyph for the terminator (the SimpleShaper makes `.notdef` for U+000A when the font lacks it; do not draw it, `MissingGlyphPolicy::skip`), and text after the last mandatory break makes no line (`"a\n"` is one line; an empty `ShapeResult` has no lines). Widths: per RUN SEGMENT of the line the exact `int64` advance sum is converted ONCE with `units * em / units_per_em` in binary64 (the formula of `measureShaped` and `placeShaped`, the run's own `units_per_em`) and the segments are added in run order; every output is rounded once to float (`size_overflow` if it does not fit).
+
+**Runs and direction.** Runs are taken in run order; a line with runs of both directions is NOT reordered (a bidi stage later). A right-to-left run is ONE UNBREAKABLE UNIT: no optional or emergency break is made inside it (it overflows if wider than the maximum) and a mandatory break inside it is `invalid_break_opportunity`. A break before and after it is allowed.
+
+**Vertical.** The top of the first line is 0 and y points down. A line takes the tallest ascent, the deepest descent (`-descender`) and the largest line gap of the runs that have glyphs on it (the `measureShaped` rule, per line); its height is `ascent + descent + line_gap` (`LineHeight::fromFonts()`) or the fixed value (`LineHeight::fixedPx(v)`). The next line's top is the previous top plus the previous height; the baseline is `top + ascent`. `TextLayout::height_px` is the sum of the heights (the last line's gap included).
+
+**Alignment.** `x_offset_px` is 0 (left), `(max_width - width) / 2` (center) or `max_width - width` (right) from the width without hanging glyphs; it is 0 for every alignment when the maximum is `kNoWrap` and for a line wider than the maximum (never negative).
+
+**Errors** (append-only `TextShapeError` values 15 to 18): `invalid_layout_options` (width, size, line height, `max_lines`, an enumerator), `invalid_break_opportunity` (unsorted, out of range, bad `hang_begin`, a mandatory break inside an rtl run), `layout_overflow` and `invalid_text_layout` (`placeLayout`, below), plus the existing `limit_exceeded` (`max_runs`, `max_glyphs`, more breaks than `max_text_bytes`, more lines than `max_lines`), `unknown_font`, `invalid_run`, `invalid_shape_result`.
 
 ### How other work plugs in
 
@@ -2283,7 +2314,7 @@ CPU-only, deterministic, free of hidden state and of any third-party include, an
 shaper (part 1): the glue to `GlyphPlacement`, wrapping and the HarfBuzz adapter are later
 parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, values from 1, append-only: `invalid_utf8`, `text_too_long`,
 `limit_exceeded`, `invalid_run`, `unknown_font`, `unsupported_direction`, `unsupported_script`, `invalid_language`, `invalid_feature`,
-`shaper_not_bound`, `invalid_shape_result`, `invalid_policy`, `size_overflow`, `glyph_source_not_bound` since part 2); `FontError` is not extended, and its errors (for example
+`shaper_not_bound`, `invalid_shape_result`, `invalid_policy`, `size_overflow`, `glyph_source_not_bound` since part 2, `invalid_layout_options`, `invalid_break_opportunity`, `layout_overflow`, `invalid_text_layout` since part 4); `FontError` is not extended, and its errors (for example
 `invalid_scale`) are returned unchanged where a font function is used.
 
 ### Plan of #301
@@ -2293,7 +2324,7 @@ parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, valu
 | 1 (implemented) | the contract: types, UTF-8, validation, clusters, measurement | Asset |
 | 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset (implemented, [below](#itemization-the-shaper-view-and-the-simple-shaper-part-2)) |
 | 3 (implemented) | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics ([Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)) |
-| 4 (remaining) | line wrapping and alignment helper | Asset |
+| 4 (implemented) | `simpleBreakOpportunities`, `layoutLines`: a minimal line wrap and alignment helper, and `placeLayout` in the Asset-Graphics integration | Asset ([below](#line-wrapping-and-alignment-part-4)), Asset-Graphics ([Placing laid-out text](asset_graphics_glyph.md#placing-laid-out-text-301-part-4)) |
 | 5 (remaining) | HarfBuzz adapter | a new third-party dependency (separately approved) |
 | 6 (remaining) | bidi and line-break (UAX #9, #14) adapters | separate Issues |
 
@@ -2413,12 +2444,12 @@ Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes 
 ### How other work plugs in
 
 - Part 2 (above) produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
-- #299 (layout) uses `measureShaped` for the text measurement boundary, and the later wrap helper uses the clusters.
+- #299 (layout) uses `measureShaped` for the text measurement boundary; the minimal wrap helper of part 4 uses the clusters and may be superseded by it.
 - #298 (text input, IME, caret) uses the cluster ranges; Asset owns no text field state.
 
 ### Not covered
 
-Ligatures, kerning and complex scripts (HarfBuzz), a Unicode character database (the inheriting table is small and fixed), script itemization, the glue to `GlyphPlacement`, line wrapping and alignment, HarfBuzz, bidi reordering and bidi levels (the field is
+Ligatures, kerning and complex scripts (HarfBuzz), a Unicode character database (the inheriting table is small and fixed), script itemization, the UAX #14 line breaking and kinsoku, hyphenation, justification, HarfBuzz, bidi reordering and bidi levels (the field is
 reserved), line breaking, vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
 
 ### Tests
