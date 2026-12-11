@@ -12,6 +12,9 @@ add_library(terreate_geometry STATIC
   src/frustum.cpp
   src/geometry_error.cpp
   src/matrix_ops.cpp
+  src/pick.cpp
+  src/ray.cpp
+  src/ray_mesh.cpp
   src/shapes.cpp
   src/vector.cpp
   include/terreate/geometry/bounds.hpp
@@ -21,6 +24,8 @@ add_library(terreate_geometry STATIC
   include/terreate/geometry/intersection.hpp
   include/terreate/geometry/matrix.hpp
   include/terreate/geometry/matrix_ops.hpp
+  include/terreate/geometry/pick.hpp
+  include/terreate/geometry/ray.hpp
   include/terreate/geometry/shapes.hpp
   include/terreate/geometry/vector.hpp)
 target_include_directories(terreate_geometry

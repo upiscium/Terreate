@@ -8,6 +8,18 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Geometry rays, mesh ray queries and screen picking, part 4 of #326/#327/#328 (refs #326, #328)**: `<terreate/geometry/ray.hpp>` adds `Ray`
+  (direction not normalised: hit parameters `t` are in units of the direction; `t_max` may be infinite), `makeRay`, `normalizedRay` (explicit,
+  scales `t_min`/`t_max`), `transformRay` (affine; the direction is not renormalised, so `t` is preserved), `rayAabb` (slab, zero direction
+  components branch per axis), `raySphere` (stable discriminant), `rayTriangle` (Moller-Trumbore in binary64; edges and vertices inclusive;
+  all-required `TriangleOptions{cull, epsilon}`; front face = counter-clockwise from the ray origin side), and the brute-force `rayMesh` /
+  `rayMeshAll` (nearest or all hits sorted by `(t, triangle index)`; `u16`/`u32`/non-indexed; all-required `MeshRayOptions{triangle,
+  validate_input}`; ties go to the smaller index). `<terreate/geometry/pick.hpp>` adds `screenToRay` / `screenToRayFromViewProj` (Vulkan
+  viewport, no y flip, both depth ranges, reversed Z, explicit `infinite_far`; `t = 0` near plane, `t = 1` far plane) and the coarse pick helpers
+  `pickNearestAabb` / `pickSortedAabbs` over application-owned `PickTarget{id, world_aabb}`. `GeometryError` gains `degenerate_ray` and
+  `invalid_viewport` (appended). Tests: `geometry.ray`, `geometry.pick`. Not included: a BVH, batch ray APIs, physics queries (#309), scene
+  ownership, ID-buffer picking (GPU).
+
 - **Geometry frustum and batch culling, part 3 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/frustum.hpp>` adds `DepthRange` and
   the all-required `FrustumOptions` (depth range, `reversed_z`, `normalize_planes`; a zero-initialised value is `invalid_option`),
   `extractFrustum` (Gribb-Hartmann planes in the fixed order `left, right, y_min, y_max, near_plane, far_plane` named after the clip-space

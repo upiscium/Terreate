@@ -4,7 +4,7 @@
 picking. Its first part, described here, fixes the contract that every later part builds on: the plain
 data types, the small pure helpers, the conventions (handedness, clip space, matrix layout, winding), the
 numerics policy and the error values. The algorithms that use them (bounds computation, frustum culling,
-ray picking) arrive in later parts and are listed under "What this part does not contain".
+ray picking) arrive in later parts; "What is not covered" at the end lists what is still missing.
 
 The conventions below are the contract of those later parts. A later part may add to this page; it does not
 change a rule stated here without an explicit, reviewed change.
@@ -181,8 +181,12 @@ returns a `Result`, because a direction without a length has no value to propaga
 | `output_too_small` | 11 | An output span is smaller than the number of elements examined (`cullAabbs`, `classifyAabbs`, `cullSpheres`, `classifySpheres`). |
 | `degenerate_frustum` | 12 | `extractFrustum`: a plane with a zero normal (including the all-zero matrix), an infinite far side that excludes everything, or a plane that does not fit in a `float`; `frustumCorners`: a corner with `w = 0`. |
 
-Later parts append the values they use (for example `degenerate_ray`); only values a part
-uses are declared.
+| `degenerate_ray` | 13 | A ray with a zero direction, a negative `t_min` or `t_max < t_min` (`makeRay`, `normalizedRay`, `transformRay`, `rayMesh`); an unprojected point with `w = 0` or outside the `float` range, or coinciding near and far points (`screenToRay`). |
+| `invalid_viewport` | 14 | `screenToRay`: a viewport that is not finite or has a width or height that is not positive. |
+
+Later parts append the values they use; only values a part uses are declared. The ray part also reuses
+`non_finite_input`, `invalid_option`, `invalid_matrix`, `index_out_of_range`, `output_too_small` and
+`singular_matrix`.
 
 A `Result` error carries the operation name as context and a short detail text. Failures are values; there is
 no exception and no assertion in the validating functions.
@@ -234,7 +238,7 @@ const geometry::Vec3 moved = geometry::transformPoint(model, box.max); // (6, 2,
 | Work | Relation |
 | --- | --- |
 | #286 (common data: Transform, Light, Bounds, View) | Geometry defines the `Bounds` shapes and the View/unproject conventions (matrix layout, clip space). #286 keeps `Transform` and `Light`. |
-| #327, #328 (culling, picking) | Bounds (part 2), frustum extraction, classification and culling (part 3); rays and picking are the next part. |
+| #327, #328 (culling, picking) | Bounds (part 2), frustum extraction, classification and culling (part 3), rays, mesh ray queries and picking (part 4). |
 | #331 (DebugDraw) | A consumer of `Aabb`, `Sphere`, `Obb` and `Plane`. |
 | #357 (GPU culling) | The CPU functions are its oracle; the conservative semantics above are what a GPU version must match. |
 | #320, #321 (animation) | Not served: static bind-pose bounds only. |
@@ -513,11 +517,149 @@ of an exact product is the same) and extraction only adds and subtracts. So this
 contraction, and `-ffp-contract=off` on the target is kept for consistency with the other code, not because this
 part needs it.
 
+## Rays, mesh queries and picking (part 4: `ray.hpp`, `pick.hpp`)
+
+### The ray and its parameter `t`
+
+`Ray { Vec3 origin; Vec3 direction; float t_min; float t_max; }` is the set of points `origin + t * direction`
+for `t` in `[t_min, t_max]`. The direction is NOT required to be a unit vector and is never normalised behind
+the caller's back: every hit parameter is in units of the direction vector, so with a unit direction `t` is a
+distance and with another direction it is a distance divided by `length(direction)`. `t_max` may be
+`std::numeric_limits<float>::infinity()`: a ray without an end.
+
+- `makeRay(candidate)` is the validating entry point: finite origin and direction, a non-zero direction
+  (`degenerate_ray`), `t_min` finite and not negative, `t_max` not NaN and `>= t_min` (`+infinity` allowed).
+  A negative `t_min` (a line extending behind the origin) is refused on purpose, move the origin instead; the
+  hot-path queries accept one.
+- `normalizedRay(ray)` is the explicit way to get distances: the direction is divided by its length and
+  `t_min` and `t_max` are MULTIPLIED by it (binary64, rounded once), so the same points are covered.
+- `transformRay(matrix, ray)` (affine only): the origin as a point, the direction by the linear part without the
+  translation, `t_min` and `t_max` copied, the direction not renormalised. A point at parameter `t` of the new ray
+  is the image of the point at `t` of the old one, so a hit parameter found in the new space is valid for the old
+  ray also under a scale (tested against a non-uniform scale and a rotation).
+- The hot-path queries (`rayAabb`, `raySphere`, `rayTriangle`, the pick helpers) do NOT validate (the design
+  rule above): a NaN gives an unspecified result of the documented type, never a crash or undefined behaviour,
+  and in practice a miss; a zero direction is a miss (for the slab test a hit only from inside).
+  Misses are `std::nullopt`, not errors.
+
+### Boundary rules (all inclusive)
+
+| Query | Rule |
+| --- | --- |
+| `rayAabb(ray, box) -> optional<RayInterval{t_near, t_far}>` | Slab method in binary64: per axis `(bound - origin) / direction` (one rounded quotient). A direction component equal to `0` or `-0` is NOT divided (no `0 * inf`): the origin must satisfy `min <= origin <= max` on that axis or the ray misses, otherwise the axis puts no constraint. Hit iff `max(t_min, near...) <= min(t_max, far...)` with a NON-strict comparison: touching a face, an edge or a vertex, or a box of zero size, is a hit (`t_near == t_far` at a grazed vertex). Exact for exactly representable quotients; a line within one binary64 rounding of tangency may go either way. `t_near` is `t_min` when the origin is inside or on the surface. The interval is clipped to `[t_min, t_max]` and `t_far` may be infinite. |
+| `raySphere(ray, sphere)` | With `oc = origin - center`, `a = d.d`, `tc = -oc.d / a`, `q = oc + tc * d`: inside for `tc +- sqrt((r*r - q.q) / a)`. The difference is taken after the component along the ray is removed, so it stays accurate for a far origin (the textbook `b*b - a*c` loses all digits: tested with a chord of 3e-4 seen from 64 units). `r*r - q.q == 0` (tangent) is a hit; an origin inside gives `t_near == t_min` and `t_far` = the exit. |
+| `rayTriangle(ray, Triangle, TriangleOptions) -> optional<TriangleHit{t, u, v, front_face}>` | Moller-Trumbore in binary64. `u >= 0`, `v >= 0`, `u + v <= 1` as exact comparisons of the numerators with `|det|` (before any division, so an exactly representable point on an edge or a vertex is always a hit); `t` in `[t_min, t_max]` inclusive. `u` is the weight of `v1`, `v` of `v2`: point = `(1-u-v) v0 + u v1 + v v2`. |
+
+### Triangle policy: face, culling and epsilon
+
+- Front face = counter-clockwise as seen from the ray origin side, the winding of the Conventions (Vulkan
+  `frontFace = COUNTER_CLOCKWISE`): the front normal is `cross(v1 - v0, v2 - v0)` and the ray hits the front
+  when `dot(direction, normal) < 0`, that is `det > 0` with `det = dot(e1, cross(d, e2))`.
+  `TriangleHit::front_face` reports it (tested against `dot(d, n)` on 20000 random triangles).
+- `TriangleOptions { CullMode cull; double epsilon; }`, both REQUIRED, no defaults (a zero-initialised value is
+  `invalid_option` in the mesh queries). `CullMode` is `none`, `back` (a back hit misses) or `front`.
+- `epsilon` is an ABSOLUTE threshold on the determinant: `!(|det| > epsilon)` misses (parallel, a degenerate
+  triangle, NaN). `det` is `|d| * |cross(e1, e2)|` times the cosine to the normal, so the value scales with the
+  direction length and with the triangle size squared. `1e-12` suits geometry of unit scale (edges of 0.01 to
+  1000) and a unit direction; a millimetre-scale mesh in metres needs a smaller value (the test shows a
+  `1e-6` triangle with `det = 1e-12` missing at `1e-12` and hitting at `1e-30`).
+
+### Mesh queries (brute force, local space)
+
+`rayMesh(ray, positions, stride_floats, [IndexSpan,] MeshRayOptions) -> Result<optional<MeshHit>>` tests
+every triangle in index order and returns the nearest hit (`triangle_index, t, u, v, front_face`).
+`MeshRayOptions { TriangleOptions triangle; bool validate_input; }`, both required.
+
+- Layout as `computeAabb`: `stride_floats >= 3`, the position at the start of each vertex. Triangle `i` uses
+  `indices[3i .. 3i+2]` (`u16` or `u32` through `IndexSpan`) or the vertices `3i .. 3i+2` without an index
+  span. No primitive-restart value is recognised.
+- Ties: equal `t` after rounding to `float` (a ray through a shared edge) go to the SMALLER triangle index;
+  deterministic.
+- The ray is validated like `makeRay` (an invalid ray is an error, not a miss), the options are validated
+  (`invalid_option`), and the layout (`invalid_option`: stride below 3, positions not a multiple of the
+  stride, vertex or index count not a multiple of 3).
+- `validate_input` is the explicit cost switch for O(n) work: `true` checks every position that a triangle
+  references for NaN and infinity (`non_finite_input`); `false` skips it (a NaN position then makes its triangles
+  miss) so a large static mesh checked once with `computeAabb` is not rechecked per query. The INDEX RANGE
+  check is not optional: an index not below the vertex count is `index_out_of_range` either way, because it
+  protects memory.
+- `rayMeshAll` writes every hit into a caller span sorted by `(t, triangle_index)`; capacity rule as `cullAabbs`:
+  `out_hits.size() >= the number of triangles`, checked up front, else `output_too_small` and nothing written.
+- The mesh is in LOCAL space. To query it where `world_from_local` places it:
+
+```cpp
+const auto local_from_world = invertAffine(world_from_local);   // once per object per frame
+const auto local_ray = transformRay(*local_from_world, world_ray);
+const auto hit = rayMesh(*local_ray, positions, stride, indices, options);
+// hit->t is the parameter of the WORLD ray as well: the direction was not renormalised.
+```
+
+### Screen to ray (`screenToRay`)
+
+`screenToRay(Viewport, ScreenPoint, inverse_view_proj, UnprojectOptions) -> Result<Ray>`, where `inverse_view_proj` is
+the inverse of `projection * view`; `screenToRayFromViewProj` takes `projection * view` and inverts it with
+`invert` (`singular_matrix` on failure; invert once and use `screenToRay` when picking several points).
+
+- `Viewport { x, y, width, height }` in pixels, origin TOP-LEFT, `y` DOWN (Vulkan, and window and mouse
+  coordinates); `width` and `height` positive (`invalid_viewport`).
+- `ndc_x = 2 (px - x) / width - 1`, `ndc_y = 2 (py - y) / height - 1`: NO flip, because Vulkan clip `y` points
+  down like the screen.
+- Depth: the near and far points are unprojected at NDC `z` = `0` and `1` for `zero_to_one`, `-1` and `1` for
+  `minus_one_to_one`, swapped for `reversed_z`. Each is `inverse * (ndc_x, ndc_y, z, 1)` in binary64 divided by `w`
+  (`w == 0`, or a point that does not fit in a `float`, is `degenerate_ray`).
+- Result: `origin` = the near point, `direction` = far minus near, NOT normalised, `t_min = 0`, `t_max = 1`: `t = 0` is on
+  the near plane and `t = 1` on the far plane. `normalizedRay` gives distances.
+- INFINITE far plane: no far point exists (`z = 1` unprojects to `w = 0` up to rounding, noise). The caller states it
+  with `UnprojectOptions::infinite_far = true`; the second point is then taken at HALF of the depth range
+  (`z = 0.5` or `0`; the point at twice the near distance of a perspective projection), `t_max` is `+infinity` and
+  `t = 1` is that half-depth point. This is explicit rather than detected, because detecting `w` close to zero
+  would turn rounding noise into a decision. An infinite matrix described as finite is reported as
+  `degenerate_ray` or gives a meaningless ray; a finite one described as infinite just has no end.
+- Pixel centres: a pixel `(i, j)` has its centre at `(i + 0.5, j + 0.5)` (the point Vulkan samples). The function
+  uses the point it is given and adds nothing: a window cursor is passed as it is; a caller who wants "the
+  pixel `(i, j)`" passes `i + 0.5`. A point outside the viewport is not clamped.
+- `UnprojectOptions { DepthRange depth; bool reversed_z; bool infinite_far; }` has no defaults.
+
+### Picking helpers (coarse phase, no scene)
+
+`PickTarget { uint64_t id; Aabb world_aabb; }` is application data (the `id` is never interpreted).
+`pickNearestAabb(ray, targets) -> optional<PickHit{id, index, t_near}>` is the box entered first (ties: the smaller
+index); `pickSortedAabbs(ray, targets, out) -> Result<size_t>` writes every box hit sorted by `(t_near, index)`
+with the capacity rule `out.size() >= targets.size()` (else `output_too_small`). `t_near` is `t_min` when the ray
+starts inside a box. A box hit is not a surface hit.
+
+The PRECISE phase is the application's: take the candidates in order, run `transformRay` and `rayMesh` for
+each, and keep the smallest `t` (all in the units of the one world ray, so they compare directly; the test
+`geometry.pick` does this with a cube turned 45 degrees whose box is hit while the cube is not). A candidate
+whose `t_near` already exceeds the best `t` found can be skipped, because `t_near` is a lower bound of its hits.
+
+### Determinism of the ray results
+
+`geometry.ray` pins a golden FNV-1a hash of 5000 fixed-seed random rays against boxes, a sphere, a triangle with
+all three cull modes, a cube mesh, a 32-triangle sphere mesh and `transformRay`; `geometry.pick` pins the rays of
+`screenToRay` for all 12 projection variants (perspective and orthographic, both depth ranges, standard and
+reversed Z, finite and infinite far) and 2000 pick queries. Captured under Nix GCC (`-O0`, Debug). Measured with
+the same sources: identical under `-O2 -mfma -ffp-contract=off`, `-O3 -mavx2 -mfma -ffp-contract=off` and `-O0`
+with ASan and UBSan. Under the CONTROL `-O2 -mfma -ffp-contract=fast` the `geometry.pick` hash CHANGES (the
+unprojection adds products of binary64 values, which a fused multiply-add rounds differently) and the
+`geometry.ray` hash did not change; `-ffp-contract=off` on the target is therefore required, and
+`geometry.pick` detects its absence.
+
+### Performance (measured, not a guarantee)
+
+`rayMesh` over 10000 triangles with `validate_input = true`: about 0.17 ms per ray at `-O0` Debug (17 ms for
+100 rays; the test asserts 30 s). It is a linear scan: use the coarse phase to avoid it for most objects.
+
 ## What is not covered
 
-No ray, no triangle test, no picking (the next part, #328). No spatial index or BVH: culling is a linear scan
-(a later part may add one; the tri-state results here are what it would call). No structure-of-arrays batch
-layout (`Aabb` and `Sphere` arrays of structs only). No separating-axis test against frustum edges, so the
+No spatial index or BVH: culling, mesh ray queries and picking are linear scans (a later part may add one; the
+results here are what it would call and test against). No ray against an `Obb`, a capsule, a plane or a
+frustum, no ray-ray or sweep queries, no physics queries (#309: Geometry has no collision response or
+contact data). No scene, transform hierarchy or ownership: the application keeps the target list and the
+placement matrices. No MeshView or Asset bridge (positions and indices arrive as spans). No ID-buffer picking
+(a GPU technique, out of scope, see the non-goals). No batch ray API over many rays, no
+structure-of-arrays layout (`Aabb` and `Sphere` arrays of structs only), no animated or skinned meshes
+(#320, #321). No pixel-centre adjustment, no field-of-view helper or camera type for `screenToRay`. No separating-axis test against frustum edges, so the
 conservative false positives above remain. No frustum from a perspective described by field of view (the
 application builds the matrix; the test file has examples). No animated bounds (#320, #321). No `trsToMatrix`,
 no quaternion, no determinant function, no surface area.
@@ -553,3 +695,21 @@ volumes against sampled points, and every error.
 `geometry.cull` (CPU-only): `cullAabbs`, `cullSpheres` and the `classify*` batch functions (order, empty input, all and
 none visible, capacity, NaN boxes, ranges that concatenate to the full result, range errors, consistency with
 `classify`), a performance measurement of 100000 boxes with a loose bound, and the golden hash of the frustum pipeline.
+
+`geometry.ray` (CPU-only): `makeRay`, `normalizedRay` and `transformRay` (values, errors); `rayAabb` on all six faces,
+from inside, grazing an edge and a vertex, one ulp outside, parallel axes (`0` and `-0`) inside and outside the slab,
+clipping to `[t_min, t_max]`, behind, infinite `t_max`, origin on the surface, boxes of zero size, NaN; `raySphere`
+(hit, miss, tangent, one ulp beyond, inside, behind, an oblique non-unit direction against the analytic chord, a
+shallow chord from far away, radius 0); `rayTriangle` (interior, edges, vertices, tiny outsides, back faces under the
+three cull modes, parallel, the epsilon boundary, `t` clipping, 1e6 and 1e-6 scales) and 20000 random triangles against
+an independent plane-and-barycentric reference; `rayMesh`/`rayMeshAll` on a literal cube and a generated 32-triangle
+sphere (nearest, culling, ties on a shared edge, sorted output, capacity, `u16`/`u32`/non-indexed/interleaved give
+the same bits, every error with `validate_input` both ways); `transformRay` with a rotation, a translation and a
+non-uniform scale against the world-space triangles; 100000 random rays where the slab equals the twelve-triangle
+brute force; a 10000-triangle timing; the golden hash.
+
+`geometry.pick` (CPU-only; the projections come from `tests/geometry_test_projections.hpp`): `screenToRay` for all 12
+projection variants and two cameras, each pixel computed from a world point with an independent forward transform and
+the ray required to pass through the point and to start and end at the near and far depth, corner pixels, a
+viewport offset, the y direction, the pixel-centre rule, every error, `screenToRayFromViewProj`; the pick helpers
+(nearest, ties, sorted, capacity, empty, NaN, inside several boxes); the recipe with a rotated cube; the golden hash.
