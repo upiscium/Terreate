@@ -25,7 +25,7 @@ ramp on screen.
 
 **Not owned (by design)**:
 
-- *Shaping.* There is no text, no code point, no cluster, no line break and no font fallback. The
+- *Shaping.* There is no text, no code point, no cluster, no line break and no font fallback (the glue that turns a shaper's output into placements is "Placing shaped text" below). The
   input is a list of `GlyphPlacement`: which glyph (an `asset::GlyphKey`), where its pen origin is, and
   how large it is drawn. A shaping integration (#301) reads its own shaper's output and fills
   `GlyphPlacement` values; the shaper's glyph ids are `asset::GlyphId` values, which is all this part
@@ -669,10 +669,106 @@ The offscreen test measures this as the "edge spread" along one scan line over t
   `integration.asset_graphics.glyph_render`).
 - Real-hardware and Wayland verification: manual, recorded in "Real-hardware verification (#539)"; not done for AMD, Apple, mobile GPUs and the `--font` window path.
 
+## Placing shaped text (#301, part 3)
+
+`<terreate/integration/asset_graphics/shaped_placement.hpp>` is the glue between the output of a text shaper (`asset::ShapeResult`: glyphs
+in FONT UNITS, see "Text shaping contract (#301)" in [Asset](asset.md)) and the input of this page (`GlyphPlacement`: pixels). It is CPU only
+(no Vulkan, no Graphics include), has no hidden state and is the one place that turns font units into pixels for drawing:
+
+```cpp
+std::vector<ag::GlyphPlacement> placements;
+const ag::PlaceOptions options(ag::PenOrigin{20.0F, 100.0F}, /*em_pixels*/ 32.0F, color,
+                               ag::PenRounding::round_pen_to_pixel);
+auto placed = ag::placeShaped(shaped, fontSet, options, placements);   // appends
+// then, as for any placements: ag::buildGlyphInstances(index, placements, quad_options, instances)
+```
+
+`PlaceOptions` has no default for any member: the pen start (on the baseline, pixels, y down), the draw size `em_pixels` (the same for every
+font of the result in this version), the colour (copied unconverted) and the rounding.
+
+### The maths, exactly
+
+For a run whose face has `units_per_em` U, and an integer `v` of font units: `px(v) = double(v) * double(em_pixels) / double(U)` in binary64 (the
+formula of `asset::fontUnitsToPixels`, with the multiplication feeding a division so no fused multiply-add can change the value).
+
+- **Inside a run the pen is an exact `std::int64_t` count of font units**: 0 at the start of the run, plus each glyph's `x_advance` after it. Nothing
+  is ever accumulated in floating point, so a long line has no drift: 100000 advances of 1 unit at 1000 units per em and 16 px per em put the last
+  glyph at exactly the float nearest `99999 * 16 / 1000` (a running float sum of 0.016 drifts visibly there; the test asserts the difference).
+- **A glyph is drawn at** `x = run_x + px(pen) + px(x_offset)` and `y = origin_y + px(y_offset)`, each quantity converted ONCE from its font units
+  and the three added left to right in binary64, then rounded ONCE to float. Offsets are y DOWN, like every length of the contract (a
+  positive `y_offset` moves the glyph down) and do not move the pen.
+- **Across runs** the one number carried over is the pen as a PIXEL value: the first run has `run_x = origin_x`, and the next run's `run_x` is the
+  previous `run_x + px(total advance of the previous run)`, converted with the previous run's OWN `units_per_em`, in binary64. The next run then
+  counts its own pen from 0 in its own units. So two runs of 1000 and 2048 units per em each use their own em, and the rounding between runs is
+  one binary64 operation per run boundary, not one per glyph. The `y` of a run does not move (`y_advance` is 0 by contract).
+- The order of the output is the order of the runs and, inside a run, of the glyphs (visual order, left to right on the screen for both
+  directions). This function never reorders runs; a bidi stage would.
+
+### Rounding
+
+`PenRounding::none` keeps the exact position (use it for distance fields, which are drawn at any subpixel position).
+`PenRounding::round_pen_to_pixel` rounds the FINAL x and y of every glyph to the nearest integer pixel, HALF UP (`floor(v + 0.5)` in binary64: 2.5 is
+3, -0.5 is 0, -1.5 is -1), after the sum above. It is for a coverage atlas drawn at its baked size, whose texels must meet the pixels. Only the
+drawn position is rounded, never the pen: no error accumulates along a line, and the gap between two glyphs varies by at most one pixel as the
+rounding of their positions differs. The enumerators start at 1, so a zero value is `GlyphInstanceError::invalid_options`.
+
+### Identity and `.notdef`
+
+`GlyphPlacement::glyph` is `ShapedGlyph::glyph` UNCHANGED: the key of the face that supplied the glyph. A glyph shaped with a fallback face has the
+fallback's `FontId`, which is the key its bitmap has in the atlas, so the atlas and the renderer need no knowledge of fallback (this is the
+identity contract of #203, exercised by `integration.asset_graphics.shaped_freetype`). A glyph flagged `notdef` is placed like any other (its id is
+glyph 0 of the face the shaper used, normally the requested face): whether it is drawn is the `MissingGlyphPolicy` of `buildGlyphInstances` and
+whether the atlas holds glyph 0.
+
+### Errors and failure behaviour
+
+`placeShaped` APPENDS to `out`; on any failure `out` is exactly as it was (size and contents), and a `std::bad_alloc` propagates with `out`
+unchanged. It does not run `asset::validate(ShapeResult, ...)` (that needs the text and limits; `shapeText` already ran it) but checks what its
+arithmetic needs:
+
+| Error | When |
+| --- | --- |
+| `asset::TextShapeError::unknown_font` | a run's font is not a face of the set |
+| `asset::TextShapeError::invalid_run` | a run's units are 0 or differ from the face's, or its glyph range is outside the result |
+| `asset::TextShapeError::invalid_shape_result` | a glyph's font is not its run's font, `x_advance < 0`, or `y_advance != 0` |
+| `GlyphInstanceError::invalid_placement` | a non-finite origin or `em_pixels`, or `em_pixels <= 0` |
+| `GlyphInstanceError::invalid_options` | the rounding is not an enumerator |
+| `GlyphInstanceError::size_overflow` | a position that is not a finite float, or a pen that does not fit 64 bits |
+
+Glyphs that lie in no run are not placed. A run with no glyphs places nothing.
+
+### The FreeType binding, the consistency test and the example
+
+The glue knows nothing about FreeType. To shape with `SimpleShaper` over real fonts a `GlyphSourceView` is needed, and `FreetypeGlyphSource`
+(in `examples/text/text_shaped.hpp`) is the thin binding: one non-owning `FontRasterizer` per `FontId`, `glyphIndex` through
+`FontRasterizer::glyphIndex` and `glyphAdvance` through `FontRasterizer::metrics(...).advance_x` (font units, y down). It lives there and not in a
+library component because the dependency rules (`tests/cmake/include_boundary_rules.cmake`) forbid an Adapter to include another Adapter and
+Asset to include any, and an Integration may only use the public APIs of the components it connects (Asset and Graphics): an application (or an
+example) composes the Adapter with the shaper. The same class is reused by `integration.asset_graphics.shaped_freetype`, which with the TrueType and
+CFF fixture fonts (one with its `head.unitsPerEm` patched to 2048, so the two fonts have different units per em) shapes a string that needs the
+fallback, validates it, checks every glyph's key, glyph id and advance against `FontRasterizer`, compares `placeShaped` with hand-computed
+positions in both rounding modes, bakes an atlas through the adapter, and runs `buildGlyphInstances` with `MissingGlyphPolicy::error` (the whole
+chain succeeds and each quad is pen plus bearing). A FreeType rasterizer is for one thread at a time, so shaping with this source is
+single-threaded. `integration.asset_graphics.shaped_placement` tests the glue without FreeType (hand-built results with units per em 1000 and 2048,
+both rounding modes, the failures, 100000 glyphs, and a golden FNV-1a hash of the placement bytes, `0xb6c71a63276ab04e`, the same under the Nix and
+the Debian GCC).
+
+The example (`--font <file> [--font <fallback>] --text "<utf8>" [--em <px>]`, see [Examples](../examples.md)) draws a shaped string through this
+path with the same glyph renderer. **It is the SimpleShaper**: one glyph per code point, no kerning, no ligatures, no mark positioning, no
+bidirectional text and no complex scripts. A direction or script the shaper does not serve is rejected with a named error that the example
+prints (`--script Arab` gives `unsupported_script`; the CLI cannot ask for rtl); text of such a script that is declared as Latin is not detected and
+is drawn glyph by glyph. HarfBuzz is a later part of #301.
+
+### Not covered by part 3 of #301
+
+- Kerning, ligatures, bidi, line breaking, wrapping and alignment (the plan table in "Text shaping contract (#301)" in [Asset](asset.md) lists
+  the parts that remain), a different draw size per font, subpixel positioning of the atlas (the atlas is baked at whole pixels), vertical text.
+- A GPU draw of the shaped example on real hardware and on Wayland (manual; see the release verification).
+
 ## What is not covered
 
 - What parts 2, 3 and 4 leave out is listed in "Not covered by part 2", "Not covered by part 3" and "Not covered by part 4".
-- Shaping, bidirectional text, line layout and font fallback (#301 and the application).
+- Bidirectional text, line layout and complex-script shaping (the rest of #301 and the application); the SimpleShaper glue is "Placing shaped text".
 - Colour handling: the instance colour is not converted; `color_bgra` glyphs are indexed and placed like
   coverage glyphs, their pixel interpretation is the upload (part 2) and the shaders (part 3).
 - `GlyphInstanceError` has no `kind_mismatch`: the kind of every glyph is that of the atlas, and

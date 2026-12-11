@@ -116,6 +116,21 @@ was a relative 1.7e-3 on NVIDIA against 1e-2; llvmpipe was below 1e-5), the band
 (never PASS): record it. A device whose deviation exceeds a tolerance, or whose `band-peaks` differ clearly from the numbers
 above, is a finding (AMD, Intel, Apple and mobile GPUs are not measured).
 
+### 3d. Shaped text with a real font (#301, optional)
+
+An optional manual step, not part of any CTest (the gate uses the fixture fonts, there is no font file to depend on). It needs a build with the FreeType
+Adapter. Pick any TrueType or OpenType font that covers the characters, and, as a fallback, a second font that covers what the first does not, for example:
+
+```sh
+.build/default/examples/text/terreate_example_text --frames 90 --font /path/to/Serif.ttf --font /path/to/Symbols.ttf --text "Hello ✓ → Привет" --em 40
+```
+
+Expected: `example.text: content=shaped text from 2 font file(s) ...`, `frames=PASS presented=90`, no `validation` line. Without `--frames` look at the window: the string is
+drawn four times (distance field at 40 px and at 32 px, the coverage raster at 32 px and stretched to 40 px), each character from the first font that
+covers it, evenly advanced; a character no font covers is the first font's `.notdef` box. Note for the owner: this is the **SimpleShaper** (one
+glyph per code point: no kerning, no ligatures, no right-to-left or complex scripts; HarfBuzz is a later part of #301), so Arabic, Hebrew or Indic
+text is shown wrongly by design (`--script Arab` is refused by name). Record the fonts used and anything that looks wrong beyond that.
+
 ## 4. Interactive checks (not covered by any test)
 
 Run `terreate_example_triangle`, `terreate_example_textured_quad`, `terreate_example_text` and then `terreate_example_ibl` **without arguments** (they run until

@@ -34,7 +34,15 @@
 //   --require-validation  fail unless the validation layer is present and silent
 //   --require-resize      needs --resize-at; reports SKIP, never PASS, when the window system does
 //                         not resize the window
-//   --font <file>         (only with the FreeType Adapter) draw "Terreate" from a font file
+//   --font <file>         (only with the FreeType Adapter) draw "Terreate" from a font file; with
+//                         --text, up to two: the first is the requested font, the second its
+//                         fallback for the code points the first does not cover
+//   --text "<utf8>"       (needs --font) shape the string with SimpleShaper (one glyph per code
+//                         point: no kerning, ligatures, bidi or complex scripts; HarfBuzz is a
+//                         later part of #301) and draw it through placeShaped; text_shaped.hpp
+//   --em <px>             the draw size of --text (default 48)
+//   --script <tag>        the declared script of --text (default Latn); a script SimpleShaper
+//                         does not serve is rejected with a named error (unsupported_script)
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
@@ -61,6 +69,7 @@
 #include "text_scene.hpp"
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
 #include "text_font.hpp"
+#include "text_shaped.hpp"
 #endif
 
 #define GLFW_INCLUDE_NONE
@@ -70,6 +79,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -96,7 +106,14 @@ struct Options {
   bool require_resize = false;
   std::optional<std::size_t> frames{};
   std::optional<std::size_t> resize_at{};
-  std::optional<std::string> font{};
+  /// `--font <file>`, once or twice (the second is the fallback font of `--text`).
+  std::vector<std::string> fonts{};
+  /// `--text "<utf8>"`: shape this string (needs `--font`).
+  std::optional<std::string> text{};
+  /// `--em <px>`: the draw size of the shaped text.
+  float em = 48.0F;
+  /// `--script <tag>`: the declared script of `--text`, an ISO 15924 code (default `Latn`).
+  std::string script = "Latn";
 };
 
 int fail(const char *what) {
@@ -210,13 +227,36 @@ bool parseOptions(int argc, char **argv, Options &options) {
       options.require_resize = true;
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
     } else if (argument == "--font") {
+      if (i + 1 >= argc || options.fonts.size() >= 2)
+        return false;
+      options.fonts.emplace_back(argv[++i]);
+    } else if (argument == "--text") {
       if (i + 1 >= argc)
         return false;
-      options.font = argv[++i];
+      options.text = argv[++i];
+    } else if (argument == "--em") {
+      if (i + 1 >= argc)
+        return false;
+      char *end = nullptr;
+      const float value = std::strtof(argv[++i], &end);
+      if (end == argv[i] || *end != '\0' || !std::isfinite(value) || !(value > 0.0F))
+        return false;
+      options.em = value;
+    } else if (argument == "--script") {
+      if (i + 1 >= argc)
+        return false;
+      options.script = argv[++i];
 #endif
     } else {
       return false;
     }
+  }
+  // --text is shaped from the fonts, so it needs at least one.
+  if (options.text && options.fonts.empty()) {
+    std::fputs("example.text: --text needs --font <file> (the hand-built shapes have no character "
+               "map)\n",
+               stderr);
+    return false;
   }
   // Requiring a resize needs one to be asked for.
   if (options.require_resize && !options.resize_at)
@@ -227,20 +267,56 @@ bool parseOptions(int argc, char **argv, Options &options) {
   return true;
 }
 
+#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
+terreate::Result<std::vector<char>> readFile(const std::string &path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file)
+    return std::unexpected(terreate::Error(
+        std::make_error_code(std::errc::no_such_file_or_directory), "open the font file " + path));
+  return std::vector<char>((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+}
+
+// `--text`: the string shaped over the font files (the first requested, the second a fallback).
+terreate::Result<text_example::SceneContent> shapedFromFiles(const Options &options) {
+  std::vector<std::vector<char>> raw;
+  std::vector<text_example::FontFile> files;
+  for (const std::string &path : options.fonts) {
+    auto bytes = readFile(path);
+    if (!bytes)
+      return std::unexpected(bytes.error());
+    raw.push_back(std::move(*bytes));
+  }
+  for (std::size_t i = 0; i < raw.size(); ++i)
+    files.push_back({std::as_bytes(std::span{raw[i]}), options.fonts[i]});
+  const auto script = terreate::asset::makeScriptTag(options.script);
+  if (!script)
+    return std::unexpected(script.error());
+  text_example::Shaping shaping;
+  if (auto opened = text_example::openShaping(files, shaping); !opened)
+    return std::unexpected(opened.error());
+  return text_example::shapedContent(shaping, *options.text, *script, options.em,
+                                     options.fonts.front());
+}
+#endif
+
 // What the scene draws: the hand-built shapes, or the glyphs of a font file (with the FreeType
-// Adapter only). Nothing here touches the GPU.
+// Adapter only), or a shaped `--text`. Nothing here touches the GPU.
 terreate::Result<text_example::SceneContent> loadContent(const Options &options) {
-  if (!options.font)
+  if (options.fonts.empty())
     return text_example::handBuiltContent();
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
-  std::ifstream file(*options.font, std::ios::binary);
-  if (!file)
+  if (options.text)
+    return shapedFromFiles(options);
+  if (options.fonts.size() > 1)
     return std::unexpected(
-        terreate::Error(std::make_error_code(std::errc::no_such_file_or_directory),
-                        "open the font file " + *options.font));
-  std::vector<char> raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  const auto bytes = std::as_bytes(std::span{raw});
-  return text_example::fontContent(bytes, *options.font, font_text);
+        terreate::Error(std::make_error_code(std::errc::invalid_argument),
+                        "a second --font is the fallback of --text; without --text it is unused"));
+  auto raw = readFile(options.fonts.front());
+  if (!raw)
+    return std::unexpected(raw.error());
+  const auto bytes = std::as_bytes(std::span{*raw});
+  return text_example::fontContent(bytes, options.fonts.front(), font_text);
 #else
   return std::unexpected(
       terreate::Error(std::make_error_code(std::errc::function_not_supported), "--font"));
@@ -896,7 +972,8 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "usage: terreate_example_text [--frames N] [--resize-at K] "
                          "[--require-validation] [--require-resize]"
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
-                         " [--font <file>]"
+                         " [--font <file> [--font <fallback>]] [--text <utf8>] [--em <px>]"
+                         " [--script <tag>]"
 #endif
                          "   (K must be smaller than N)\n");
     return EXIT_FAILURE;

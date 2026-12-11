@@ -10,7 +10,17 @@ of the code is "Drawing text with a baked atlas" in
 terreate_example_text                      # run until the window is closed
 terreate_example_text --frames 90 --resize-at 30 --require-validation --require-resize
 terreate_example_text --font /path/to/Font.ttf   # only when built with the FreeType Adapter
+terreate_example_text --font /path/to/Font.ttf --font /path/to/Fallback.ttf --text "Hello ✓" --em 40
 ```
+
+`--text "<utf8>"` (needs `--font`; `--em <px>`, default 48, is its size; `--script <tag>` declares its script, default `Latn`)
+shapes the string with `shapeText` (the `SimpleShaper` over a FreeType-backed `GlyphSourceView`, `selectFallbackByCoverage` over the loaded fonts:
+the first `--font` is the requested font, the second is the fallback for the code points the first does not cover) and draws it through
+`placeShaped` and the glyph renderer, in four lines (distance field at `--em` and at 32 px, coverage raster at 32 px and stretched to `--em`).
+Without `--font`, `--text` is refused: the hand-built shapes have no character map. **This is the SimpleShaper**: one glyph per code
+point, no kerning, no ligatures, no right-to-left text, no complex scripts (Arabic, Indic). A script it does not serve is refused by a named
+error that is printed (`--script Arab`: `unsupported_script`); text of such a script declared as `Latn` is drawn glyph by glyph, wrongly.
+HarfBuzz is a later part of #301. `--em` and `--script` are ignored without `--text`.
 
 The scripted form is the CTest `example.text` (SKIP, never PASS, without a window system or when
 the window system does not resize the window; see `examples/triangle`). The same scene is drawn
@@ -42,6 +52,7 @@ glyph placements.
 | `text_scene.hpp` | the GPU scene without a window: atlas upload, pipelines, static and dynamic draws |
 | `text_content.hpp` | the hand-built atlases, the lines and their placements (no Vulkan) |
 | `text_font.hpp` | the optional `--font` path (FreeType Adapter only) |
+| `text_shaped.hpp` | the optional `--text` path (FreeType Adapter only): `FreetypeGlyphSource` (the FreeType `GlyphSourceView`), `shapeWith`, `shapedContent` |
 
 The examples are not installed. Output lines follow the other examples: `example.text: device=...`,
 `glyphs=<count> atlases=<n> kinds=<list>`, the `paths` line, and `example.text: frames=PASS presented=N`.

@@ -61,6 +61,9 @@ struct TextRow {
   /// `exact` needs a coverage raster of this size; `scale` stretches the one raster (blurry).
   ag::CoverageScalePolicy scale = ag::CoverageScalePolicy::exact;
   bool pixel_snap = false;
+  /// Placements made by a shaper glue (`placeShaped`, text_shaped.hpp). When present,
+  /// `rowPlacements` returns them as they are and `glyphs`, `x` and `y` are only informative.
+  std::optional<std::vector<ag::GlyphPlacement>> placed{};
 };
 
 /// The line that changes every frame: the frame number in binary, most significant bit first,
@@ -276,6 +279,8 @@ packShapes(std::span<const asset::GlyphBitmap> bitmaps, asset::GlyphRasterKind k
 /// The placements of one row: the glyphs left to right, each at the pen, the pen moving by the
 /// glyph's advance at the row's size. Plain arithmetic: this is the whole of the "layout".
 [[nodiscard]] inline std::vector<ag::GlyphPlacement> rowPlacements(const TextRow &row) {
+  if (row.placed)
+    return *row.placed;
   std::vector<ag::GlyphPlacement> placements;
   placements.reserve(row.glyphs.size());
   float pen = row.x;
