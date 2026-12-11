@@ -9,7 +9,7 @@ class GeometryErrorCategory final : public std::error_category {
 public:
   const char *name() const noexcept override { return "terreate.geometry"; }
   std::string message(int value) const override {
-    if (value < 1 || value > 10) {
+    if (value < 1 || value > 12) {
       return "unknown geometry error";
     }
     switch (static_cast<GeometryError>(value)) {
@@ -33,6 +33,10 @@ public:
       return "the matrix is not of the accepted class";
     case GeometryError::invalid_option:
       return "an argument selecting a layout or mode is invalid";
+    case GeometryError::output_too_small:
+      return "an output span is too small";
+    case GeometryError::degenerate_frustum:
+      return "the matrix does not describe a frustum";
     }
     return "unknown geometry error";
   }

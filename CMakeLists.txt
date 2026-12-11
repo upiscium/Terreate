@@ -1765,9 +1765,25 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "geometry\\.bounds: bounds=PASS"
       FAIL_REGULAR_EXPRESSION "geometry\\.bounds: (assertion=FAIL|.*BLOCKED)")
 
+    # #327: frustum extraction, tri-state classification and batch culling (CPU-only; compiled
+    # with -ffp-contract=off like the library, the golden hash of geometry.cull depends on it).
+    foreach(_terreate_geometry_cull_test IN ITEMS frustum cull)
+      add_executable(terreate_geometry_${_terreate_geometry_cull_test}_tests
+        tests/test_geometry_${_terreate_geometry_cull_test}.cpp)
+      target_link_libraries(terreate_geometry_${_terreate_geometry_cull_test}_tests PRIVATE Terreate::Geometry)
+      target_compile_options(terreate_geometry_${_terreate_geometry_cull_test}_tests PRIVATE
+        "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+      terreate_configure_target(terreate_geometry_${_terreate_geometry_cull_test}_tests)
+      add_test(NAME geometry.${_terreate_geometry_cull_test}
+        COMMAND terreate_geometry_${_terreate_geometry_cull_test}_tests)
+      set_tests_properties(geometry.${_terreate_geometry_cull_test} PROPERTIES
+        PASS_REGULAR_EXPRESSION "geometry\\.${_terreate_geometry_cull_test}: ${_terreate_geometry_cull_test}=PASS"
+        FAIL_REGULAR_EXPRESSION "geometry\\.${_terreate_geometry_cull_test}: (assertion=FAIL|.*BLOCKED)")
+    endforeach()
+
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_geometry_header_sources "")
-    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection)
+    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull)
       set(_terreate_geometry_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_geometry_header_source}"
@@ -2526,6 +2542,8 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       # renderer, #344). Without it the other examples are unchanged.
       if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
         add_subdirectory(examples/text)
+        # The IBL example samples an uploaded IblData (#290): the same Integration.
+        add_subdirectory(examples/ibl)
       endif()
     endif()
   endif()
@@ -2852,6 +2870,24 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         "integration\\.asset_graphics\\.ibl_upload: ibl_upload=SKIP"
       FAIL_REGULAR_EXPRESSION
         "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #290 part 5: the scene of examples/ibl (a procedural sky through buildIblData, uploaded with
+    # uploadIblBlocking, sampled by the example's own shader) drawn offscreen into a float image
+    # with the example's own headers on every usable device and compared with CPU expectations of
+    # the sampling contract. The example needs a window system; this is what runs its IBL code in
+    # the gate. The include directory is the example's (the test includes it by file name).
+    add_executable(terreate_example_ibl_scene_tests tests/test_example_ibl_scene.cpp)
+    target_link_libraries(terreate_example_ibl_scene_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    target_include_directories(terreate_example_ibl_scene_tests PRIVATE
+      "${PROJECT_SOURCE_DIR}/examples/ibl")
+    terreate_configure_target(terreate_example_ibl_scene_tests)
+    add_test(NAME example.ibl_scene COMMAND terreate_example_ibl_scene_tests)
+    set_tests_properties(example.ibl_scene PROPERTIES
+      PASS_REGULAR_EXPRESSION "example\\.ibl_scene: ibl_scene=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION "example\\.ibl_scene: ibl_scene=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "example\\.ibl_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
     # #344 part 3: the baseline glyph shaders (offline SPIR-V) and the description and draw helpers.
     # The shaders test is CPU only (every blob validated and pinned by a golden hash, the
