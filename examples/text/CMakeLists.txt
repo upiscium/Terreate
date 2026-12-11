@@ -4,7 +4,8 @@
 # (TERREATE_BUILD_EXAMPLES) and the Asset-Graphics Integration (the glyph renderer); not
 # installed. The scene (text_content.hpp, text_scene.hpp) is also drawn offscreen by the CTest
 # example.text_scene (tests/test_example_text_scene.cpp).
-add_executable(terreate_example_text main.cpp text_content.hpp text_scene.hpp text_font.hpp)
+add_executable(terreate_example_text main.cpp text_content.hpp text_scene.hpp text_font.hpp
+  text_shaped.hpp)
 target_link_libraries(terreate_example_text PRIVATE
   Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
 target_include_directories(terreate_example_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

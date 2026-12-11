@@ -2777,7 +2777,35 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(integration.asset_graphics.glyph_instances PROPERTIES
       PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.glyph_instances: glyph_instances=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+    # #301 part 3: placeShaped (ShapeResult in font units -> GlyphPlacement in pixels), CPU only.
+    add_executable(terreate_integration_asset_graphics_shaped_placement_tests
+      tests/test_integration_asset_graphics_shaped_placement.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_shaped_placement_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_shaped_placement_tests)
+    add_test(NAME integration.asset_graphics.shaped_placement
+      COMMAND terreate_integration_asset_graphics_shaped_placement_tests)
+    set_tests_properties(integration.asset_graphics.shaped_placement PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.shaped_placement: shaped_placement=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
     if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+      # #301 part 3: shapeText (SimpleShaper over FreeType) -> placeShaped -> glyph instances, with
+      # the fixture fonts. The FreeType GlyphSourceView is the one of examples/text.
+      add_executable(terreate_integration_asset_graphics_shaped_freetype_tests
+        tests/test_integration_asset_graphics_shaped_freetype.cpp)
+      target_link_libraries(terreate_integration_asset_graphics_shaped_freetype_tests PRIVATE
+        Terreate::IntegrationAssetGraphics Terreate::AdapterAssetFreetype)
+      target_include_directories(terreate_integration_asset_graphics_shaped_freetype_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/text")
+      terreate_configure_target(terreate_integration_asset_graphics_shaped_freetype_tests)
+      add_test(NAME integration.asset_graphics.shaped_freetype
+        COMMAND terreate_integration_asset_graphics_shaped_freetype_tests)
+      set_tests_properties(integration.asset_graphics.shaped_freetype PROPERTIES
+        PASS_REGULAR_EXPRESSION
+          "integration\\.asset_graphics\\.shaped_freetype: shaped_freetype=PASS"
+        FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
       add_executable(terreate_integration_asset_graphics_glyph_freetype_tests
         tests/test_integration_asset_graphics_glyph_freetype.cpp)
       target_link_libraries(terreate_integration_asset_graphics_glyph_freetype_tests PRIVATE

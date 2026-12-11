@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -327,7 +327,7 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/glyph_index.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics glyph_index header")
     endif()
-    foreach(_glyph_upload_header IN ITEMS glyph_atlas_upload glyph_atlas_upload_convenience glyph_shaders glyph_render ibl_upload ibl_upload_convenience)
+    foreach(_glyph_upload_header IN ITEMS shaped_placement glyph_atlas_upload glyph_atlas_upload_convenience glyph_shaders glyph_render ibl_upload ibl_upload_convenience)
       if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/${_glyph_upload_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset-Graphics ${_glyph_upload_header} header")
       endif()
@@ -2741,6 +2741,7 @@ set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/image_upload_convenience.hpp>
+#include <terreate/integration/asset_graphics/shaped_placement.hpp>
 
 #include <terreate/asset/primitives.hpp>
 
@@ -2961,6 +2962,39 @@ int main() {
   auto *const submit_ibl = &ag::submitIblUpload;
   auto *const upload_ibl_blocking = &ag::uploadIblBlocking;
   if (submit_ibl == nullptr || upload_ibl_blocking == nullptr) return 29;
+  // #301 part 3: a shaped text becomes placements on the CPU (font units to pixels with the
+  // run's own units per em), and an unknown font is refused by name with the vector unchanged.
+  asset::FontSet shaped_fonts;
+  asset::FontFace shaped_face;
+  shaped_face.id = asset::FontId{1};
+  shaped_face.units = asset::FontUnits{1000};
+  shaped_face.glyph_count = 8;
+  shaped_fonts.faces.push_back(shaped_face);
+  asset::ShapeResult shaped_text;
+  asset::ShapedGlyph shaped_glyph;
+  shaped_glyph.glyph = {asset::FontId{1}, asset::GlyphId{3}};
+  shaped_glyph.x_advance = 500;
+  shaped_text.glyphs = {shaped_glyph, shaped_glyph};
+  asset::ShapedRun shaped_run;
+  shaped_run.font = asset::FontId{1};
+  shaped_run.units = asset::FontUnits{1000};
+  shaped_run.glyph_end = 2;
+  shaped_run.text_end = 2;
+  shaped_text.runs = {shaped_run};
+  std::vector<ag::GlyphPlacement> shaped_placements;
+  const ag::PlaceOptions place_options(ag::PenOrigin{4.0F, 20.0F}, 20.0F, {1, 2, 3, 4},
+                                       ag::PenRounding::none);
+  const auto placed_text =
+      ag::placeShaped(shaped_text, shaped_fonts, place_options, shaped_placements);
+  if (!placed_text || shaped_placements.size() != 2 || shaped_placements[0].x != 4.0F ||
+      shaped_placements[1].x != 14.0F || shaped_placements[1].y != 20.0F ||
+      shaped_placements[1].glyph != shaped_glyph.glyph)
+    return 30;
+  shaped_text.runs[0].font = asset::FontId{9};
+  const auto unknown_font = ag::placeShaped(shaped_text, shaped_fonts, place_options, shaped_placements);
+  if (unknown_font || shaped_placements.size() != 2 ||
+      unknown_font.error().code() != asset::make_error_code(asset::TextShapeError::unknown_font))
+    return 31;
   std::puts("package.asset_graphics: plan=PASS");
   return 0;
 }

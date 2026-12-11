@@ -2292,10 +2292,10 @@ parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, valu
 | --- | --- | --- |
 | 1 (implemented) | the contract: types, UTF-8, validation, clusters, measurement | Asset |
 | 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset (implemented, [below](#itemization-the-shaper-view-and-the-simple-shaper-part-2)) |
-| 3 | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics |
-| 4 | line wrapping and alignment helper | Asset |
-| 5 | HarfBuzz adapter | a new third-party dependency (separately approved) |
-| 6 | bidi and line-break (UAX #9, #14) adapters | separate Issues |
+| 3 (implemented) | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics ([Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)) |
+| 4 (remaining) | line wrapping and alignment helper | Asset |
+| 5 (remaining) | HarfBuzz adapter | a new third-party dependency (separately approved) |
+| 6 (remaining) | bidi and line-break (UAX #9, #14) adapters | separate Issues |
 
 ### Identity and units
 
@@ -2398,7 +2398,7 @@ The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+
 
 #### The glyph source and the simple shaper
 
-`GlyphSourceView` is the borrowed bundle through which a shaper without a font parser reads a font: an object with `Result<GlyphId> glyphIndex(FontId, char32_t)` (glyph 0 is `.notdef` for an unmapped code point) and `Result<std::int32_t> glyphAdvance(FontId, GlyphId)` (x advance in the font units of that face). It binds like the other views (a non-const lvalue; unbound functions fail with `glyph_source_not_bound`). Kerning is NOT part of this version: a pair-adjustment callable can be added later without changing these two. Part 3 binds it to FreeType in the Adapter integration; the tests use a fake table.
+`GlyphSourceView` is the borrowed bundle through which a shaper without a font parser reads a font: an object with `Result<GlyphId> glyphIndex(FontId, char32_t)` (glyph 0 is `.notdef` for an unmapped code point) and `Result<std::int32_t> glyphAdvance(FontId, GlyphId)` (x advance in the font units of that face). It binds like the other views (a non-const lvalue; unbound functions fail with `glyph_source_not_bound`). Kerning is NOT part of this version: a pair-adjustment callable can be added later without changing these two. Part 3 binds it to FreeType in `examples/text/text_shaped.hpp` (`FreetypeGlyphSource`, reused by the consistency test; no library component may do it, see the dependency rules); the part 2 tests use a fake table.
 
 `SimpleShaper` (the reference shaper, `ShaperView`-compatible) makes ONE glyph per code point of the run: `glyph = glyphIndex`, `x_advance = glyphAdvance`, `cluster` the code point's byte offset, no offsets, flag `notdef` for glyph 0. Control characters and zero-width code points go through the character map like any other (the font decides). It serves only `Direction::ltr` and the scripts `Latn`, `Cyrl`, `Grek`, `Zyyy` and `Zinh` and fails with `unsupported_direction` or `unsupported_script` for anything else (also when called directly), so it never returns silently wrong output. It has no ligatures, kerning, mark positioning (a combining mark is a glyph of its own drawn at the pen), default-ignorable removal or mirroring. A negative advance from the source is not repaired: the validation in `shapeText` rejects it.
 
@@ -2408,7 +2408,7 @@ The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+
 
 #### How the later parts plug in
 
-Part 3 (`placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`, binds a FreeType-backed `GlyphSourceView` for a consistency test against `SimpleShaper`, and drives `examples/text --text`; the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (HarfBuzz) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way.
+Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`; a FreeType-backed `GlyphSourceView` (in `examples/text`) is checked against `SimpleShaper` by `integration.asset_graphics.shaped_freetype`, and `examples/text --text` draws the chain (see [Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)); the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (HarfBuzz) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way.
 
 ### How other work plugs in
 

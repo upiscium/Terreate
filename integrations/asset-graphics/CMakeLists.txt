@@ -16,6 +16,7 @@ add_library(terreate_integration_asset_graphics STATIC
   src/mesh_upload_convenience.cpp
   src/image_upload_convenience.cpp
   src/glyph_instances.cpp
+  src/shaped_placement.cpp
   src/glyph_atlas_upload.cpp
   src/glyph_atlas_upload_convenience.cpp
   src/glyph_render.cpp
@@ -30,6 +31,7 @@ add_library(terreate_integration_asset_graphics STATIC
   include/terreate/integration/asset_graphics/image_upload_convenience.hpp
   include/terreate/integration/asset_graphics/glyph_placement.hpp
   include/terreate/integration/asset_graphics/glyph_index.hpp
+  include/terreate/integration/asset_graphics/shaped_placement.hpp
   include/terreate/integration/asset_graphics/glyph_atlas_upload.hpp
   include/terreate/integration/asset_graphics/glyph_atlas_upload_convenience.hpp
   include/terreate/integration/asset_graphics/glyph_shaders.hpp

@@ -17,7 +17,10 @@
 //     with the alpha of the line's colour over the grey; the pool serves ONE buffer for every
 //     frame;
 //   - with the FreeType Adapter: the fixture font through fontContent (msdf from the outlines,
-//     advances from the metrics) drawn by the same Scene, with ink in every line.
+//     advances from the metrics) drawn by the same Scene, with ink in every line;
+//   - with the FreeType Adapter, the SHAPED path (#301 part 3, `--text`): "ABFG" shaped over the
+//     TrueType fixture with the CFF fixture as fallback, placed by placeShaped and drawn by the
+//     same Scene; the first glyph's quad is where placeShaped puts it, checked by pixel columns.
 // The validation layer must be available and stay silent (tests/gpu_device_loop.hpp).
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_pool.hpp>
@@ -33,6 +36,7 @@
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
 #include "font_fixture_builder.hpp"
 #include "text_font.hpp"
+#include "text_shaped.hpp"
 #endif
 
 #include <algorithm>
@@ -46,6 +50,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -466,6 +471,112 @@ void fontCase(Rig &rig) {
   }
   rig.scene.reset();
 }
+
+/// The first glyph of a shaped line: a solid rectangle (the 'A' of the fixture) whose quad is where
+/// placeShaped put it. The quad is the pen plus the bearings of the atlas entry, as wide and tall
+/// as its content; the pixels just outside are the clear colour, the first and last inside are the
+/// line colour. The fixture's 'A' is 128..640 by 0..768 of 1024 units: 4 px right of the pen,
+/// 16 px wide and 24 px tall at 32 px per em.
+void checkFirstQuad(const Image &image, const te::TextRow &row,
+                    const terreate::integration::asset_graphics::GlyphPlacement &first,
+                    const te::SceneContent &content) {
+  const terreate::asset::GlyphKey key = first.glyph;
+  const terreate::asset::GlyphAtlasEntry *entry = nullptr;
+  for (const auto &candidate : content.coverage.entries) {
+    if (candidate.raster.glyph == key)
+      entry = &candidate;
+  }
+  if (!context.check(entry != nullptr, "the first glyph has an atlas entry"))
+    return;
+  context.check(entry->bearing_x_px == 4 && entry->bearing_y_px == -24 && entry->content.w == 16 &&
+                    entry->content.h == 24,
+                "the fixture 'A' is 16 x 24 px at 4 px from the pen at 32 px per em");
+  const auto left = static_cast<std::int64_t>(first.x) + entry->bearing_x_px;
+  const auto top = static_cast<std::int64_t>(first.y) + entry->bearing_y_px;
+  const auto right = left + static_cast<std::int64_t>(entry->content.w);
+  const auto bottom = top + static_cast<std::int64_t>(entry->content.h);
+  const auto pixel = [&](std::int64_t x, std::int64_t y) {
+    return image.at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+  };
+  const std::int64_t mid_x = (left + right) / 2;
+  const std::int64_t mid_y = (top + bottom) / 2;
+  const std::array<float, 4> clear{grey, grey, grey, 255.0F};
+  const std::array<float, 4> ink = opaque(row.color);
+  context.check(near(pixel(left - 1, mid_y), clear, 1.5F), "the column left of the quad is clear");
+  context.check(near(pixel(left, mid_y), ink, 1.5F), "the first column of the quad is the ink");
+  context.check(near(pixel(right - 1, mid_y), ink, 1.5F), "the last column of the quad is the ink");
+  context.check(near(pixel(right, mid_y), clear, 1.5F), "the column right of the quad is clear");
+  context.check(near(pixel(mid_x, top - 1), clear, 1.5F), "the row above the quad is clear");
+  context.check(near(pixel(mid_x, top), ink, 1.5F), "the first row of the quad is the ink");
+  context.check(near(pixel(mid_x, bottom - 1), ink, 1.5F), "the last row of the quad is the ink");
+  context.check(near(pixel(mid_x, bottom), clear, 1.5F), "the row below the quad is clear");
+}
+
+// The shaped path of the example (--text): "ABFG" shaped over the TrueType fixture (requested) with
+// the CFF fixture as the fallback for F and G (text_shaped.hpp), drawn by the same Scene. The
+// checks: the rows hold the placements of placeShaped as an independent call makes them; every
+// shaped line has ink; and the FIRST glyph of the exact coverage line (rounded pen) is a solid
+// quad whose pixel columns and rows are where placeShaped says: the pen x plus the 'A' bearing
+// (4 px at 32 px per em) for the width of the bitmap (16 px), 24 px tall above the baseline.
+void shapedCase(Rig &rig) {
+  namespace fx = terreate::tests::fontfixture;
+  namespace ag = terreate::integration::asset_graphics;
+  const fx::Bytes truetype = fx::build();
+  const fx::Bytes cff = fx::buildCff();
+  te::Shaping shaping;
+  const std::array<te::FontFile, 2> files{
+      {{fx::view(truetype), "fixture.ttf"}, {fx::view(cff), "fixture.otf"}}};
+  if (!context.succeeded(te::openShaping(files, shaping), "openShaping"))
+    return;
+  constexpr std::string_view text = "ABFG";
+  auto content = te::shapedContent(shaping, text, terreate::asset::kScriptLatn, 48.0F, "fixtures");
+  if (!context.succeeded(content, "shapedContent"))
+    return;
+  const auto shaped = te::shapeWith(shaping, text, terreate::asset::kScriptLatn);
+  if (!context.succeeded(shaped, "shapeWith"))
+    return;
+  // The exact coverage row: its placements are rounded to whole pixels (half up).
+  const te::TextRow *exact = nullptr;
+  for (const te::TextRow &row : content->rows) {
+    if (row.atlas == te::AtlasSlot::coverage && row.em_pixels == te::bake_em)
+      exact = &row;
+  }
+  if (!context.check(exact != nullptr && exact->placed && exact->placed->size() == 4,
+                     "the shaped content has an exact coverage row of four placements"))
+    return;
+  const std::vector<ag::GlyphPlacement> placed =
+      exact->placed.value_or(std::vector<ag::GlyphPlacement>{});
+  std::vector<ag::GlyphPlacement> expected;
+  const ag::PlaceOptions options(ag::PenOrigin{exact->x, exact->y}, te::bake_em, exact->color,
+                                 ag::PenRounding::round_pen_to_pixel);
+  if (!context.succeeded(ag::placeShaped(*shaped, shaping.set, options, expected), "placeShaped"))
+    return;
+  context.check(expected.size() == 4 && std::equal(expected.begin(), expected.end(), placed.begin(),
+                                                   [](const auto &a, const auto &b) {
+                                                     return a.glyph == b.glyph && a.x == b.x &&
+                                                            a.y == b.y &&
+                                                            a.em_pixels == b.em_pixels &&
+                                                            a.color == b.color;
+                                                   }),
+                "the example's placements are those of placeShaped");
+  context.check(expected[2].glyph.font == terreate::asset::FontId{2} &&
+                    expected[0].glyph.font == terreate::asset::FontId{1},
+                "F is drawn from the fallback font, A from the requested one");
+  const te::SceneContent saved = *content;
+  auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
+                                 std::move(*content), target_format);
+  if (!context.succeeded(scene, "Scene::create (shaped)"))
+    return;
+  rig.scene = std::make_unique<te::Scene>(std::move(*scene));
+  const auto image = renderFrame(rig, 1);
+  if (image) {
+    for (const te::TextRow &row : saved.rows)
+      checkInk(*image, row, rig.gpu.device_name);
+    checkFirstQuad(*image, *exact, placed.front(), saved);
+  }
+  rig.scene.reset();
+}
+
 #endif
 
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
@@ -482,6 +593,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   handBuiltCase(rig);
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
   fontCase(rig);
+  shapedCase(rig);
 #endif
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
