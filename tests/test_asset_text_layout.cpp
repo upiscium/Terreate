@@ -599,6 +599,36 @@ void breakListErrors() {
         "options are checked also for an empty result");
 }
 
+LayoutOptions manyLines(float width) {
+  return {width, TextAlignment::left, kEm, LineHeight::fromFonts(), OverflowPolicy::allow, 100000};
+}
+
+// A hang range that spans two runs, and inputs that would be quadratic if the sums were not cached.
+void hangAndScale() {
+  const ShapeResult across =
+      fx::build({fx::Part{1, "ab ", false}, fx::Part{2, " cd", false}}); // "ab  cd"
+  const Breaks across_breaks = breaksOf("ab  cd");
+  expectLines(layoutLines(across, across_breaks, fonts(), options(10.0F), defaultShapeLimits()),
+              {{0, 4, 10.0F}, {4, 6, 10.0F}}, "two spaces in two runs both hang");
+
+  ShapeLimits wide = defaultShapeLimits();
+  wide.max_runs = 8192;
+  std::vector<fx::Part> many;
+  for (int i = 0; i < 4000; ++i)
+    many.push_back(fx::Part{1, "a", false});
+  const auto runs = layoutLines(fx::build(many), {}, fonts(), manyLines(7.0F), wide);
+  check(runs.has_value() && runs->lines.size() == 4000 && runs->lines[3999].glyph_end == 4000,
+        "4000 runs without opportunities in a narrow width: one cluster per line");
+
+  const std::string word(2000, 'a');
+  const std::string text = word + std::string(3000, ' ');
+  const auto hang =
+      layoutLines(fx::build(text), breaksOf(text), fonts(), manyLines(5.0F), defaultShapeLimits());
+  check(hang.has_value() && hang->lines.size() == 2000 && hang->lines.back().glyph_end == 5000 &&
+            hang->lines.back().width_px == 5.0F,
+        "a long word then 3000 hanging spaces: one letter per line, the spaces hang on the last");
+}
+
 // ---- The property test -----------------------------------------------------------------------
 
 // The reference: the same rules written the slow and plain way, to compare line ends with.
@@ -772,6 +802,7 @@ int main() {
   baselines();
   limitsAndErrors();
   breakListErrors();
+  hangAndScale();
   propertyTest();
   golden();
   if (failures != 0) {

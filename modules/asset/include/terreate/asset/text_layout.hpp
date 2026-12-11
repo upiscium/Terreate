@@ -215,12 +215,14 @@ struct TextLayout {
 ///    the logical order across runs is the run order. Nothing is reordered: a line with runs of
 ///    both directions is left as it is (a bidi stage later). A right to left run is ONE
 ///    UNBREAKABLE UNIT: optional breaks inside it, and emergency breaks, are not made; a
-///    mandatory break inside it is invalid_break_opportunity.
+///    mandatory break inside it is invalid_break_opportunity. Trailing spaces and terminators of
+///    an rtl run do not hang (they count toward the width).
 ///  - Candidates. A line may end after the last cluster or before a cluster where an
 ///    opportunity applies: opportunity offset == the `text_begin` of the cluster, or the
 ///    `text_begin` of the RUN for the first cluster of a run (the end of the text is
 ///    `text_end` of the last run). An opportunity that matches no such boundary (for example
-///    one inside a ligature cluster, or in a gap between the text ranges of runs) is IGNORED.
+///    one inside a ligature cluster, or in a gap between the text ranges of runs) is IGNORED, a
+///    mandatory one too: keep a line terminator in a cluster of its own.
 ///  - Greedy. A line starts at a cluster and ends at the LAST candidate whose width fits (width
 ///    <= max_width_px, an exact binary64 comparison, so a line whose width equals the maximum
 ///    fits and one that is wider by a single float step does not), but not beyond the first

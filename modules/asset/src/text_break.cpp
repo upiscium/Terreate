@@ -1,6 +1,7 @@
 #include <terreate/asset/text_layout.hpp>
 
 #include <cstddef>
+#include <limits>
 #include <new>
 #include <optional>
 #include <vector>
@@ -94,6 +95,8 @@ auto simpleBreakOpportunities(std::string_view text, Utf8Policy policy, const Sh
   Codepoints cps;
   if (auto decoded = decodeUtf8(text, policy, cps, limits); !decoded)
     return decoded;
+  if (text.size() > std::numeric_limits<std::uint32_t>::max())
+    return std::unexpected(Error{make_error_code(TextShapeError::text_too_long)});
   try {
     const auto text_end = static_cast<std::uint32_t>(text.size());
     for (std::size_t i = 1; i <= cps.size(); ++i) {

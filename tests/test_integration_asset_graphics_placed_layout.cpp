@@ -289,6 +289,10 @@ void failures_() {
   failsWith(shaped, bad, fonts(), ok, asset::TextShapeError::invalid_text_layout,
             "an infinite baseline");
 
+  asset::ShapeResult overlapping = shaped;
+  overlapping.runs.push_back(shaped.runs[0]); // a second run over the same glyphs
+  failsWith(overlapping, layout, fonts(), ok, asset::TextShapeError::invalid_run,
+            "runs that overlap");
   // A failure in the second line, after the first line was placed: nothing stays.
   asset::ShapeResult negative = shaped;
   negative.glyphs[4].x_advance = -1;

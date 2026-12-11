@@ -202,6 +202,14 @@ terreate::Result<void> checkLayout(const asset::ShapeResult &shaped,
     return std::unexpected(fail(asset::TextShapeError::invalid_text_layout, kLayoutOperation,
                                 "the layout's em_pixels is not finite and above 0"));
   std::size_t previous = 0;
+  std::size_t run_end = 0;
+  for (std::size_t r = 0; r < shaped.runs.size(); ++r) {
+    if (shaped.runs[r].glyph_begin < run_end ||
+        shaped.runs[r].glyph_begin > shaped.runs[r].glyph_end)
+      return std::unexpected(fail(asset::TextShapeError::invalid_run, kLayoutOperation,
+                                  "run " + std::to_string(r) + " overlaps the previous run"));
+    run_end = shaped.runs[r].glyph_end;
+  }
   for (std::size_t i = 0; i < layout.lines.size(); ++i) {
     const asset::TextLine &line = layout.lines[i];
     if (line.glyph_begin >= line.glyph_end || line.glyph_end > shaped.glyphs.size() ||

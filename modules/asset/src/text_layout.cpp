@@ -6,7 +6,6 @@
 #include <limits>
 #include <new>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace terreate::asset {
@@ -80,9 +79,7 @@ terreate::Result<void> checkBreaks(std::span<const BreakOpportunity> breaks,
   if (breaks.size() > limits.max_text_bytes)
     return fail(TextShapeError::limit_exceeded,
                 str(breaks.size()) + " breaks, above max_text_bytes " + str(limits.max_text_bytes));
-  std::uint32_t text_end = 0;
-  for (const ShapedRun &run : shaped.runs)
-    text_end = std::max(text_end, run.text_end);
+  const std::uint32_t text_end = shaped.runs.empty() ? 0 : shaped.runs.back().text_end;
   std::uint32_t previous = 0;
   for (std::size_t i = 0; i < breaks.size(); ++i) {
     const BreakOpportunity &b = breaks[i];
@@ -159,12 +156,6 @@ terreate::Result<std::vector<RunInfo>> makeRunInfos(const ShapeResult &shaped, c
   return infos;
 }
 
-// A half-open range of cluster indices.
-struct Span {
-  std::uint32_t begin = 0;
-  std::uint32_t end = 0;
-};
-
 // The outcome of the decision for one line.
 struct Decision {
   std::uint32_t end = 0; // one past the last cluster of the line
@@ -203,6 +194,11 @@ private:
   std::size_t line_run_ = 0;
   std::int64_t line_before_ = 0;
   std::vector<double> closed_{};
+  // A prefix sum of the cluster widths (each converted alone): only to REJECT or ACCEPT a width
+  // that is clearly far from the maximum without summing run segments; never a result.
+  std::vector<double> approx_{};
+  // The first cluster of the hang region before a boundary (cached; kNoBreak: not computed).
+  std::vector<std::uint32_t> hang_start_{};
   std::size_t closed_valid_ = 0;
 
   [[nodiscard]] std::uint32_t count() const noexcept {
@@ -223,7 +219,12 @@ private:
   void beginLine(std::uint32_t start);
   void ensureClosed(std::size_t run);
   [[nodiscard]] double widthTo(std::uint32_t end);
+  [[nodiscard]] std::uint32_t inkEnd(std::uint32_t end, const BreakOpportunity *opportunity);
+  [[nodiscard]] double approxWidth(std::uint32_t end) const noexcept;
+  [[nodiscard]] static double tolerance(double approx) noexcept;
+  [[nodiscard]] bool fitsAt(std::uint32_t end);
   [[nodiscard]] double inkWidth(std::uint32_t end, const BreakOpportunity *opportunity);
+  [[nodiscard]] double inkWidthBounded(std::uint32_t end, const BreakOpportunity *opportunity);
   [[nodiscard]] Decision decide();
   [[nodiscard]] Decision decideEmergency(std::uint32_t first_candidate);
   [[nodiscard]] std::uint32_t firstAllowedAfterStart() const noexcept;
@@ -279,6 +280,10 @@ void Layouter::prepare(std::vector<ShapedCluster> clusters, std::vector<RunInfo>
     runs_[clusters_[k].run].total_units = cumulative_[k];
   }
   closed_.assign(runs_.size() + 1, 0.0);
+  approx_.assign(clusters_.size() + 1, 0.0);
+  for (std::size_t k = 0; k < clusters_.size(); ++k)
+    approx_[k + 1] = approx_[k] + pixels(clusters_[k].advance_x, clusters_[k].run);
+  hang_start_.assign(clusters_.size() + 1, kNoBreak);
 }
 
 terreate::Result<void> Layouter::matchBreaks() {
@@ -341,14 +346,56 @@ bool Layouter::hangs(const ShapedCluster &cluster,
          cluster.text_end <= opportunity.text_offset;
 }
 
-// The width of the line [line_start_, end) without the clusters that hang at `opportunity`.
-double Layouter::inkWidth(std::uint32_t end, const BreakOpportunity *opportunity) {
-  std::uint32_t ink_end = end;
-  if (opportunity != nullptr) {
-    while (ink_end > line_start_ && hangs(clusters_[ink_end - 1], *opportunity))
-      --ink_end;
+// The end of the clusters that count for the line [line_start_, end) when it ends at
+// `opportunity`: the start of the hang region (computed once per boundary: hang ranges of
+// different opportunities do not overlap, so all walks together are linear), not before the line.
+std::uint32_t Layouter::inkEnd(std::uint32_t end, const BreakOpportunity *opportunity) {
+  if (opportunity == nullptr)
+    return end;
+  std::uint32_t &cached = hang_start_[end];
+  if (cached == kNoBreak) {
+    std::uint32_t first = end;
+    while (first > 0 && hangs(clusters_[first - 1], *opportunity))
+      --first;
+    cached = first;
   }
+  return std::max(cached, line_start_);
+}
+
+// The width of clusters [line_start_, end) from the prefix sums: within rounding error of the sum.
+double Layouter::approxWidth(std::uint32_t end) const noexcept {
+  return approx_[end] - approx_[line_start_];
+}
+
+// A bound on the rounding error of approxWidth (at most n additions of relative error 2^-53).
+double Layouter::tolerance(double approx) noexcept { return (approx * 1e-9) + 1e-9; }
+
+// Whether the width of [line_start_, end) is at most the maximum: exact, but the sum of run
+// segments is only made when the prefix sums cannot tell.
+bool Layouter::fitsAt(std::uint32_t end) {
+  const double tol = tolerance(approx_[end]);
+  const double approx = approxWidth(end);
+  if (approx > max_width_ + tol)
+    return false;
+  if (approx < max_width_ - tol)
+    return true;
+  return widthTo(end) <= max_width_;
+}
+
+// The exact width of the line [line_start_, end) without its hanging clusters.
+double Layouter::inkWidth(std::uint32_t end, const BreakOpportunity *opportunity) {
+  const std::uint32_t ink_end = inkEnd(end, opportunity);
   return ink_end == line_start_ ? 0.0 : widthTo(ink_end);
+}
+
+// As inkWidth, but infinity when the width is clearly above the maximum (no run segments summed).
+double Layouter::inkWidthBounded(std::uint32_t end, const BreakOpportunity *opportunity) {
+  const std::uint32_t ink_end = inkEnd(end, opportunity);
+  if (ink_end == line_start_)
+    return 0.0;
+  if (approxWidth(ink_end) > max_width_ + tolerance(approx_[ink_end]))
+    return std::numeric_limits<double>::infinity();
+  return widthTo(ink_end);
 }
 
 std::uint32_t Layouter::firstAllowedAfterStart() const noexcept {
@@ -363,7 +410,7 @@ Decision Layouter::decideEmergency(std::uint32_t first_candidate) {
   const std::uint32_t unit = firstAllowedAfterStart();
   Decision decision;
   decision.end = unit;
-  if (unit >= first_candidate || widthTo(unit) > max_width_) {
+  if (unit >= first_candidate || !fitsAt(unit)) {
     decision.width = inkWidth(unit, breakAt(unit));
     decision.overflow = true;
     return decision;
@@ -373,7 +420,7 @@ Decision Layouter::decideEmergency(std::uint32_t first_candidate) {
   std::uint32_t high = first_candidate - 1;
   while (low < high) {
     const std::uint32_t middle = low + ((high - low + 1) / 2);
-    if (widthTo(middle) <= max_width_)
+    if (fitsAt(middle))
       low = middle;
     else
       high = middle - 1;
@@ -391,7 +438,7 @@ Decision Layouter::decide() {
   std::uint32_t boundary = first_candidate;
   while (true) {
     const BreakOpportunity *opportunity = breakAt(boundary);
-    const double ink = inkWidth(boundary, opportunity);
+    const double ink = inkWidthBounded(boundary, opportunity);
     if (ink > max_width_)
       break;
     best.end = boundary;
