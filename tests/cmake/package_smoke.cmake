@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -280,7 +280,7 @@ function(terreate_package_configure_and_install name platform graphics)
     message(FATAL_ERROR "${name} install has Asset headers although Asset is not built")
   endif()
   if(_geometry)
-    foreach(_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection)
+    foreach(_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull)
       if(NOT EXISTS "${_prefix}/include/terreate/geometry/${_geometry_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Geometry ${_geometry_header} header")
       endif()
@@ -2508,6 +2508,8 @@ terreate_build_consumer(asset_only_runtime "${asset_only_PREFIX}" Asset
 terreate_package_configure_and_install(geometry_only OFF OFF OFF ON)
 set(_geometry_source [=[
 #include <terreate/geometry/bounds.hpp>
+#include <terreate/geometry/cull.hpp>
+#include <terreate/geometry/frustum.hpp>
 #include <terreate/geometry/geometry_error.hpp>
 #include <terreate/geometry/intersection.hpp>
 #include <terreate/geometry/matrix.hpp>
@@ -2516,6 +2518,8 @@ set(_geometry_source [=[
 #include <terreate/geometry/vector.hpp>
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 
 #if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
@@ -2562,6 +2566,28 @@ int main() {
   geometry::Mat4 singular{};
   const auto none = geometry::invert(singular);
   if (none || none.error().code() != geometry::make_error_code(geometry::GeometryError::singular_matrix)) return 16;
+  // Frustum and culling (#327): the installed symbols of frustum.hpp and cull.hpp.
+  geometry::Mat4 ortho{};
+  ortho[0] = 0.5F;   // x in [-2, 2]
+  ortho[5] = -1.0F;  // y in [-1, 1] (Vulkan: clip y points down)
+  ortho[10] = -0.25F; // depth 1..5, zero to one
+  ortho[14] = -0.25F;
+  ortho[15] = 1.0F;
+  const auto frustum = geometry::extractFrustum(
+      ortho, {.depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .normalize_planes = true});
+  if (!frustum || frustum->plane_count != 6 || !frustum->normalized) return 17;
+  if (frustum->planes[static_cast<std::size_t>(geometry::FrustumPlane::left)].d != 2.0F) return 18;
+  if (geometry::extractFrustum(ortho, geometry::FrustumOptions{})) return 19;
+  const std::array<geometry::Aabb, 2> boxes{geometry::Aabb{{-0.5F, -0.5F, -4.0F}, {0.5F, 0.5F, -2.0F}},
+                                            geometry::Aabb{{5.0F, 0.0F, -4.0F}, {6.0F, 1.0F, -2.0F}}};
+  if (geometry::classify(*frustum, boxes[0]) != geometry::Intersection::inside) return 20;
+  if (geometry::classify(*frustum, boxes[1]) != geometry::Intersection::outside) return 21;
+  std::array<std::uint32_t, 2> visible{};
+  const auto visible_count = geometry::cullAabbs(*frustum, boxes, visible);
+  if (!visible_count || *visible_count != 1 || visible[0] != 0) return 22;
+  std::array<std::uint32_t, 1> too_small{};
+  const auto refused = geometry::cullAabbs(*frustum, boxes, too_small);
+  if (refused || refused.error().code() != geometry::make_error_code(geometry::GeometryError::output_too_small)) return 23;
   std::puts("package.geometry: types=PASS");
   return 0;
 }

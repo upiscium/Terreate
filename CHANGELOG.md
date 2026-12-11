@@ -8,6 +8,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Added
 
+- **Geometry frustum and batch culling, part 3 of #326/#327/#328 (refs #326, #327)**: `<terreate/geometry/frustum.hpp>` adds `DepthRange` and
+  the all-required `FrustumOptions` (depth range, `reversed_z`, `normalize_planes`; a zero-initialised value is `invalid_option`),
+  `extractFrustum` (Gribb-Hartmann planes in the fixed order `left, right, y_min, y_max, near_plane, far_plane` named after the clip-space
+  bound because Vulkan clip y points down; `plane_count` 5 for an infinite far plane; the row table for the four depth/reversed
+  combinations is in `docs/architecture/geometry.md`), `frustumCorners` (near ring then far ring, for DebugDraw) and the inline tri-state
+  `classify` of `Aabb`, `Sphere` and `Obb` against a `Frustum` (touching is `intersecting`; conservative; no validation).
+  `<terreate/geometry/cull.hpp>` adds `cullAabbs`/`cullSpheres` (indices of the elements not `outside`, ascending, with a `(first, count)`
+  range overload, capacity of at least `count` required up front) and `classifyAabbs`/`classifySpheres` (tri-state per element); no
+  thread inside. `GeometryError` gains `output_too_small` and `degenerate_frustum` (appended). Tests: `geometry.frustum`,
+  `geometry.cull`. Not included: rays and picking, a BVH, structure-of-arrays batches.
+
 - **Image-based lighting example, part 5 of #290 (refs #290)**: `examples/ibl` (target `terreate_example_ibl`, built with
   `TERREATE_BUILD_EXAMPLES` and the Asset-Graphics Integration; not installed) builds a procedural HDR sky on the CPU, runs
   `buildIblData` with every option stated, uploads the result with `uploadIblBlocking` and samples it in a window with its own

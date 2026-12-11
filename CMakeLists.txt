@@ -1749,9 +1749,25 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "geometry\\.bounds: bounds=PASS"
       FAIL_REGULAR_EXPRESSION "geometry\\.bounds: (assertion=FAIL|.*BLOCKED)")
 
+    # #327: frustum extraction, tri-state classification and batch culling (CPU-only; compiled
+    # with -ffp-contract=off like the library, the golden hash of geometry.cull depends on it).
+    foreach(_terreate_geometry_cull_test IN ITEMS frustum cull)
+      add_executable(terreate_geometry_${_terreate_geometry_cull_test}_tests
+        tests/test_geometry_${_terreate_geometry_cull_test}.cpp)
+      target_link_libraries(terreate_geometry_${_terreate_geometry_cull_test}_tests PRIVATE Terreate::Geometry)
+      target_compile_options(terreate_geometry_${_terreate_geometry_cull_test}_tests PRIVATE
+        "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+      terreate_configure_target(terreate_geometry_${_terreate_geometry_cull_test}_tests)
+      add_test(NAME geometry.${_terreate_geometry_cull_test}
+        COMMAND terreate_geometry_${_terreate_geometry_cull_test}_tests)
+      set_tests_properties(geometry.${_terreate_geometry_cull_test} PROPERTIES
+        PASS_REGULAR_EXPRESSION "geometry\\.${_terreate_geometry_cull_test}: ${_terreate_geometry_cull_test}=PASS"
+        FAIL_REGULAR_EXPRESSION "geometry\\.${_terreate_geometry_cull_test}: (assertion=FAIL|.*BLOCKED)")
+    endforeach()
+
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_geometry_header_sources "")
-    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection)
+    foreach(_terreate_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull)
       set(_terreate_geometry_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/geometry_header_check/${_terreate_geometry_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_geometry_header_source}"
