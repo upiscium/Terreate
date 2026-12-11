@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -271,7 +271,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode text_shape ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode text_shape text_itemize text_shaper ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -2067,7 +2067,9 @@ set(_asset_source [=[
 #include <terreate/asset/model_data.hpp>
 #include <terreate/asset/primitives.hpp>
 #include <terreate/asset/resource_resolver.hpp>
+#include <terreate/asset/text_itemize.hpp>
 #include <terreate/asset/text_shape.hpp>
+#include <terreate/asset/text_shaper.hpp>
 
 #include <array>
 #include <cmath>
@@ -2084,6 +2086,22 @@ set(_asset_source [=[
 #if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
 #error "Asset must not expose Vulkan or GLFW"
 #endif
+
+// #301 (shaper): a fake glyph source and a fallback policy for the installed shapeText.
+struct ShapeSmokeSource {
+  terreate::Result<terreate::asset::GlyphId> glyphIndex(terreate::asset::FontId, char32_t cp) {
+    return terreate::asset::GlyphId{static_cast<std::uint32_t>(cp) - 0x60U};
+  }
+  terreate::Result<std::int32_t> glyphAdvance(terreate::asset::FontId, terreate::asset::GlyphId glyph) {
+    return static_cast<std::int32_t>(glyph.value) * 100;
+  }
+};
+struct ShapeSmokeSelector {
+  terreate::Result<terreate::asset::FontId> operator()(char32_t cp, terreate::asset::FontId requested,
+                                                       const terreate::asset::FontSet &set) {
+    return terreate::asset::selectFallbackByCoverage(cp, requested, set);
+  }
+};
 
 int main() {
   namespace asset = terreate::asset;
@@ -2496,6 +2514,28 @@ int main() {
   if (shape_bad || shape_bad.error().code() !=
                        asset::make_error_code(asset::TextShapeError::invalid_shape_result))
     return 135;
+  // #301 (shaper): an installed shapeText shapes "ab" with the SimpleShaper, an unbound shaper is
+  // named, and an empty selector is refused by itemizeFonts.
+  shape_set.faces[0].coverage.ranges = {{0x61, 0x62}};
+  ShapeSmokeSource shape_source;
+  ShapeSmokeSelector shape_selector;
+  asset::SimpleShaper simple{asset::GlyphSourceView::bind(shape_source)};
+  const auto shape_done =
+      asset::shapeText(shape_request, shape_set, asset::FallbackSelector::bind(shape_selector),
+                       asset::ShaperView::bind(simple), asset::SimpleShaper::capabilities(), shape_limits);
+  if (!shape_done || shape_done->glyphs.size() != 2 || shape_done->glyphs[1].x_advance != 200 ||
+      shape_done->glyphs[1].cluster != 1 || shape_done->runs.size() != 1)
+    return 136;
+  const auto shape_unbound =
+      asset::shapeText(shape_request, shape_set, asset::FallbackSelector::bind(shape_selector),
+                       asset::ShaperView{}, asset::SimpleShaper::capabilities(), shape_limits);
+  if (shape_unbound ||
+      shape_unbound.error().code() != asset::make_error_code(asset::TextShapeError::shaper_not_bound))
+    return 137;
+  const auto shape_runs = asset::itemizeFonts(decoded, shape_set, asset::FontId{1},
+                                              asset::FallbackSelector{}, asset::MissingCoverage::notdef,
+                                              shape_limits);
+  if (shape_runs || !asset::isFontInheritingCodepoint(0x0301)) return 138;
   std::puts("package.asset: mesh=PASS");
   return 0;
 }

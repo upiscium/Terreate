@@ -44,6 +44,8 @@ public:
       return "a policy is not an enumerator";
     case TextShapeError::size_overflow:
       return "a computed value does not fit its type";
+    case TextShapeError::glyph_source_not_bound:
+      return "no glyph source is bound";
     }
     return "unknown text_shape error";
   }

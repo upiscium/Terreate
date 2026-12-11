@@ -3,9 +3,10 @@
 
 // The text shaping CONTRACT of #301 (part 1): the data a shaper consumes and produces, the UTF-8
 // helpers, the cluster and measurement helpers, and the validation of all of it. CPU-only,
-// deterministic, no hidden state, no third-party include and no shaper: itemization with font
-// fallback, the simple built-in shaper, the glue to glyph placement, wrapping and the HarfBuzz
-// adapter are later parts (docs/architecture/asset.md, "Text shaping contract (#301)").
+// deterministic, no hidden state, no third-party include and no shaper. Itemization, the shaper
+// view and the simple shaper are part 2 (text_itemize.hpp, text_shaper.hpp); the glue to glyph
+// placement, wrapping and the HarfBuzz adapter are later parts (docs/architecture/asset.md, "Text
+// shaping contract (#301)").
 
 #include <array>
 #include <bit>
@@ -46,7 +47,7 @@ enum class TextShapeError : std::uint8_t {
   invalid_language,
   /// A ShapeFeature has an invalid tag or an invalid range.
   invalid_feature,
-  /// A shaper was used without a bound callable (reserved for the shaper view of a later part).
+  /// A ShaperView (text_shaper.hpp) was used without a bound callable.
   shaper_not_bound,
   /// A glyph, a cluster value, an advance or a flag of a ShapeResult breaks a documented rule, or
   /// a glyph belongs to no run.
@@ -56,6 +57,8 @@ enum class TextShapeError : std::uint8_t {
   /// A computed value does not fit its type or is not finite, or memory for a result could not
   /// be allocated (functions that allocate return this instead of throwing std::bad_alloc).
   size_overflow,
+  /// A GlyphSourceView (text_shaper.hpp) was used without a bound object.
+  glyph_source_not_bound,
 };
 
 /// The category of TextShapeError codes (name "terreate.asset.text_shape").
