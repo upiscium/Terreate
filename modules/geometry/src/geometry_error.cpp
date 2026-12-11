@@ -9,7 +9,7 @@ class GeometryErrorCategory final : public std::error_category {
 public:
   const char *name() const noexcept override { return "terreate.geometry"; }
   std::string message(int value) const override {
-    if (value < 1 || value > 12) {
+    if (value < 1 || value > 14) {
       return "unknown geometry error";
     }
     switch (static_cast<GeometryError>(value)) {
@@ -37,6 +37,10 @@ public:
       return "an output span is too small";
     case GeometryError::degenerate_frustum:
       return "the matrix does not describe a frustum";
+    case GeometryError::degenerate_ray:
+      return "the ray has no usable direction or parameter range";
+    case GeometryError::invalid_viewport:
+      return "the viewport has a non-positive or non-finite size";
     }
     return "unknown geometry error";
   }

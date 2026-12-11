@@ -46,6 +46,12 @@ enum class GeometryError : std::uint8_t {
   /// is neither a plane nor an infinite far plane; or `frustumCorners` meets a corner at
   /// infinity (`w = 0`).
   degenerate_frustum,
+  /// A ray has no usable direction or parameter range: a zero direction (`makeRay`,
+  /// `normalizedRay`, `transformRay`, `rayMesh`), or an unprojection that lands on a point at
+  /// infinity (`w = 0`) or outside the `float` range (`screenToRay`).
+  degenerate_ray,
+  /// A viewport has a non-positive or non-finite width or height (`screenToRay`).
+  invalid_viewport,
 };
 
 /// The category of GeometryError codes (name "terreate.geometry").

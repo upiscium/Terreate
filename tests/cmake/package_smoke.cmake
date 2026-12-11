@@ -104,7 +104,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -280,7 +280,7 @@ function(terreate_package_configure_and_install name platform graphics)
     message(FATAL_ERROR "${name} install has Asset headers although Asset is not built")
   endif()
   if(_geometry)
-    foreach(_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull)
+    foreach(_geometry_header IN ITEMS geometry_error vector matrix matrix_ops shapes bounds intersection frustum cull ray pick)
       if(NOT EXISTS "${_prefix}/include/terreate/geometry/${_geometry_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Geometry ${_geometry_header} header")
       endif()
@@ -2554,6 +2554,8 @@ set(_geometry_source [=[
 #include <terreate/geometry/intersection.hpp>
 #include <terreate/geometry/matrix.hpp>
 #include <terreate/geometry/matrix_ops.hpp>
+#include <terreate/geometry/pick.hpp>
+#include <terreate/geometry/ray.hpp>
 #include <terreate/geometry/shapes.hpp>
 #include <terreate/geometry/vector.hpp>
 
@@ -2628,6 +2630,20 @@ int main() {
   std::array<std::uint32_t, 1> too_small{};
   const auto refused = geometry::cullAabbs(*frustum, boxes, too_small);
   if (refused || refused.error().code() != geometry::make_error_code(geometry::GeometryError::output_too_small)) return 23;
+  const auto ray = geometry::makeRay({{0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, 0.0F, 100.0F});
+  if (!ray || geometry::makeRay({{0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, 0.0F, 1.0F})) return 24;
+  const auto slab = geometry::rayAabb(*ray, boxes[0]);
+  if (!slab || slab->t_near != 2.0F || slab->t_far != 4.0F) return 25;
+  const geometry::TriangleOptions triangle_options{geometry::CullMode::back, 1.0e-12};
+  const auto triangle_hit = geometry::rayTriangle(
+      *ray, {{-1.0F, -1.0F, -3.0F}, {1.0F, -1.0F, -3.0F}, {0.0F, 1.0F, -3.0F}}, triangle_options);
+  if (!triangle_hit || triangle_hit->t != 3.0F || !triangle_hit->front_face) return 26;
+  const std::array<geometry::PickTarget, 2> targets{geometry::PickTarget{7, boxes[1]}, geometry::PickTarget{9, boxes[0]}};
+  const auto picked = geometry::pickNearestAabb(*ray, targets);
+  if (!picked || picked->id != 9) return 27;
+  const auto screen_ray = geometry::screenToRay({0.0F, 0.0F, 100.0F, 100.0F}, {50.0F, 50.0F}, geometry::identity(),
+      {.depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false});
+  if (!screen_ray || screen_ray->direction != geometry::Vec3{0.0F, 0.0F, 1.0F}) return 28;
   std::puts("package.geometry: types=PASS");
   return 0;
 }
