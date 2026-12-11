@@ -9,6 +9,7 @@
 #include "text_layout_fixture.hpp"
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -259,10 +260,11 @@ void failures_() {
             ag::GlyphInstanceError::invalid_placement, "a NaN origin x");
   failsWith(shaped, layout, fonts(), placeOptions(0.0F, nan, ag::PenRounding::none),
             ag::GlyphInstanceError::invalid_placement, "a NaN origin y");
-  failsWith(shaped, layout, fonts(), placeOptions(0.0F, 0.0F, static_cast<ag::PenRounding>(0)),
+  failsWith(shaped, layout, fonts(),
+            placeOptions(0.0F, 0.0F, std::bit_cast<ag::PenRounding>(std::uint8_t{0})),
             ag::GlyphInstanceError::invalid_options, "a zero rounding");
   asset::FontSet missing;
-  missing.faces.push_back(fx::makeFace(2, 2048, 1024, -512, 0));
+  missing.faces.push_back(fx::makeFace({2, 2048, 1024, -512, 0}));
   failsWith(shaped, layout, missing, ok, asset::TextShapeError::unknown_font,
             "a face outside the set");
 

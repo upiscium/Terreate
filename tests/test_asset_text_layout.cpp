@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -165,8 +166,8 @@ void breaksMultibyteAndInvalid() {
   tiny.max_codepoints = 2;
   const auto many = simpleBreakOpportunities("ab cd", Utf8Policy::replace_fffd, tiny, out);
   check(hasCode(many, TextShapeError::limit_exceeded), "the code point limit");
-  const auto bad_policy =
-      simpleBreakOpportunities("a", static_cast<Utf8Policy>(0), defaultShapeLimits(), out);
+  const auto bad_policy = simpleBreakOpportunities("a", std::bit_cast<Utf8Policy>(std::uint8_t{0}),
+                                                   defaultShapeLimits(), out);
   check(hasCode(bad_policy, TextShapeError::invalid_policy), "a zero policy");
 }
 
@@ -288,7 +289,7 @@ void emergencyAndOverflow() {
 
   // 'a', a ligature 'fi' (one glyph, one cluster of two bytes, 15 px), 'b'.
   ShapeResult lig = fx::build("afib");
-  lig.glyphs = {fx::makeGlyph(1, 'a', 0), fx::makeGlyph(1, 'f', 1), fx::makeGlyph(1, 'b', 3)};
+  lig.glyphs = {fx::makeGlyph({1, 'a', 0}), fx::makeGlyph({1, 'f', 1}), fx::makeGlyph({1, 'b', 3})};
   lig.glyphs[1].x_advance = 1500;
   const Breaks inside_lig{opt(2, 2)}; // inside the ligature: ignored
   lig.runs[0].glyph_end = 3;
@@ -314,7 +315,7 @@ void emergencyAndOverflow() {
 void multiGlyphCluster() {
   ShapeResult result = fx::build("abc");
   // Cluster 1 ('b') has two glyphs (a base and a mark), 5 px each.
-  result.glyphs.insert(result.glyphs.begin() + 2, fx::makeGlyph(1, 'm', 1));
+  result.glyphs.insert(result.glyphs.begin() + 2, fx::makeGlyph({1, 'm', 1}));
   result.runs[0].glyph_end = 4;
   const Breaks none{};
   const auto layout = layoutLines(result, none, fonts(), options(12.0F), defaultShapeLimits());
@@ -533,20 +534,23 @@ void limitsAndErrors() {
                                               LineHeight::fromFonts(), OverflowPolicy::allow, 0)),
                 TextShapeError::invalid_layout_options),
         "max_lines 0");
-  check(hasCode(layoutText("a", LayoutOptions(10.0F, static_cast<TextAlignment>(0), kEm,
-                                              LineHeight::fromFonts(), OverflowPolicy::allow, 5)),
-                TextShapeError::invalid_layout_options),
+  check(hasCode(
+            layoutText("a", LayoutOptions(10.0F, std::bit_cast<TextAlignment>(std::uint8_t{0}), kEm,
+                                          LineHeight::fromFonts(), OverflowPolicy::allow, 5)),
+            TextShapeError::invalid_layout_options),
         "alignment 0");
   check(hasCode(
             layoutText("a", LayoutOptions(10.0F, TextAlignment::left, kEm, LineHeight::fromFonts(),
-                                          static_cast<OverflowPolicy>(0), 5)),
+                                          std::bit_cast<OverflowPolicy>(std::uint8_t{0}), 5)),
             TextShapeError::invalid_layout_options),
         "overflow 0");
-  check(hasCode(layoutText("a", LayoutOptions(10.0F, TextAlignment::left, kEm,
-                                              LineHeight{static_cast<LineHeightMode>(0), 5.0F},
-                                              OverflowPolicy::allow, 5)),
-                TextShapeError::invalid_layout_options),
-        "line height mode 0");
+  check(
+      hasCode(layoutText("a", LayoutOptions(
+                                  10.0F, TextAlignment::left, kEm,
+                                  LineHeight{std::bit_cast<LineHeightMode>(std::uint8_t{0}), 5.0F},
+                                  OverflowPolicy::allow, 5)),
+              TextShapeError::invalid_layout_options),
+      "line height mode 0");
 }
 
 void breakListErrors() {
@@ -567,9 +571,9 @@ void breakListErrors() {
         "hang_begin above the offset");
   check(hasCode(run({opt(2, 2), opt(4, 1)}), TextShapeError::invalid_break_opportunity),
         "hang_begin below the previous offset: hang ranges would overlap");
-  check(
-      hasCode(run({{3, static_cast<BreakKind>(0), 3}}), TextShapeError::invalid_break_opportunity),
-      "kind 0");
+  check(hasCode(run({{3, std::bit_cast<BreakKind>(std::uint8_t{0}), 3}}),
+                TextShapeError::invalid_break_opportunity),
+        "kind 0");
   ShapeLimits tiny = defaultShapeLimits();
   tiny.max_text_bytes = 1;
   check(hasCode(layoutLines(text, Breaks{opt(1, 1), opt(2, 2)}, fonts(), options(kNoWrap), tiny),
@@ -577,7 +581,7 @@ void breakListErrors() {
         "more breaks than max_text_bytes");
 
   FontSet missing;
-  missing.faces.push_back(fx::makeFace(2, 2048, 1024, -512, 0));
+  missing.faces.push_back(fx::makeFace({2, 2048, 1024, -512, 0}));
   check(hasCode(layoutLines(text, {}, missing, options(kNoWrap), defaultShapeLimits()),
                 TextShapeError::unknown_font),
         "a run's face is not in the set");
@@ -614,6 +618,7 @@ void hangAndScale() {
   ShapeLimits wide = defaultShapeLimits();
   wide.max_runs = 8192;
   std::vector<fx::Part> many;
+  many.reserve(4000);
   for (int i = 0; i < 4000; ++i)
     many.push_back(fx::Part{1, "a", false});
   const auto runs = layoutLines(fx::build(many), {}, fonts(), manyLines(7.0F), wide);
@@ -638,9 +643,14 @@ struct Reference {
   const std::vector<ShapedCluster> &clusters;
   double max_width;
 
-  double segmentWidth(std::size_t first, std::size_t last) const {
+  struct Cut {
+    std::size_t first;
+    std::size_t last;
+  };
+  double segmentWidth(const Cut &cut) const {
+    const std::size_t last = cut.last;
     double total = 0.0;
-    std::size_t k = first;
+    std::size_t k = cut.first;
     while (k < last) {
       const std::size_t run = clusters[k].run;
       std::int64_t units = 0;
@@ -664,13 +674,15 @@ struct Reference {
     }
     return nullptr;
   }
-  double ink(std::size_t s, std::size_t j) const {
+  double ink(const Cut &cut) const {
+    const std::size_t s = cut.first;
+    const std::size_t j = cut.last;
     const BreakOpportunity *b = breakAt(j);
     std::size_t end = j;
     while (b != nullptr && end > s && clusters[end - 1].text_begin >= b->hang_begin &&
            clusters[end - 1].text_end <= b->text_offset)
       --end;
-    return end == s ? 0.0 : segmentWidth(s, end);
+    return end == s ? 0.0 : segmentWidth({s, end});
   }
   // The end (exclusive cluster index) of the line that starts at cluster `s`.
   std::size_t lineEnd(std::size_t s) const {
@@ -682,7 +694,7 @@ struct Reference {
         continue;
       if (first_candidate == 0)
         first_candidate = j;
-      if (ink(s, j) > max_width)
+      if (ink({s, j}) > max_width)
         break;
       best = j;
       if (j == clusters.size() || b->kind == BreakKind::mandatory)
@@ -692,7 +704,7 @@ struct Reference {
       return best;
     std::size_t emergency = s + 1;
     for (std::size_t j = s + 1; j < first_candidate; ++j) {
-      if (segmentWidth(s, j) <= max_width)
+      if (segmentWidth({s, j}) <= max_width)
         emergency = j;
     }
     return emergency;

@@ -27,22 +27,29 @@
 namespace text_layout_fixture {
 namespace asset = terreate::asset;
 
-inline asset::FontFace makeFace(std::uint32_t id, std::uint16_t units, std::int32_t ascender,
-                                std::int32_t descender, std::int32_t gap) {
+struct FaceSpec {
+  std::uint32_t id;
+  std::uint16_t units;
+  std::int32_t ascender;
+  std::int32_t descender;
+  std::int32_t gap;
+};
+
+inline asset::FontFace makeFace(const FaceSpec &spec) {
   asset::FontFace face;
-  face.id = asset::FontId{id};
-  face.units = asset::FontUnits{units};
-  face.metrics.ascender = ascender;
-  face.metrics.descender = descender;
-  face.metrics.line_gap = gap;
+  face.id = asset::FontId{spec.id};
+  face.units = asset::FontUnits{spec.units};
+  face.metrics.ascender = spec.ascender;
+  face.metrics.descender = spec.descender;
+  face.metrics.line_gap = spec.gap;
   face.glyph_count = 256;
   return face;
 }
 
 inline asset::FontSet makeSet() {
   asset::FontSet set;
-  set.faces.push_back(makeFace(1, 1000, 800, -200, 100));
-  set.faces.push_back(makeFace(2, 2048, 1024, -512, 0));
+  set.faces.push_back(makeFace({1, 1000, 800, -200, 100}));
+  set.faces.push_back(makeFace({2, 2048, 1024, -512, 0}));
   return set;
 }
 
@@ -58,19 +65,22 @@ inline std::int32_t letterAdvance(std::uint32_t font) { return font == 1 ? 500 :
 inline std::int32_t spaceAdvance(std::uint32_t font) { return font == 1 ? 250 : 512; }
 inline std::int32_t terminatorAdvance(std::uint32_t font) { return font == 1 ? 600 : 1228; }
 
-inline std::int32_t advanceOf(std::uint32_t font, char c) {
-  if (c == ' ')
-    return spaceAdvance(font);
-  if (c == '\n' || c == '\r')
-    return terminatorAdvance(font);
-  return letterAdvance(font);
-}
+struct GlyphSpec {
+  std::uint32_t font;
+  char c;
+  std::uint32_t cluster;
+};
 
-inline asset::ShapedGlyph makeGlyph(std::uint32_t font, char c, std::uint32_t cluster) {
+inline asset::ShapedGlyph makeGlyph(const GlyphSpec &spec) {
   asset::ShapedGlyph glyph;
-  glyph.glyph = {asset::FontId{font}, asset::GlyphId{static_cast<std::uint32_t>(c)}};
-  glyph.x_advance = advanceOf(font, c);
-  glyph.cluster = cluster;
+  glyph.glyph = {asset::FontId{spec.font}, asset::GlyphId{static_cast<std::uint32_t>(spec.c)}};
+  if (spec.c == ' ')
+    glyph.x_advance = spaceAdvance(spec.font);
+  else if (spec.c == '\n' || spec.c == '\r')
+    glyph.x_advance = terminatorAdvance(spec.font);
+  else
+    glyph.x_advance = letterAdvance(spec.font);
+  glyph.cluster = spec.cluster;
   return glyph;
 }
 
@@ -90,7 +100,7 @@ inline asset::ShapeResult build(const std::vector<Part> &parts) {
     for (std::size_t i = 0; i < part.text.size(); ++i) {
       const std::size_t at = part.rtl ? part.text.size() - 1 - i : i;
       result.glyphs.push_back(
-          makeGlyph(part.font, part.text[at], text_offset + static_cast<std::uint32_t>(at)));
+          makeGlyph({part.font, part.text[at], text_offset + static_cast<std::uint32_t>(at)}));
     }
     run.glyph_end = static_cast<std::uint32_t>(result.glyphs.size());
     text_offset = run.text_end;
