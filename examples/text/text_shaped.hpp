@@ -16,8 +16,9 @@
 // positioning, no bidirectional text, no complex scripts (Arabic joining, Indic reordering). A
 // declared direction or script it does not serve is rejected with a named error
 // (`unsupported_direction`, `unsupported_script`); text of such a script that is declared as
-// Latin is NOT detected and is drawn glyph by glyph, wrongly. A HarfBuzz-backed shaper is a later
-// part of #301; it plugs into the same chain.
+// Latin is NOT detected and is drawn glyph by glyph, wrongly. The HarfBuzz Adapter (#301 part 5,
+// AdapterAssetHarfbuzz) is a ShaperView for the same chain; this example does not use it yet and
+// stays on SimpleShaper.
 #ifndef TERREATE_EXAMPLES_TEXT_TEXT_SHAPED_HPP
 #define TERREATE_EXAMPLES_TEXT_TEXT_SHAPED_HPP
 

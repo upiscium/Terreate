@@ -24,6 +24,7 @@ namespace each:
 | SPIR-V reflection Adapter | `terreate::adapter::graphics_spirv_reflect` | a SPIR-V binary (`graphics::SpirvBinary`) to plain `graphics::ShaderReflection` values: entry points, descriptor bindings, push constants, specialization constants, vertex inputs, and findings for what is ambiguous or not described |
 | shaderc Adapter | `terreate::adapter::graphics_shaderc` | GLSL and HLSL source text to SPIR-V behind Graphics' shader compiler contract (`graphics::ShaderCompilerView`), with structured diagnostics, an include hook and a choice of how a source error is returned |
 | FreeType Adapter | `terreate::adapter::asset_freetype` | Opens one TrueType/OpenType face from memory into an `asset::FontFace` (metrics, coverage, names), looks up glyphs, reads glyph metrics and rasterizes coverage bitmaps; FreeType is private and not bundled |
+| HarfBuzz Adapter | `terreate::adapter::asset_harfbuzz` | A `ShaperView` over HarfBuzz for `asset::shapeText`: kerning, ligatures, complex scripts and right-to-left runs; glyph ids match the FreeType Adapter's; HarfBuzz is private and not bundled |
 
 Use the *Namespaces* and *Files* tabs to navigate by component. Contracts and
 design notes are in the architecture documentation (see the repository's

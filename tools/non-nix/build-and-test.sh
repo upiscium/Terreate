@@ -93,6 +93,14 @@ if ! grep -q '^TERREATE_BUILD_ADAPTER_ASSET_FREETYPE:BOOL=ON$' "$build/CMakeCach
 fi
 echo "AdapterAssetFreetype: enabled"
 
+# The HarfBuzz Adapter (#301) needs HarfBuzz 13.2.1 or newer; Debian 13 has 10.2.0 and the image installs none,
+# so the Adapter is off here and its tests are not run (not an error: no HarfBuzz is supplied).
+if grep -q '^TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ:BOOL=ON$' "$build/CMakeCache.txt"; then
+  echo "AdapterAssetHarfbuzz: enabled"
+else
+  echo "AdapterAssetHarfbuzz: not built (no HarfBuzz >= 13.2.1; set TERREATE_HARFBUZZ_DIR to build it)"
+fi
+
 echo "== build"
 cmake --build "$build" -j "$jobs"
 

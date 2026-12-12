@@ -729,6 +729,105 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE
   "Build the optional Terreate FreeType Adapter (opens TrueType/OpenType font faces from memory behind Asset's font contracts)"
   ${_terreate_adapter_asset_freetype_default})
+
+# The HarfBuzz Adapter (#301 part 5) shapes text behind Asset's ShaperView. Its backend is HarfBuzz
+# (MIT), a compiled library the Adapter links PRIVATELY (no public header includes a HarfBuzz
+# header, and the Adapter is the only component that owns it). HarfBuzz is NOT bundled and is found
+# by files like FreeType (never by find_package, whose package is not always installed): the headers
+# (include/harfbuzz/hb.h) and the SHARED library libharfbuzz. Where it comes from, in order: the
+# cache variable TERREATE_HARFBUZZ_DIR, the environment variable HARFBUZZ_DIR (the project devShell
+# sets it): the ROOT of an installation; then the standard search of the compiler and
+# CMAKE_PREFIX_PATH (Debian's /usr). The first one that is set decides; a set but unusable value is
+# an error when the Adapter is asked for, never a fall-through. A static libharfbuzz.a alone is
+# "not found" (its C++ runtime and optional dependencies would have to be linked by name).
+#
+# The version is read from the HB_VERSION_MAJOR/MINOR/MICRO macros of harfbuzz/hb-version.h. The
+# Adapter is built and tested with HarfBuzz 13.2.1 (nixpkgs), which is the minimum: older releases
+# were not run. Debian 13's 10.2.0 is therefore too old, and the Adapter is off there unless a
+# newer HarfBuzz is given with TERREATE_HARFBUZZ_DIR (docs/architecture/asset_harfbuzz.md). A
+# header that has no readable version is refused.
+set(TERREATE_HARFBUZZ_DIR "" CACHE PATH
+  "Root of a HarfBuzz installation: include/harfbuzz/hb.h and the shared library below lib (AdapterAssetHarfbuzz build input)")
+set(TERREATE_MINIMUM_HARFBUZZ_VERSION "13.2.1")
+set(_terreate_harfbuzz_include_dir "")
+set(_terreate_harfbuzz_library "")
+set(_terreate_harfbuzz_invalid_source "")
+set(_terreate_harfbuzz_root "")
+set(_terreate_harfbuzz_root_source "")
+set(_terreate_harfbuzz_version "")
+set(_terreate_harfbuzz_too_old FALSE)
+if(NOT "${TERREATE_HARFBUZZ_DIR}" STREQUAL "")
+  set(_terreate_harfbuzz_root_source "TERREATE_HARFBUZZ_DIR")
+  set(_terreate_harfbuzz_root "${TERREATE_HARFBUZZ_DIR}")
+elseif(DEFINED ENV{HARFBUZZ_DIR} AND NOT "$ENV{HARFBUZZ_DIR}" STREQUAL "")
+  set(_terreate_harfbuzz_root_source "HARFBUZZ_DIR")
+  set(_terreate_harfbuzz_root "$ENV{HARFBUZZ_DIR}")
+endif()
+if(NOT "${_terreate_harfbuzz_root}" STREQUAL "")
+  if(EXISTS "${_terreate_harfbuzz_root}/include/harfbuzz/hb.h")
+    set(_terreate_harfbuzz_include_dir "${_terreate_harfbuzz_root}/include/harfbuzz")
+    find_library(_terreate_harfbuzz_library_candidate NAMES harfbuzz
+      HINTS "${_terreate_harfbuzz_root}" PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+      NO_DEFAULT_PATH NO_CACHE)
+  else()
+    set(_terreate_harfbuzz_invalid_source "${_terreate_harfbuzz_root_source}")
+  endif()
+else()
+  find_path(_terreate_harfbuzz_include_dir_candidate NAMES hb.h
+    PATH_SUFFIXES harfbuzz NO_CACHE)
+  find_library(_terreate_harfbuzz_library_candidate NAMES harfbuzz NO_CACHE)
+  if(_terreate_harfbuzz_include_dir_candidate)
+    set(_terreate_harfbuzz_include_dir "${_terreate_harfbuzz_include_dir_candidate}")
+  endif()
+endif()
+if(_terreate_harfbuzz_library_candidate)
+  set(_terreate_harfbuzz_library "${_terreate_harfbuzz_library_candidate}")
+endif()
+if(_terreate_harfbuzz_library MATCHES "\\.a$")
+  set(_terreate_harfbuzz_library "")
+endif()
+if(NOT "${_terreate_harfbuzz_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_harfbuzz_library}" STREQUAL "")
+  set(_terreate_harfbuzz_parts "")
+  foreach(_terreate_harfbuzz_part IN ITEMS MAJOR MINOR MICRO)
+    set(_terreate_harfbuzz_part_value "")
+    if(EXISTS "${_terreate_harfbuzz_include_dir}/hb-version.h")
+      file(STRINGS "${_terreate_harfbuzz_include_dir}/hb-version.h"
+        _terreate_harfbuzz_part_lines REGEX "^#[ \t]*define[ \t]+HB_VERSION_${_terreate_harfbuzz_part}[ \t]+[0-9]+")
+      if(_terreate_harfbuzz_part_lines MATCHES "HB_VERSION_${_terreate_harfbuzz_part}[ \t]+([0-9]+)")
+        set(_terreate_harfbuzz_part_value "${CMAKE_MATCH_1}")
+      endif()
+    endif()
+    list(APPEND _terreate_harfbuzz_parts "${_terreate_harfbuzz_part_value}")
+  endforeach()
+  unset(_terreate_harfbuzz_part)
+  unset(_terreate_harfbuzz_part_value)
+  unset(_terreate_harfbuzz_part_lines)
+  if("" IN_LIST _terreate_harfbuzz_parts)
+    set(_terreate_harfbuzz_too_old TRUE)
+  else()
+    list(JOIN _terreate_harfbuzz_parts "." _terreate_harfbuzz_version)
+    if("${_terreate_harfbuzz_version}" VERSION_LESS "${TERREATE_MINIMUM_HARFBUZZ_VERSION}")
+      set(_terreate_harfbuzz_too_old TRUE)
+    endif()
+  endif()
+  unset(_terreate_harfbuzz_parts)
+endif()
+# On by default only when Asset is on and a sufficient HarfBuzz was found. Asking for it without
+# Asset, without HarfBuzz or with a too old one is a configure error below, never a silent
+# downgrade.
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_harfbuzz_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_harfbuzz_library}" STREQUAL "" AND NOT _terreate_harfbuzz_too_old)
+  set(_terreate_adapter_asset_harfbuzz_default ON)
+else()
+  set(_terreate_adapter_asset_harfbuzz_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_harfbuzz_too_old)
+    message(STATUS "AdapterAssetHarfbuzz is off by default: found HarfBuzz \"${_terreate_harfbuzz_version}\" is older than ${TERREATE_MINIMUM_HARFBUZZ_VERSION} or has no readable version (see TERREATE_HARFBUZZ_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ
+  "Build the optional Terreate HarfBuzz Adapter (a ShaperView over HarfBuzz for Asset's text shaping contract)"
+  ${_terreate_adapter_asset_harfbuzz_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -1450,6 +1549,46 @@ if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
     INTERFACE_INCLUDE_DIRECTORIES "${_terreate_freetype_include_dir}")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON requires "
+      "TERREATE_BUILD_ASSET=ON (the Adapter implements Asset's shaper contract). "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF")
+  endif()
+  if(NOT "${_terreate_harfbuzz_invalid_source}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON needs the root of a HarfBuzz installation "
+      "(include/harfbuzz/hb.h), but ${_terreate_harfbuzz_invalid_source} "
+      "(${_terreate_harfbuzz_root}) does not contain it. Fix it, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF")
+  endif()
+  if("${_terreate_harfbuzz_include_dir}" STREQUAL "" OR "${_terreate_harfbuzz_library}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON needs HarfBuzz (include/harfbuzz/hb.h and the "
+      "shared library libharfbuzz; a static libharfbuzz.a alone is not accepted), which was not "
+      "found (include directory: '${_terreate_harfbuzz_include_dir}', library: "
+      "'${_terreate_harfbuzz_library}'). Install it (Debian: libharfbuzz-dev), set "
+      "TERREATE_HARFBUZZ_DIR (or the environment variable HARFBUZZ_DIR) to its root, add its "
+      "prefix to CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF")
+  endif()
+  if(_terreate_harfbuzz_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON requires HarfBuzz "
+      "${TERREATE_MINIMUM_HARFBUZZ_VERSION} or newer, but the headers in "
+      "${_terreate_harfbuzz_include_dir}/harfbuzz have version '${_terreate_harfbuzz_version}' "
+      "(empty: no readable HB_VERSION_MAJOR/MINOR/MICRO): older releases are not supported. Point "
+      "TERREATE_HARFBUZZ_DIR (or HARFBUZZ_DIR) at a newer HarfBuzz, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF")
+  endif()
+  message(STATUS "HarfBuzz: ${_terreate_harfbuzz_library} (headers ${_terreate_harfbuzz_include_dir}; ${_terreate_harfbuzz_version}, >= ${TERREATE_MINIMUM_HARFBUZZ_VERSION})")
+  # The imported target the Adapter links PRIVATELY (see the FreeType one above).
+  add_library(terreate_harfbuzz_backend SHARED IMPORTED GLOBAL)
+  set_target_properties(terreate_harfbuzz_backend PROPERTIES
+    IMPORTED_LOCATION "${_terreate_harfbuzz_library}"
+    INTERFACE_INCLUDE_DIRECTORIES "${_terreate_harfbuzz_include_dir}")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -1512,6 +1651,9 @@ if(TERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
   add_subdirectory(adapters/asset-freetype)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+  add_subdirectory(adapters/asset-harfbuzz)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -2701,6 +2843,37 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_freetype_field: (assertion=FAIL|.*BLOCKED)")
   endif()
 
+  # #301 part 5: the HarfBuzz Adapter, a ShaperView over HarfBuzz, with the fixture fonts (a
+  # TrueType font, an OpenType/CFF font and a collection, plus small GPOS/GSUB/cmap tables added by
+  # the test). CPU-only and deterministic; the test links the Adapter alone: HarfBuzz is a private
+  # backend.
+  if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+    add_executable(terreate_adapter_asset_harfbuzz_tests
+      tests/test_adapter_asset_harfbuzz.cpp)
+    target_link_libraries(terreate_adapter_asset_harfbuzz_tests PRIVATE
+      Terreate::AdapterAssetHarfbuzz)
+    terreate_configure_target(terreate_adapter_asset_harfbuzz_tests)
+    add_test(NAME adapter.asset_harfbuzz COMMAND terreate_adapter_asset_harfbuzz_tests)
+    set_tests_properties(adapter.asset_harfbuzz PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_harfbuzz: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_harfbuzz: (assertion=FAIL|.*BLOCKED)")
+
+    # The glyph ids, advances and units of the HarfBuzz Adapter are those of the FreeType Adapter
+    # (needs both; the Adapters themselves do not depend on each other).
+    if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
+      add_executable(terreate_integration_asset_harfbuzz_freetype_tests
+        tests/test_integration_asset_harfbuzz_freetype.cpp)
+      target_link_libraries(terreate_integration_asset_harfbuzz_freetype_tests PRIVATE
+        Terreate::AdapterAssetHarfbuzz Terreate::AdapterAssetFreetype)
+      terreate_configure_target(terreate_integration_asset_harfbuzz_freetype_tests)
+      add_test(NAME integration.asset_harfbuzz_freetype
+        COMMAND terreate_integration_asset_harfbuzz_freetype_tests)
+      set_tests_properties(integration.asset_harfbuzz_freetype PROPERTIES
+        PASS_REGULAR_EXPRESSION "integration\\.asset_harfbuzz_freetype: identity=PASS"
+        FAIL_REGULAR_EXPRESSION "integration\\.asset_harfbuzz_freetype: (assertion=FAIL|.*BLOCKED)")
+    endif()
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -3264,6 +3437,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_FREETYPE_DIR=${_terreate_freetype_root}")
   endif()
+  # The HarfBuzz root only when it was named; a default search is repeated by the child configure.
+  if(NOT "${_terreate_harfbuzz_root}" STREQUAL "" AND NOT "${_terreate_harfbuzz_library}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_HARFBUZZ_DIR=${_terreate_harfbuzz_root}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -3410,6 +3588,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetFreetypeTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+    export(TARGETS terreate_adapter_asset_harfbuzz
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetHarfbuzzTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -3537,6 +3720,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
     install(EXPORT TerreateAdapterAssetFreetypeTargets
       FILE TerreateAdapterAssetFreetypeTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+    install(EXPORT TerreateAdapterAssetHarfbuzzTargets
+      FILE TerreateAdapterAssetHarfbuzzTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

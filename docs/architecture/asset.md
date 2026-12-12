@@ -2325,7 +2325,7 @@ parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, valu
 | 2 | `itemizeFonts` (split a text into runs by font fallback), `ShaperView` (a non-owning view of an application shaper, as `FallbackSelector`), `shapeText`, the simple shaper (one glyph per code point from an application-supplied glyph lookup, no ligatures or kerning), `GlyphSourceView` | Asset (implemented, [below](#itemization-the-shaper-view-and-the-simple-shaper-part-2)) |
 | 3 (implemented) | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics ([Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)) |
 | 4 (implemented) | `simpleBreakOpportunities`, `layoutLines`: a minimal line wrap and alignment helper, and `placeLayout` in the Asset-Graphics integration | Asset ([below](#line-wrapping-and-alignment-part-4)), Asset-Graphics ([Placing laid-out text](asset_graphics_glyph.md#placing-laid-out-text-301-part-4)) |
-| 5 (remaining) | HarfBuzz adapter | a new third-party dependency (separately approved) |
+| 5 (implemented) | `AdapterAssetHarfbuzz`: a `ShaperView` over HarfBuzz (kerning, ligatures, complex scripts, rtl in visual order) | a new third-party dependency (approved), the optional component [HarfBuzz Adapter](asset_harfbuzz.md) |
 | 6 (remaining) | bidi and line-break (UAX #9, #14) adapters | separate Issues |
 
 ### Identity and units
@@ -2425,7 +2425,7 @@ The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+
 
 `ShaperView` is a non-owning view of a callable `Result<void>(const TextRun &run, std::span<const DecodedCodepoint> codepoints, const RunShapeHints &hints, ShapedRunOut &out)`, bound like `FallbackSelector` (`ShaperView::bind(object)` takes a non-const lvalue: a temporary or a const object does not compile; an unbound view fails with `TextShapeError::shaper_not_bound`). `codepoints` is the WHOLE decoded text (context), the run is `codepoints[run.cp_begin, run.cp_end)`. `RunShapeHints` holds the request's direction, script, language (`std::string_view`) and ALL features (their byte ranges refer to the original text). The shaper APPENDS glyphs to `out.glyphs` in the visual order of the contract with `cluster` values that are original byte offsets and keys of `run.font`; the framework fills the `ShapedRun` (font, the face's units, direction, script, `bidi_level` 0 for ltr and 1 for rtl, text and glyph ranges). A shaper's own error is returned unchanged.
 
-`ShaperCapabilities { kerning, ligatures, complex_scripts, bidi, script_itemize }` is reported by the shaper object (`SimpleShaper::capabilities()` is all false; HarfBuzz will report true) and handed to `shapeText`. Two of the flags GATE: `Direction::rtl` needs `bidi` (else `unsupported_direction`) and a script outside `isSimpleScript` (`Latn`, `Cyrl`, `Grek`, `Zyyy`, `Zinh`) needs `complex_scripts` (else `unsupported_script`); the gate runs before any decoding or shaping. `bidi` means "shapes rtl runs with decreasing clusters in visual order", NOT "runs UAX #9": one request is one direction. `kerning` and `ligatures` are informational (features are never rejected; a shaper without the feature ignores them), `script_itemize` is reserved.
+`ShaperCapabilities { kerning, ligatures, complex_scripts, bidi, script_itemize }` is reported by the shaper object (`SimpleShaper::capabilities()` is all false; the [HarfBuzz Adapter](asset_harfbuzz.md) reports `kerning`, `ligatures`, `complex_scripts` and `bidi` true) and handed to `shapeText`. Two of the flags GATE: `Direction::rtl` needs `bidi` (else `unsupported_direction`) and a script outside `isSimpleScript` (`Latn`, `Cyrl`, `Grek`, `Zyyy`, `Zinh`) needs `complex_scripts` (else `unsupported_script`); the gate runs before any decoding or shaping. `bidi` means "shapes rtl runs with decreasing clusters in visual order", NOT "runs UAX #9": one request is one direction. `kerning` and `ligatures` are informational (features are never rejected; a shaper without the feature ignores them), `script_itemize` is reserved.
 
 #### The glyph source and the simple shaper
 
@@ -2439,7 +2439,7 @@ The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+
 
 #### How the later parts plug in
 
-Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`; a FreeType-backed `GlyphSourceView` (in `examples/text`) is checked against `SimpleShaper` by `integration.asset_graphics.shaped_freetype`, and `examples/text --text` draws the chain (see [Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)); the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (HarfBuzz) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way.
+Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`; a FreeType-backed `GlyphSourceView` (in `examples/text`) is checked against `SimpleShaper` by `integration.asset_graphics.shaped_freetype`, and `examples/text --text` draws the chain (see [Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)); the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (implemented: the optional [HarfBuzz Adapter](asset_harfbuzz.md), `terreate::adapter::asset_harfbuzz::HarfbuzzShaper`) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way. A glyph that HarfBuzz would return with a negative advance is not repaired: the run fails with the Adapter's `unrepresentable_output`.
 
 ### How other work plugs in
 
@@ -2449,7 +2449,7 @@ Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes 
 
 ### Not covered
 
-Ligatures, kerning and complex scripts (HarfBuzz), a Unicode character database (the inheriting table is small and fixed), script itemization, the UAX #14 line breaking and kinsoku, hyphenation, justification, HarfBuzz, bidi reordering and bidi levels (the field is
+Ligatures, kerning and complex scripts in the Asset module itself (they are in the optional [HarfBuzz Adapter](asset_harfbuzz.md)), a Unicode character database (the inheriting table is small and fixed), script itemization, the UAX #14 line breaking and kinsoku, hyphenation, justification, bidi reordering and bidi levels (the field is
 reserved), line breaking, vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
 
 ### Tests

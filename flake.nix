@@ -108,6 +108,14 @@
             name = "freetype-root";
             paths = [ pkgs.freetype.dev pkgs.freetype ];
           }}";
+          # The root of a HarfBuzz installation (the dev output with the headers, include/harfbuzz,
+          # and the lib output with libharfbuzz.so are joined into one tree); read by the
+          # AdapterAssetHarfbuzz configure step. HarfBuzz (MIT) is a compiled shared library that
+          # is not bundled, so the installed package needs it again.
+          HARFBUZZ_DIR = "${pkgs.symlinkJoin {
+            name = "harfbuzz-root";
+            paths = [ pkgs.harfbuzz.dev pkgs.harfbuzz ];
+          }}";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -168,6 +176,10 @@
             # FreeType (FTL): the backend of the optional AdapterAssetFreetype component (#527).
             freetype
             freetype.dev
+
+            # HarfBuzz (MIT): the backend of the optional AdapterAssetHarfbuzz component (#301).
+            harfbuzz
+            harfbuzz.dev
 
             # GLFW/Vulkan window-system development headers and libraries.
             wayland

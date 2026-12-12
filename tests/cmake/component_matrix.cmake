@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and (when it was named, not found by a search) TERREATE_TEST_SHADERC_DIR and TERREATE_TEST_FREETYPE_DIR. They may come from CMake cache variables (a build
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and (when it was named, not found by a search) TERREATE_TEST_SHADERC_DIR, TERREATE_TEST_FREETYPE_DIR and TERREATE_TEST_HARFBUZZ_DIR. They may come from CMake cache variables (a build
 # outside Nix, which has no devShell environment); the cases below and their child
 # configures read the environment variables VULKAN_HEADERS_INCLUDE, STB_INCLUDE,
-# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR and FREETYPE_DIR, so publish each passed value there. Under Nix they are the values
+# CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR, FREETYPE_DIR and HARFBUZZ_DIR, so publish each passed value there. Under Nix they are the values
 # the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -28,7 +28,8 @@ foreach(_terreate_test_input IN ITEMS
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
     "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
     "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR"
-    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR")
+    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR"
+    "HARFBUZZ_DIR;TERREATE_TEST_HARFBUZZ_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -60,6 +61,7 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # reflection Adapter (#262). `ARGV21` and `ARGV22` do the same for the shaderc Adapter (#521). `ARGV23` and `ARGV24` do the same for the FreeType Adapter (#527).
 # `ARGV25` overrides whether Geometry (#326) is built and expected (default: when Core is, since Geometry
 # defaults to ON). It is independent of Asset.
+# `ARGV26` and `ARGV27` do the same for the HarfBuzz Adapter (#301).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -150,6 +152,12 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV23}" STREQUAL "")
     set(_expect_freetype "${ARGV23}")
   endif()
+  # Off unless the case says otherwise: it needs HarfBuzz and compiles the Adapter; the HarfBuzz cases
+  # below ask for it.
+  set(_expect_harfbuzz OFF)
+  if(NOT "${ARGV26}" STREQUAL "")
+    set(_expect_harfbuzz "${ARGV26}")
+  endif()
   set(_binary_dir "${_terreate_matrix_root}/${name}")
   set(_configure_command
     "${CMAKE_COMMAND}"
@@ -182,6 +190,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SPIRV_REFLECT=${_expect_spirv_reflect}"
     "-DTERREATE_EXPECT_ADAPTER_GRAPHICS_SHADERC=${_expect_shaderc}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_FREETYPE=${_expect_freetype}"
+    "-DTERREATE_EXPECT_ADAPTER_ASSET_HARFBUZZ=${_expect_harfbuzz}"
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_GEOMETRY=${_geometry}"
@@ -213,6 +222,10 @@ function(terreate_matrix_case name component core platform graphics)
   if(NOT "${ARGV24}" STREQUAL "DEFAULT_OPTION")
     list(APPEND _configure_command
       "-DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=${_expect_freetype}")
+  endif()
+  if(NOT "${ARGV27}" STREQUAL "DEFAULT_OPTION")
+    list(APPEND _configure_command
+      "-DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=${_expect_harfbuzz}")
   endif()
   if(NOT "${ARGV6}" STREQUAL "")
     list(APPEND _configure_command "${ARGV6}")
@@ -1689,6 +1702,7 @@ function(terreate_matrix_expect_freetype_adapter_error name asset expected_messa
     -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF
     -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF
     -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=ON
+    -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF
     ${_definitions})
   execute_process(
     COMMAND ${_command}
@@ -1734,3 +1748,147 @@ terreate_matrix_expect_freetype_adapter_error(freetype_adapter_cache_beats_envir
   "requires FreeType 2\\.13\\.3 or newer, but .*version '2\\.13\\.2'"
   "-DTERREATE_FREETYPE_DIR=${_fake_freetype_old}"
   "FREETYPE_DIR=${_fake_freetype_good}")
+
+# The HarfBuzz Adapter (#301): its build input is a HarfBuzz installation (the headers below
+# include/harfbuzz and the shared library), named by HARFBUZZ_DIR in the project devShell and found
+# by the standard search elsewhere (Debian's libharfbuzz-dev); the matrix never fetches anything.
+# HarfBuzz is linked privately, so the cases also check that the Adapter links Asset (and HarfBuzz)
+# only and that no other component sees HarfBuzz. The expectation of this Adapter is ARGV26 and its
+# DEFAULT_OPTION ARGV27 (see above for the leading positions); this wrapper names only what the cases
+# below vary. The consumer program of the matrix project is built (compiled and linked), not run.
+function(terreate_matrix_harfbuzz_case name component core platform graphics asset extra expect
+         default_option)
+  terreate_matrix_case("${name}" "${component}" "${core}" "${platform}" "${graphics}"
+    "" "${extra}" "${asset}" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "${expect}"
+    "${default_option}")
+endfunction()
+
+# Core and Asset only (no Graphics, no Platform).
+terreate_matrix_harfbuzz_case(adapter_asset_harfbuzz AdapterAssetHarfbuzz ON OFF OFF ON "" ON "")
+# With Platform and Graphics too.
+terreate_matrix_harfbuzz_case(adapter_asset_harfbuzz_full AdapterAssetHarfbuzz ON ON ON ON "" ON "")
+# Isolation: a consumer of Asset alone, or of Graphics, in a build that also holds the Adapter links
+# no HarfBuzz (the matrix project checks the link properties of every other target).
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_asset_only_consumer Asset ON OFF OFF ON "" ON "")
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_graphics_consumer Graphics ON OFF ON ON "" ON "")
+# The default of the option follows Asset and the presence of HarfBuzz: ON with both, OFF without.
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_on AdapterAssetHarfbuzz
+  ON OFF OFF ON "" ON DEFAULT_OPTION)
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_without_asset Core
+  ON OFF OFF OFF "" OFF DEFAULT_OPTION)
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_without_harfbuzz Asset
+  ON OFF OFF ON "-DTERREATE_HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz"
+  OFF DEFAULT_OPTION)
+
+# HarfBuzz installations that cannot be used. Fakes: the configure step stops before anything is
+# compiled. `old` holds a header that says 13.2.0 (one patch release below the minimum) and a shared
+# library, `static` holds only a static archive (and a header that is new enough), `good` is
+# sufficient on paper and is used only where a case fails before the build.
+function(terreate_matrix_fake_harfbuzz root major minor micro library)
+  file(MAKE_DIRECTORY "${root}/include/harfbuzz" "${root}/lib")
+  file(WRITE "${root}/include/harfbuzz/hb.h" "// fake\n")
+  file(WRITE "${root}/include/harfbuzz/hb-version.h"
+    "#define HB_VERSION_MAJOR ${major}\n#define HB_VERSION_MINOR ${minor}\n#define HB_VERSION_MICRO ${micro}\n")
+  file(WRITE "${root}/lib/${library}" "fake\n")
+endfunction()
+set(_fake_harfbuzz_old "${_terreate_matrix_root}/fake-harfbuzz-old")
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_old}" 13 2 0 libharfbuzz.so)
+set(_fake_harfbuzz_static "${_terreate_matrix_root}/fake-harfbuzz-static")
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_static}" 13 3 0 libharfbuzz.a)
+set(_fake_harfbuzz_good "${_terreate_matrix_root}/fake-harfbuzz-good")
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_good}" 13 2 1 libharfbuzz.so)
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_with_old_harfbuzz Asset
+  ON OFF OFF ON "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}" OFF DEFAULT_OPTION)
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_with_static_only_harfbuzz Asset
+  ON OFF OFF ON "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_static}" OFF DEFAULT_OPTION)
+terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_with_wrong_directory Asset
+  ON OFF OFF ON "-DTERREATE_HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz"
+  OFF DEFAULT_OPTION)
+
+# The diagnostics of an unsatisfiable HarfBuzz Adapter request name what is missing. `asset` is
+# whether Asset is built.
+function(terreate_matrix_expect_harfbuzz_adapter_error name asset expected_message)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  # The extra arguments are environment settings (NAME=value, --unset=NAME) or -D definitions.
+  set(_environment)
+  set(_definitions)
+  foreach(_extra IN LISTS ARGN)
+    if("${_extra}" MATCHES "^-D")
+      list(APPEND _definitions "${_extra}")
+    else()
+      list(APPEND _environment "${_extra}")
+    endif()
+  endforeach()
+  set(_command "${CMAKE_COMMAND}" -E env ${_environment}
+    "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_ASSET=${asset}
+    -DTERREATE_BUILD_PLATFORM=OFF
+    -DTERREATE_BUILD_GRAPHICS=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_DRACO=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_BASISU=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=OFF
+    -DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=OFF
+    -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON
+    -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF
+    ${_definitions})
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR
+      "${name}: the unsatisfiable HarfBuzz Adapter request unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES "${expected_message}")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not match '${expected_message}':\n${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_without_asset OFF
+  "TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON requires TERREATE_BUILD_ASSET=ON")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_without_harfbuzz ON
+  "needs the root of a HarfBuzz installation .* but TERREATE_HARFBUZZ_DIR .* does not contain it"
+  "-DTERREATE_HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_bad_environment ON
+  "needs the root of a HarfBuzz installation .* but HARFBUZZ_DIR .* does not contain it"
+  "HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_old_harfbuzz ON
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
+  "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_old_harfbuzz_environment ON
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
+  "HARFBUZZ_DIR=${_fake_harfbuzz_old}")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_static_only_harfbuzz ON
+  "needs HarfBuzz .*which was not found"
+  "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_static}")
+# The first value that is set decides: the cache variable beats the environment variable, in both
+# directions (a bad cache value is not rescued by a good environment value, and a too old cache value
+# is not replaced by a good one).
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_cache_beats_environment_missing ON
+  "but TERREATE_HARFBUZZ_DIR .* does not contain it"
+  "-DTERREATE_HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz"
+  "HARFBUZZ_DIR=${_fake_harfbuzz_good}")
+terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_cache_beats_environment_old ON
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
+  "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}"
+  "HARFBUZZ_DIR=${_fake_harfbuzz_good}")

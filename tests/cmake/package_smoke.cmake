@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR and TERREATE_TEST_FREETYPE_DIR. They may come from CMake
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR, TERREATE_TEST_FREETYPE_DIR and TERREATE_TEST_HARFBUZZ_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR and FREETYPE_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR, FREETYPE_DIR and HARFBUZZ_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -28,7 +28,8 @@ foreach(_terreate_test_input IN ITEMS
     "SPIRV_REFLECT_DIR;TERREATE_TEST_SPIRV_REFLECT_DIR"
     "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
     "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR"
-    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR")
+    "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR"
+    "HARFBUZZ_DIR;TERREATE_TEST_HARFBUZZ_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -104,7 +105,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -235,6 +236,14 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=OFF)
   endif()
+  # The HarfBuzz Adapter (#301) follows Asset too; HarfBuzz comes from the project devShell
+  # (HARFBUZZ_DIR) or the standard search. It is a compiled shared library the installed package
+  # finds again, never installs and never names by a build path.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -354,6 +363,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_freetype/rasterizer.hpp")
       message(FATAL_ERROR "${name} install is missing the public FreeType Adapter rasterizer header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_harfbuzz/shaper.hpp")
+      message(FATAL_ERROR "${name} install is missing the public HarfBuzz Adapter shaper header")
+    endif()
   else()
     file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
     if(_asset_adapter_dirs)
@@ -405,6 +417,26 @@ function(terreate_package_configure_and_install name platform graphics)
   endif()
   if(_asset AND NOT _build_freetype_paths)
     message(FATAL_ERROR "${name} fixture configure did not report the FreeType it used")
+  endif()
+  # HarfBuzz (#301) is a compiled library the Adapter links: its headers and libraries are not
+  # installed by Terreate, and no public header includes them. (The Adapter's own names contain
+  # `harfbuzz`, so the check is for HarfBuzz's file names and directories, not for the word.)
+  if(EXISTS "${_prefix}/include/harfbuzz" OR EXISTS "${_prefix}/include/hb.h")
+    message(FATAL_ERROR "${name} install contains HarfBuzz headers")
+  endif()
+  file(GLOB_RECURSE _installed_harfbuzz_files "${_prefix}/*libharfbuzz*" "${_prefix}/*/hb.h"
+    "${_prefix}/*/hb-version.h" "${_prefix}/*/harfbuzz/hb.h" "${_prefix}/*/harfbuzz-config.cmake")
+  if(_installed_harfbuzz_files)
+    message(FATAL_ERROR "${name} install contains HarfBuzz files: ${_installed_harfbuzz_files}")
+  endif()
+  # The build's HarfBuzz (its library and its include directory), as the configure step printed them
+  # ("HarfBuzz: <library> (headers <dir>; ...)"), must appear in no package file below.
+  set(_build_harfbuzz_paths)
+  if(_configure_output MATCHES "HarfBuzz: ([^ \n]+) \\(headers ([^;\n]+);")
+    list(APPEND _build_harfbuzz_paths "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+  endif()
+  if(_asset AND NOT _build_harfbuzz_paths)
+    message(FATAL_ERROR "${name} fixture configure did not report the HarfBuzz it used")
   endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
   # named by the package: no stb header in the install tree, and no package file that refers
@@ -459,6 +491,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*([<\"](ft2build\\.h|freetype/)|FT_[A-Z0-9_]+_H)")
       message(FATAL_ERROR "${name} public header includes a FreeType header: ${_installed_header}")
+    endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"](hb\\.h|hb-[a-z0-9-]*\\.h|harfbuzz/)")
+      message(FATAL_ERROR "${name} public header includes a HarfBuzz header: ${_installed_header}")
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
@@ -534,6 +569,22 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "libfreetype[a-z_0-9.]*\\.(a|so)")
       message(FATAL_ERROR
         "${name} package file names a FreeType library file: ${_installed_cmake_file}")
+    endif()
+    # HarfBuzz is found again by the consumer the same way: the package may name the imported target
+    # terreate_harfbuzz_backend, never the build's HarfBuzz paths (the root the test named, the
+    # library or the include directory the build used) nor a HarfBuzz library file.
+    foreach(_build_harfbuzz_path IN LISTS _build_harfbuzz_paths TERREATE_TEST_HARFBUZZ_DIR)
+      if(NOT "${_build_harfbuzz_path}" STREQUAL "")
+        string(FIND "${_installed_cmake_contents}" "${_build_harfbuzz_path}" _harfbuzz_build_path)
+        if(NOT _harfbuzz_build_path EQUAL -1)
+          message(FATAL_ERROR
+            "${name} package file refers to the build's HarfBuzz (${_build_harfbuzz_path}): ${_installed_cmake_file}")
+        endif()
+      endif()
+    endforeach()
+    if("${_installed_cmake_contents}" MATCHES "libharfbuzz[a-z_0-9.-]*\\.(a|so)")
+      message(FATAL_ERROR
+        "${name} package file names a HarfBuzz library file: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -3761,6 +3812,41 @@ foreach(_freetype_prefix_name IN ITEMS asset_only all_components)
     "package\\.adapter_asset_freetype: freetype=PASS")
 endforeach()
 
+# The installed HarfBuzz Adapter (#301): a consumer that links only the Adapter creates a shaper,
+# which needs the installed archive and an initialized HarfBuzz, which the consumer's configure finds
+# again (the environment variable HARFBUZZ_DIR or the standard search); no consumer source includes
+# a HarfBuzz header, and none of HarfBuzz's names is visible.
+set(_harfbuzz_source [=[
+#include <terreate/adapter/asset_harfbuzz/shaper.hpp>
+
+#include <cstdio>
+
+#if defined(HB_H) || defined(HB_OT_H) || defined(HB_VERSION_MAJOR) || \
+    defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the Adapter's header must not expose HarfBuzz, Vulkan or GLFW"
+#endif
+
+// hb_buffer_t is a HarfBuzz typedef: this fails to compile if the Adapter's headers declared it.
+struct hb_buffer_t {};
+
+namespace hbs = terreate::adapter::asset_harfbuzz;
+
+int main() {
+  auto shaper = hbs::HarfbuzzShaper::create();
+  if (!shaper || !shaper->valid())
+    return 1;
+  if (shaper->faceCount() != 0)
+    return 2;
+  std::puts("package.adapter_asset_harfbuzz: harfbuzz=PASS");
+  return 0;
+}
+]=])
+foreach(_harfbuzz_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(harfbuzz_${_harfbuzz_prefix_name}_runtime
+    "${${_harfbuzz_prefix_name}_PREFIX}" AdapterAssetHarfbuzz "${_harfbuzz_source}"
+    "package\\.adapter_asset_harfbuzz: harfbuzz=PASS")
+endforeach()
+
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
 set(_core_isolation_build
@@ -4006,7 +4092,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "platform_only;AdapterGraphicsShaderc;ADAPTER_GRAPHICS_SHADERC"
                                 "core_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
                                 "platform_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
-                                "graphics_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE")
+                                "graphics_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
+                                "core_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ"
+                                "platform_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ"
+                                "graphics_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -4064,7 +4153,7 @@ terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
@@ -5099,6 +5188,7 @@ foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                             Terreate::AdapterAssetHarfbuzz terreate_harfbuzz_backend
                              Terreate::AdapterGraphicsShaderc terreate_shaderc_backend
                              SPIRV-Tools-static draco::draco draco::draco_static
                              meshoptimizer::meshoptimizer glfw Vulkan::Vulkan)
@@ -5322,12 +5412,262 @@ if(NOT _freetype_static_optional_result EQUAL 0)
     "an optional FreeType Adapter with a static-only FreeType failed configuration\n${_freetype_static_optional_output}")
 endif()
 
+# 15. The HarfBuzz Adapter (#301) receives Asset (and Core through it) and HarfBuzz, which the package
+#     finds for this request only: no Vulkan, no GLFW, no Graphics, no Platform, no Integration, no
+#     other Adapter, and no HarfBuzz include directory, definition or option in its usage requirements.
+#     The consumer finds HarfBuzz in three ways: the root the build named (the cache variable
+#     TERREATE_HARFBUZZ_DIR, when the test was given one or the environment names one), the environment
+#     variable only (as the devShell sets it), and the standard search alone (no root named at all,
+#     the root on CMAKE_PREFIX_PATH instead, like Debian's libharfbuzz-dev).
+set(_harfbuzz_named_root "")
+if(DEFINED ENV{HARFBUZZ_DIR} AND NOT "$ENV{HARFBUZZ_DIR}" STREQUAL "")
+  set(_harfbuzz_named_root "$ENV{HARFBUZZ_DIR}")
+endif()
+set(_harfbuzz_isolation_body [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetHarfbuzz
+                         terreate_harfbuzz_backend)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a HarfBuzz Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                             Terreate::AdapterGraphicsShaderc terreate_shaderc_backend
+                             Terreate::AdapterAssetFreetype terreate_freetype_backend
+                             SPIRV-Tools-static draco::draco draco::draco_static
+                             meshoptimizer::meshoptimizer glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a HarfBuzz Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetHarfbuzz INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
+  message(FATAL_ERROR "the HarfBuzz Adapter must link Asset and a link-only HarfBuzz: ${_links}")
+endif()
+get_target_property(_backend_includes terreate_harfbuzz_backend INTERFACE_INCLUDE_DIRECTORIES)
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetHarfbuzz ${_property})
+  if(_value AND NOT _value MATCHES "NOTFOUND")
+    foreach(_backend_include IN LISTS _backend_includes)
+      string(FIND "${_value}" "${_backend_include}" _position)
+      if(NOT _position EQUAL -1)
+        message(FATAL_ERROR "HarfBuzz leaked into the Adapter's ${_property}: ${_value}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_harfbuzz/shaper.hpp>\nint main() { return terreate::adapter::asset_harfbuzz::HarfbuzzShaper::create() ? 0 : 1; }\n")
+add_executable(harfbuzz_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(harfbuzz_isolation PRIVATE Terreate::AdapterAssetHarfbuzz)
+set_target_properties(harfbuzz_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=])
+set(_harfbuzz_isolation_cases)
+foreach(_harfbuzz_isolation_prefix_name IN ITEMS asset_only all_components)
+  # Whatever the environment gives (the devShell's HARFBUZZ_DIR, or nothing and a standard install).
+  list(APPEND _harfbuzz_isolation_cases "${_harfbuzz_isolation_prefix_name}|environment|")
+  if(NOT "${_harfbuzz_named_root}" STREQUAL "")
+    # The cache variable names the root (it beats the environment variable).
+    list(APPEND _harfbuzz_isolation_cases
+      "${_harfbuzz_isolation_prefix_name}|named|set(TERREATE_HARFBUZZ_DIR \"${_harfbuzz_named_root}\" CACHE PATH \"\" FORCE)\n")
+    # No root named at all: the standard search, which finds the same installation through the prefix
+    # path. (The environment variable is removed for this configure only.)
+    list(APPEND _harfbuzz_isolation_cases
+      "${_harfbuzz_isolation_prefix_name}|search|list(APPEND CMAKE_PREFIX_PATH \"${_harfbuzz_named_root}\")\n")
+  endif()
+endforeach()
+foreach(_harfbuzz_isolation_case IN LISTS _harfbuzz_isolation_cases)
+  string(REPLACE "|" ";" _harfbuzz_isolation_fields "${_harfbuzz_isolation_case}")
+  list(GET _harfbuzz_isolation_fields 0 _harfbuzz_isolation_prefix_name)
+  list(GET _harfbuzz_isolation_fields 1 _harfbuzz_isolation_mode)
+  string(REGEX REPLACE "^[^|]*\\|[^|]*\\|" "" _harfbuzz_isolation_prelude "${_harfbuzz_isolation_case}")
+  if(_harfbuzz_isolation_mode STREQUAL "search")
+    unset(ENV{HARFBUZZ_DIR})
+  endif()
+  terreate_configure_consumer("harfbuzz-isolation-${_harfbuzz_isolation_prefix_name}-${_harfbuzz_isolation_mode}"
+    "${${_harfbuzz_isolation_prefix_name}_PREFIX}"
+    "${_harfbuzz_isolation_prelude}${_harfbuzz_isolation_body}"
+    _harfbuzz_isolation_result _harfbuzz_isolation_output)
+  if(_harfbuzz_isolation_mode STREQUAL "search")
+    set(ENV{HARFBUZZ_DIR} "${_harfbuzz_named_root}")
+  endif()
+  if(NOT _harfbuzz_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_harfbuzz_isolation_prefix_name} (${_harfbuzz_isolation_mode}) HarfBuzz Adapter consumer needed more than Asset and HarfBuzz\n"
+      "${_harfbuzz_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/harfbuzz-isolation-${_harfbuzz_isolation_prefix_name}-${_harfbuzz_isolation_mode}-build"
+    RESULT_VARIABLE _harfbuzz_isolation_build_result
+    OUTPUT_VARIABLE _harfbuzz_isolation_build_output
+    ERROR_VARIABLE _harfbuzz_isolation_build_error)
+  if(NOT _harfbuzz_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_harfbuzz_isolation_prefix_name} (${_harfbuzz_isolation_mode}) HarfBuzz Adapter consumer failed to build\n"
+      "${_harfbuzz_isolation_build_output}\n${_harfbuzz_isolation_build_error}")
+  endif()
+endforeach()
+# An Asset-only request works without HarfBuzz: the package never searches for it, so a root that holds
+# nothing is harmless, and neither the HarfBuzz target nor the Adapter appears. The same request with
+# HarfBuzz hidden from the environment finds the same.
+foreach(_harfbuzz_hidden IN ITEMS visible hidden)
+  if(_harfbuzz_hidden STREQUAL "hidden")
+    unset(ENV{HARFBUZZ_DIR})
+  endif()
+  terreate_configure_consumer(no-harfbuzz-without-the-adapter-${_harfbuzz_hidden}
+    "${asset_only_PREFIX}" [=[
+set(TERREATE_HARFBUZZ_DIR "${TERREATE_TEST_PREFIX}/no-such-harfbuzz" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset)
+if(NOT TARGET Terreate::Asset OR TARGET terreate_harfbuzz_backend OR
+   TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR "an Asset request reached HarfBuzz")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp" "int main() { return 0; }\n")
+add_executable(asset_only_consumer "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(asset_only_consumer PRIVATE Terreate::Asset)
+set_target_properties(asset_only_consumer PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _no_harfbuzz_result _no_harfbuzz_output)
+  if(_harfbuzz_hidden STREQUAL "hidden" AND NOT "${_harfbuzz_named_root}" STREQUAL "")
+    set(ENV{HARFBUZZ_DIR} "${_harfbuzz_named_root}")
+  endif()
+  if(NOT _no_harfbuzz_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset request (HarfBuzz ${_harfbuzz_hidden}) reached HarfBuzz\n${_no_harfbuzz_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/no-harfbuzz-without-the-adapter-${_harfbuzz_hidden}-build"
+    RESULT_VARIABLE _no_harfbuzz_build_result
+    OUTPUT_VARIABLE _no_harfbuzz_build_output
+    ERROR_VARIABLE _no_harfbuzz_build_error)
+  if(NOT _no_harfbuzz_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset-only consumer (HarfBuzz ${_harfbuzz_hidden}) failed to build\n"
+      "${_no_harfbuzz_build_output}\n${_no_harfbuzz_build_error}")
+  endif()
+endforeach()
+# A request for every component except the HarfBuzz Adapter never searches for HarfBuzz either.
+terreate_configure_consumer(no-harfbuzz-in-the-full-request "${all_components_PREFIX}" [=[
+set(TERREATE_HARFBUZZ_DIR "${TERREATE_TEST_PREFIX}/no-such-harfbuzz" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+if(TARGET terreate_harfbuzz_backend OR TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR "a request without the HarfBuzz Adapter reached HarfBuzz")
+endif()
+]=] _no_harfbuzz_full_result _no_harfbuzz_full_output)
+if(NOT _no_harfbuzz_full_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the HarfBuzz Adapter reached HarfBuzz\n${_no_harfbuzz_full_output}")
+endif()
+# With HarfBuzz unfindable an optional HarfBuzz Adapter leaves Core usable, and a required one names
+# HarfBuzz in the failure.
+terreate_configure_consumer(harfbuzz-optional "${all_components_PREFIX}" [=[
+set(TERREATE_HARFBUZZ_DIR "${TERREATE_TEST_PREFIX}/no-such-harfbuzz" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetHarfbuzz)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetHarfbuzz_FOUND OR TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR "an optional HarfBuzz Adapter without HarfBuzz changed Core resolution")
+endif()
+]=] _harfbuzz_optional_result _harfbuzz_optional_output)
+if(NOT _harfbuzz_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional HarfBuzz Adapter without HarfBuzz failed configuration\n${_harfbuzz_optional_output}")
+endif()
+terreate_configure_consumer(harfbuzz-required-missing "${all_components_PREFIX}" [=[
+set(TERREATE_HARFBUZZ_DIR "${TERREATE_TEST_PREFIX}/no-such-harfbuzz" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)
+]=] _harfbuzz_required_result _harfbuzz_required_output)
+if(_harfbuzz_required_result EQUAL 0)
+  message(FATAL_ERROR "a required HarfBuzz Adapter without HarfBuzz unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _harfbuzz_required_flat "${_harfbuzz_required_output}")
+if(NOT _harfbuzz_required_flat MATCHES "HarfBuzz .*was not found")
+  message(FATAL_ERROR
+    "the failure of a required HarfBuzz Adapter does not name HarfBuzz\n${_harfbuzz_required_output}")
+endif()
+
+# The installed config also rejects a HarfBuzz whose header says a release below the minimum, and a
+# tree that holds only a static archive. Tiny fake installations stand in for them: a required request
+# fails naming what is required (or what was not found), an optional one leaves Core usable.
+function(terreate_package_fake_harfbuzz root major minor micro library)
+  file(MAKE_DIRECTORY "${root}/include/harfbuzz" "${root}/lib")
+  file(WRITE "${root}/include/harfbuzz/hb.h" "// fake\n")
+  file(WRITE "${root}/include/harfbuzz/hb-version.h"
+    "#define HB_VERSION_MAJOR ${major}\n#define HB_VERSION_MINOR ${minor}\n#define HB_VERSION_MICRO ${micro}\n")
+  file(WRITE "${root}/lib/${library}" "fake\n")
+endfunction()
+set(_harfbuzz_old_dir "${_terreate_package_root}/fake-harfbuzz-old")
+terreate_package_fake_harfbuzz("${_harfbuzz_old_dir}" 13 2 0 libharfbuzz.so)
+set(_harfbuzz_static_dir "${_terreate_package_root}/fake-harfbuzz-static")
+terreate_package_fake_harfbuzz("${_harfbuzz_static_dir}" 13 3 0 libharfbuzz.a)
+terreate_configure_consumer(harfbuzz-old-required "${all_components_PREFIX}" "
+set(TERREATE_HARFBUZZ_DIR \"${_harfbuzz_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)
+" _harfbuzz_old_required_result _harfbuzz_old_required_output)
+if(_harfbuzz_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required HarfBuzz Adapter with an old HarfBuzz unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _harfbuzz_old_required_flat "${_harfbuzz_old_required_output}")
+if(NOT _harfbuzz_old_required_flat MATCHES
+   "requires HarfBuzz 13\\.2\\.1 or newer .*older releases are not supported")
+  message(FATAL_ERROR
+    "the failure with an old HarfBuzz does not name what is required\n${_harfbuzz_old_required_output}")
+endif()
+terreate_configure_consumer(harfbuzz-old-optional "${all_components_PREFIX}" "
+set(TERREATE_HARFBUZZ_DIR \"${_harfbuzz_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetHarfbuzz)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetHarfbuzz_FOUND OR TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR \"an optional HarfBuzz Adapter with an old HarfBuzz was accepted\")
+endif()
+" _harfbuzz_old_optional_result _harfbuzz_old_optional_output)
+if(NOT _harfbuzz_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional HarfBuzz Adapter with an old HarfBuzz failed configuration\n${_harfbuzz_old_optional_output}")
+endif()
+terreate_configure_consumer(harfbuzz-static-required "${all_components_PREFIX}" "
+set(TERREATE_HARFBUZZ_DIR \"${_harfbuzz_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)
+" _harfbuzz_static_required_result _harfbuzz_static_required_output)
+if(_harfbuzz_static_required_result EQUAL 0)
+  message(FATAL_ERROR "a required HarfBuzz Adapter with a static-only HarfBuzz unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _harfbuzz_static_required_flat "${_harfbuzz_static_required_output}")
+if(NOT _harfbuzz_static_required_flat MATCHES "HarfBuzz .*was not found")
+  message(FATAL_ERROR
+    "the failure with a static-only HarfBuzz does not say it was not found\n${_harfbuzz_static_required_output}")
+endif()
+terreate_configure_consumer(harfbuzz-static-optional "${all_components_PREFIX}" "
+set(TERREATE_HARFBUZZ_DIR \"${_harfbuzz_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetHarfbuzz)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetHarfbuzz_FOUND OR TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR \"an optional HarfBuzz Adapter with a static-only HarfBuzz was accepted\")
+endif()
+" _harfbuzz_static_optional_result _harfbuzz_static_optional_output)
+if(NOT _harfbuzz_static_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional HarfBuzz Adapter with a static-only HarfBuzz failed configuration\n${_harfbuzz_static_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
@@ -5390,7 +5730,7 @@ foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terre
                          Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                          Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                          Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
-                         Terreate::AdapterGraphicsShaderc)
+                         Terreate::AdapterGraphicsShaderc Terreate::AdapterAssetHarfbuzz)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if("${_links}" MATCHES "[Ff]ree[Tt]ype")
     message(FATAL_ERROR "${_target} links FreeType or the FreeType Adapter: ${_links}")
@@ -5400,6 +5740,24 @@ get_target_property(_freetype_links Terreate::AdapterAssetFreetype INTERFACE_LIN
 if(NOT "${_freetype_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_freetype_backend>")
   message(FATAL_ERROR
     "the FreeType Adapter must link Asset and a link-only FreeType: ${_freetype_links}")
+endif()
+# The same for HarfBuzz: only its Adapter links it, as a link-only requirement beside Asset, and no
+# other component or Adapter does.
+foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                         Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                         Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                         Terreate::AdapterGraphicsShaderc Terreate::AdapterAssetFreetype)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "[Hh]arf[Bb]uzz")
+    message(FATAL_ERROR "${_target} links HarfBuzz or the HarfBuzz Adapter: ${_links}")
+  endif()
+endforeach()
+get_target_property(_harfbuzz_links Terreate::AdapterAssetHarfbuzz INTERFACE_LINK_LIBRARIES)
+if(NOT "${_harfbuzz_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
+  message(FATAL_ERROR
+    "the HarfBuzz Adapter must link Asset and a link-only HarfBuzz: ${_harfbuzz_links}")
 endif()
 ]=] _no_link_adapter_result _no_link_adapter_output)
 if(NOT _no_link_adapter_result EQUAL 0)

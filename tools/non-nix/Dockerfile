@@ -26,6 +26,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # libfreetype-dev (FreeType 2.13.3, the backend of the FreeType font Adapter) too: Debian 13 ships the
 # headers in /usr/include/freetype2 and libfreetype.so, which the standard search finds (nothing to set).
 # The static libfreetype.a in the same package is NOT accepted by the build (a shared library only).
+# HarfBuzz is NOT installed: the HarfBuzz shaping Adapter needs 13.2.1 or newer and Debian 13 ships 10.2.0, so
+# the Adapter is off by default in this image (supply a newer HarfBuzz with TERREATE_HARFBUZZ_DIR to build it).
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
