@@ -87,9 +87,25 @@ auto invalidProjection(const char *operation, const char *detail_text) -> Error 
   return detail::makeError(RenderingError::invalid_projection, operation, detail_text);
 }
 
-// The depth coefficients of z_clip = a * z_view + b of a perspective projection.
-void perspectiveDepth(const ProjectionOptions &options, double n, double f, double &a,
-                      double &b) noexcept {
+// The coefficients of z_clip = a * z_view + b.
+struct DepthCoefficients {
+  double a;
+  double b;
+};
+
+// The parameters shared by both perspective forms; `tangent` is tan(fov_y / 2) in binary64.
+struct PerspectiveShape {
+  double tangent;
+  float aspect;
+  float near_distance;
+  float far_distance;
+};
+
+// The depth coefficients of a perspective projection.
+void perspectiveDepth(const ProjectionOptions &options, double n, double f,
+                      DepthCoefficients &out) noexcept {
+  double &a = out.a;
+  double &b = out.b;
   if (options.depth == DepthRange::zero_to_one) {
     if (options.infinite_far) {
       a = options.reversed_z ? 0.0 : -1.0;
@@ -117,8 +133,10 @@ void perspectiveDepth(const ProjectionOptions &options, double n, double f, doub
 }
 
 // The depth coefficients of an orthographic projection.
-void orthographicDepth(const ProjectionOptions &options, double n, double f, double &a,
-                       double &b) noexcept {
+void orthographicDepth(const ProjectionOptions &options, double n, double f,
+                       DepthCoefficients &out) noexcept {
+  double &a = out.a;
+  double &b = out.b;
   if (options.depth == DepthRange::zero_to_one) {
     if (options.reversed_z) {
       a = 1.0 / (f - n);
@@ -138,8 +156,12 @@ void orthographicDepth(const ProjectionOptions &options, double n, double f, dou
 }
 
 // Shared by both perspective forms; `tangent` is tan(fov_y / 2) in binary64.
-auto perspectiveImpl(const char *operation, double tangent, float aspect_in, float near_in,
-                     float far_in, const ProjectionOptions &options) -> Result<Mat4> {
+auto perspectiveImpl(const char *operation, const PerspectiveShape &shape,
+                     const ProjectionOptions &options) -> Result<Mat4> {
+  const double tangent = shape.tangent;
+  const float aspect_in = shape.aspect;
+  const float near_in = shape.near_distance;
+  const float far_in = shape.far_distance;
   if (!isNamed(options.depth)) {
     return std::unexpected(detail::makeError(RenderingError::invalid_option, operation,
                                              "options.depth is not a named DepthRange"));
@@ -160,9 +182,10 @@ auto perspectiveImpl(const char *operation, double tangent, float aspect_in, flo
     return std::unexpected(invalidProjection(operation, "the far distance is not finite and "
                                                         "greater than the near distance"));
   }
-  double a = 0.0;
-  double b = 0.0;
-  perspectiveDepth(options, n, f, a, b);
+  DepthCoefficients depth{};
+  perspectiveDepth(options, n, f, depth);
+  const double a = depth.a;
+  const double b = depth.b;
   const double elements[16] = {1.0 / (tangent * aspect),
                                0.0,
                                0.0,
@@ -223,15 +246,18 @@ auto perspectiveFov(const PerspectiveFov &parameters, const ProjectionOptions &o
     }
     return std::unexpected(invalidProjection(operation, "fov_y is not strictly between 0 and pi"));
   }
-  return perspectiveImpl(operation, std::tan(0.5 * fov), parameters.aspect,
-                         parameters.near_distance, parameters.far_distance, options);
+  return perspectiveImpl(
+      operation,
+      {std::tan(0.5 * fov), parameters.aspect, parameters.near_distance, parameters.far_distance},
+      options);
 }
 
 auto perspectiveTan(const PerspectiveTan &parameters, const ProjectionOptions &options)
     -> Result<Mat4> {
   return perspectiveImpl("rendering::perspectiveTan",
-                         static_cast<double>(parameters.tan_half_fov_y), parameters.aspect,
-                         parameters.near_distance, parameters.far_distance, options);
+                         {static_cast<double>(parameters.tan_half_fov_y), parameters.aspect,
+                          parameters.near_distance, parameters.far_distance},
+                         options);
 }
 
 auto orthographic(const Orthographic &parameters, const ProjectionOptions &options)
@@ -263,9 +289,10 @@ auto orthographic(const Orthographic &parameters, const ProjectionOptions &optio
     return std::unexpected(invalidProjection(operation, "far distance is not greater than the "
                                                         "near distance"));
   }
-  double a = 0.0;
-  double c = 0.0;
-  orthographicDepth(options, n, f, a, c);
+  DepthCoefficients depth{};
+  orthographicDepth(options, n, f, depth);
+  const double a = depth.a;
+  const double c = depth.b;
   const double elements[16] = {2.0 / (r - l),
                                0.0,
                                0.0,
