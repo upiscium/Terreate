@@ -347,8 +347,6 @@ void testNormalMatrix() {
   check(transformVector(Mat3{1, 2, 3, 4, 5, 6, 7, 8, 9}, {1.0F, 0.0F, -1.0F}) ==
             Vec3{-6.0F, -6.0F, -6.0F},
         "transformVector is M * v with column-major m[column * 3 + row]");
-  static_assert(transformVector(Mat3{1, 0, 0, 0, 1, 0, 0, 0, 1}, {1.0F, 2.0F, 3.0F}) ==
-                Vec3{1.0F, 2.0F, 3.0F});
 
   // Errors.
   Transform flat;
@@ -374,10 +372,8 @@ void testNormalMatrix() {
   ignored[3] = kNaN;
   ignored[12] = kInf;
   check(normalMatrix(ignored).has_value(), "the bottom row and translation are not read");
-  // A shear (rows 0 and 1 equal) is singular.
+  // Two equal columns (column 1 = column 0 = (1, 0, 0)) are singular.
   Mat4 rank_two = geometry::identity();
-  rank_two[5] = 1.0F;
-  rank_two[4] = 1.0F; // columns 0 = (1,0,0) and 1 = (1,1,0): fine; make column 1 == column 0
   rank_two[4] = 1.0F;
   rank_two[5] = 0.0F;
   check(hasError(normalMatrix(rank_two), RenderingError::singular_matrix),

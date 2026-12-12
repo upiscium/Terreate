@@ -24,8 +24,15 @@ option(TERREATE_BUILD_ASSET
   "Build the independently selectable, CPU-only Terreate Asset component" ON)
 option(TERREATE_BUILD_GEOMETRY
   "Build the independently selectable, CPU-only Terreate Geometry component (bounds, culling and picking math)" ON)
+# Rendering requires Geometry, so its default follows Geometry: a configuration that turns Geometry
+# OFF keeps configuring. Asking for Rendering explicitly without Geometry is a configure error.
+if(TERREATE_BUILD_GEOMETRY)
+  set(_terreate_rendering_default ON)
+else()
+  set(_terreate_rendering_default OFF)
+endif()
 option(TERREATE_BUILD_RENDERING
-  "Build the independently selectable, CPU-only Terreate Rendering component (transform, view and projection data; requires Geometry)" ON)
+  "Build the independently selectable, CPU-only Terreate Rendering component (transform, view and projection data; requires Geometry)" ${_terreate_rendering_default})
 option(TERREATE_BUILD_PLATFORM
   "Build the independently selectable Terreate Platform component" ON)
 option(TERREATE_BUILD_GRAPHICS

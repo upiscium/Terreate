@@ -33,7 +33,7 @@ or includes Asset, Graphics, Platform or an Integration, and includes no third-p
 `tests/cmake/include_boundary_rules.cmake` allows the component `rendering` to include `geometry` and `core` only;
 `cmake.component_matrix` and `cmake.package_smoke` check the build and the installed package.
 
-Build: `TERREATE_BUILD_RENDERING` (default ON). It requires `TERREATE_BUILD_CORE=ON` and `TERREATE_BUILD_GEOMETRY=ON`
+Build: `TERREATE_BUILD_RENDERING` (default ON when `TERREATE_BUILD_GEOMETRY` is ON, OFF otherwise, so a configuration that turns Geometry off keeps configuring). It requires `TERREATE_BUILD_CORE=ON` and `TERREATE_BUILD_GEOMETRY=ON`
 and never enables either implicitly (a configure error names the missing one). Target `Terreate::Rendering`,
 `find_package(Terreate REQUIRED COMPONENTS Rendering)`; the request imports Rendering, Geometry and Core.
 
@@ -79,7 +79,7 @@ Everything not listed here is Geometry's.
   transforms is not a TRS in general (a non-uniform scale after a rotation shears).
 - `normalMatrix(Mat4) -> Result<Mat3>`: the inverse transpose of the upper 3x3 (cofactors over the determinant, binary64),
   with Geometry's `invertAffine` singularity rule (`|det| <= 1e-12 * scale^3`). The translation and bottom row are
-  ignored; the result is not normalised and a mirror is not corrected. `transformVector(Mat3, Vec3)` applies it.
+  ignored; the result is not normalised and a mirror is not corrected. `transformVector(Mat3, Vec3)` applies it (compiled in the library like the rest).
 - `lookAt(eye, target, up)` and `lookTo(eye, forward, up)`: rows `r`, `u`, `-f` with `f = normalize(forward)`,
   `r = normalize(f x up)`, `u = r x f`; `up` need not be unit or orthogonal.
 - `perspectiveFov`, `perspectiveTan`, `orthographic`: the matrices are tabulated in the header comments (the depth

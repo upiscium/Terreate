@@ -93,19 +93,7 @@ struct Transform {
 /// Transforms a vector (a direction or a normal) by a 3x3 matrix: `v' = M * v`. Each component is
 /// `((m0*x + m3*y) + m6*z)` and so on in binary64, rounded once. No translation, no
 /// normalisation.
-[[nodiscard]] constexpr auto transformVector(const Mat3 &matrix, const Vec3 &vector) noexcept
-    -> Vec3 {
-  const auto x = static_cast<double>(vector[0]);
-  const auto y = static_cast<double>(vector[1]);
-  const auto z = static_cast<double>(vector[2]);
-  const double rx = (static_cast<double>(matrix[0]) * x + static_cast<double>(matrix[3]) * y) +
-                    static_cast<double>(matrix[6]) * z;
-  const double ry = (static_cast<double>(matrix[1]) * x + static_cast<double>(matrix[4]) * y) +
-                    static_cast<double>(matrix[7]) * z;
-  const double rz = (static_cast<double>(matrix[2]) * x + static_cast<double>(matrix[5]) * y) +
-                    static_cast<double>(matrix[8]) * z;
-  return {static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz)};
-}
+[[nodiscard]] auto transformVector(const Mat3 &matrix, const Vec3 &vector) noexcept -> Vec3;
 
 } // namespace terreate::rendering
 

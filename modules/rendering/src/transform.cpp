@@ -158,3 +158,20 @@ auto normalMatrix(const Mat4 &model) -> Result<Mat3> {
 }
 
 } // namespace terreate::rendering
+
+namespace terreate::rendering {
+
+auto transformVector(const Mat3 &matrix, const Vec3 &vector) noexcept -> Vec3 {
+  const auto x = static_cast<double>(vector[0]);
+  const auto y = static_cast<double>(vector[1]);
+  const auto z = static_cast<double>(vector[2]);
+  const double rx = (static_cast<double>(matrix[0]) * x + static_cast<double>(matrix[3]) * y) +
+                    static_cast<double>(matrix[6]) * z;
+  const double ry = (static_cast<double>(matrix[1]) * x + static_cast<double>(matrix[4]) * y) +
+                    static_cast<double>(matrix[7]) * z;
+  const double rz = (static_cast<double>(matrix[2]) * x + static_cast<double>(matrix[5]) * y) +
+                    static_cast<double>(matrix[8]) * z;
+  return {static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz)};
+}
+
+} // namespace terreate::rendering
