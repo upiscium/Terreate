@@ -29,7 +29,7 @@ constexpr float kInf = std::numeric_limits<float>::infinity();
 
 // The same matrix `m[column * 4 + row]` element access, for readability.
 float at(const Mat4 &m, int row, int column) {
-  return m[static_cast<std::size_t>(column * 4 + row)];
+  return m[static_cast<std::size_t>(column) * 4 + static_cast<std::size_t>(row)];
 }
 
 bool exactly(const Mat4 &actual, const Mat4 &expected) { return actual == expected; }
@@ -274,7 +274,7 @@ void testValidate() {
 
 void testNormalMatrix() {
   const auto columnMajor = [](const Mat3 &n, int row, int column) {
-    return n[static_cast<std::size_t>(column * 3 + row)];
+    return n[static_cast<std::size_t>(column) * 3 + static_cast<std::size_t>(row)];
   };
 
   // diag(2, 4, 8): by hand the cofactors are (32, 16, 8) and det = 64: N = diag(1/2, 1/4, 1/8).

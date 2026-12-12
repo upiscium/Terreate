@@ -84,11 +84,17 @@ Camera makeCamera(const Vec3d &eye, const Vec3d &target) {
 
 // The world point at distance `d` along the view direction with lateral offsets in units of the
 // half extent at that distance (`x_fraction`: +1 is the right edge, `y_fraction`: +1 is the top).
-Vec3d pointAt(const Camera &c, double d, double half_x, double half_y, double x_fraction,
-              double y_fraction) {
+struct Spot {
+  double half_x;
+  double half_y;
+  double x_fraction;
+  double y_fraction;
+};
+
+Vec3d pointAt(const Camera &c, double d, const Spot &spot) {
   Vec3d p = axpy(c.eye, d, c.forward);
-  p = axpy(p, x_fraction * half_x, c.right);
-  return axpy(p, y_fraction * half_y, c.up);
+  p = axpy(p, spot.x_fraction * spot.half_x, c.right);
+  return axpy(p, spot.y_fraction * spot.half_y, c.up);
 }
 
 constexpr double kTan = 0.5;    // tan(fov_y / 2)
@@ -130,7 +136,7 @@ void testPerspectiveFrustum() {
         for (const double fy : {0.0, 0.6, -0.6, 1.4, -1.4}) {
           const bool in_depth = d > kNear && (combo.options.infinite_far || d < kFar);
           const bool expected_inside = in_depth && std::fabs(fx) < 1.0 && std::fabs(fy) < 1.0;
-          const Vec3d p = pointAt(cam, d, half_x, half_y, fx, fy);
+          const Vec3d p = pointAt(cam, d, {half_x, half_y, fx, fy});
           const auto result = classifyPoint(*frustum, p);
           const bool inside = result != geometry::Intersection::outside;
           if (inside != expected_inside) {
@@ -148,7 +154,7 @@ void testPerspectiveFrustum() {
               geometry::Intersection::outside,
           combo.name + ": behind the camera");
     // A box that straddles the near plane intersects; a box fully inside is inside.
-    const Vec3d centre = pointAt(cam, 10.0, 10.0 * kTan * kAspect, 10.0 * kTan, 0.0, 0.0);
+    const Vec3d centre = pointAt(cam, 10.0, {10.0 * kTan * kAspect, 10.0 * kTan, 0.0, 0.0});
     const geometry::Aabb small{toFloat(axpy(centre, -0.1, {1.0, 1.0, 1.0})),
                                toFloat(axpy(centre, 0.1, {1.0, 1.0, 1.0}))};
     check(geometry::classify(*frustum, small) == geometry::Intersection::inside,
@@ -240,7 +246,7 @@ void testScreenToRay() {
     for (const double d : {2.0, 10.0, 30.0}) {
       for (const double fx : {0.0, 0.7, -0.7}) {
         for (const double fy : {0.0, 0.5, -0.5}) {
-          const Vec3d p = pointAt(cam, d, d * kTan * kAspect, d * kTan, fx, fy);
+          const Vec3d p = pointAt(cam, d, {d * kTan * kAspect, d * kTan, fx, fy});
           geometry::ScreenPoint pixel{};
           if (!check(toPixel(*view, viewport, p, pixel), combo.name + ": point projects")) {
             continue;

@@ -49,17 +49,24 @@ constexpr ProjectionOptions m1_rev_inf{
     .depth = DepthRange::minus_one_to_one, .reversed_z = true, .infinite_far = true};
 
 // A column-major matrix with the given non-zero entries.
-Mat4 matrix(float e0, float e5, float e10, float e11, float e14, float e15 = 0.0F, float e12 = 0.0F,
-            float e13 = 0.0F) {
+struct Entries {
+  float e0;
+  float e5;
+  float e10;
+  float e11;
+  float e14;
+  float e15;
+};
+
+// A column-major matrix with the given non-zero entries.
+Mat4 matrix(const Entries &entries) {
   Mat4 m{};
-  m[0] = e0;
-  m[5] = e5;
-  m[10] = e10;
-  m[11] = e11;
-  m[12] = e12;
-  m[13] = e13;
-  m[14] = e14;
-  m[15] = e15;
+  m[0] = entries.e0;
+  m[5] = entries.e5;
+  m[10] = entries.e10;
+  m[11] = entries.e11;
+  m[14] = entries.e14;
+  m[15] = entries.e15;
   return m;
 }
 
@@ -189,7 +196,7 @@ void testPerspectiveTables() {
   int index = 0;
   for (const Case &c : cases) {
     const auto result = perspectiveTan(p, c.options);
-    check(result && *result == matrix(1.0F, -2.0F, c.a, -1.0F, c.b),
+    check(result && *result == matrix({1.0F, -2.0F, c.a, -1.0F, c.b, 0.0F}),
           "perspectiveTan hand-computed matrix, case " + std::to_string(index));
     ++index;
   }
@@ -309,8 +316,10 @@ void testPerspectiveErrors() {
   // Options: zero-initialised and unnamed are invalid_option, and checked first.
   check(hasError(perspectiveTan(good, ProjectionOptions{}), RenderingError::invalid_option),
         "ProjectionOptions{}");
+  // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
   const ProjectionOptions unnamed{
       .depth = static_cast<DepthRange>(7), .reversed_z = false, .infinite_far = false};
+  // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
   check(hasError(perspectiveTan(good, unnamed), RenderingError::invalid_option),
         "unnamed depth range");
   check(hasError(perspectiveFov({1.0F, 1.0F, 1.0F, 2.0F}, ProjectionOptions{}),
@@ -345,7 +354,7 @@ void testOrthographic() {
   for (const Case &c : {Case{z2o, -0.5F, -0.5F}, Case{z2o_rev, 0.5F, 1.5F}, Case{m1, -1.0F, -2.0F},
                         Case{m1_rev, 1.0F, 2.0F}}) {
     const auto result = orthographic(box, c.options);
-    check(result && *result == matrix(0.5F, -1.0F, c.a, 0.0F, c.b, 1.0F),
+    check(result && *result == matrix({0.5F, -1.0F, c.a, 0.0F, c.b, 1.0F}),
           "orthographic hand-computed matrix");
     // The offsets are +0 exactly (no negative zero in the golden hash).
     check(result && !std::signbit((*result)[12]) && !std::signbit((*result)[13]), "offsets are +0");
