@@ -26,16 +26,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 # libfreetype-dev (FreeType 2.13.3, the backend of the FreeType font Adapter) too: Debian 13 ships the
 # headers in /usr/include/freetype2 and libfreetype.so, which the standard search finds (nothing to set).
 # The static libfreetype.a in the same package is NOT accepted by the build (a shared library only).
-# libharfbuzz-dev (HarfBuzz 10.2.0, the backend of the HarfBuzz shaping Adapter, the minimum) too: Debian 13
-# ships the headers in /usr/include/harfbuzz and libharfbuzz.so, which the standard search finds
-# (nothing to set). The static libharfbuzz.a in the same package is NOT accepted by the build.
+# HarfBuzz is NOT installed: the HarfBuzz shaping Adapter needs 13.2.1 or newer and Debian 13 ships 10.2.0, so
+# the Adapter is off by default in this image (supply a newer HarfBuzz with TERREATE_HARFBUZZ_DIR to build it).
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libshaderc-dev libfreetype-dev libharfbuzz-dev \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libshaderc-dev libfreetype-dev \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*

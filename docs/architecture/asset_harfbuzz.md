@@ -164,10 +164,10 @@ always installed). The option is `TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ`, on by 
 sufficient HarfBuzz is found; asking for it without Asset, without HarfBuzz or with one that is too old is a configure error. Where it
 comes from, in order: the cache variable `TERREATE_HARFBUZZ_DIR`, the environment variable `HARFBUZZ_DIR` (the project devShell sets it
 to a tree joining the `dev` and `lib` outputs of nixpkgs' `harfbuzz`), the root of an installation holding `include/harfbuzz/hb.h` and
-the shared `libharfbuzz` below `lib`; then the standard search (Debian 13: `libharfbuzz-dev`). The first one that is set decides; a set
+the shared `libharfbuzz` below `lib`; then the standard search (Debian 13 ships 10.2.0, which is too old). The first one that is set decides; a set
 but unusable value is an error, never a fall-through. A static `libharfbuzz.a` alone is "not found". The release is read from
-`HB_VERSION_MAJOR`/`MINOR`/`MICRO` of `hb-version.h`; **the minimum is 10.2.0 (the release of Debian 13)**. The Adapter is built and tested
-with 13.2.1 (nixpkgs); 10.2.0 was **not** run, and the golden hashes of the test were taken with 13.2.1. `HarfbuzzShaper::create` checks
+`HB_VERSION_MAJOR`/`MINOR`/`MICRO` of `hb-version.h`; **the minimum is 13.2.1**, the one release the Adapter was built and tested
+with (nixpkgs); older ones were not run, and the golden hashes of the test were taken with it. On Debian 13 (10.2.0) the Adapter is therefore not built unless a newer HarfBuzz is given with `TERREATE_HARFBUZZ_DIR`. `HarfbuzzShaper::create` checks
 at run time that the loaded library is at least the release of the headers (`backend_version_mismatch`), and `backendVersion()` returns
 its release for logs. Request the component with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)`, which imports Asset,
 Core and HarfBuzz (an Asset-only consumer needs no HarfBuzz). A HarfBuzz build that links FreeType, GLib and Graphite2 (as nixpkgs' does) brings them in as its own

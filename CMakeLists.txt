@@ -742,12 +742,13 @@ option(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE
 # "not found" (its C++ runtime and optional dependencies would have to be linked by name).
 #
 # The version is read from the HB_VERSION_MAJOR/MINOR/MICRO macros of harfbuzz/hb-version.h. The
-# Adapter is built and tested with HarfBuzz 13.2.1 (nixpkgs); 10.2.0 (Debian 13) is the minimum
-# because it is the oldest release of a supported distribution, NOT because it was run (see
-# docs/architecture/asset_harfbuzz.md). A header that has no readable version is refused.
+# Adapter is built and tested with HarfBuzz 13.2.1 (nixpkgs), which is the minimum: older releases
+# were not run. Debian 13's 10.2.0 is therefore too old, and the Adapter is off there unless a
+# newer HarfBuzz is given with TERREATE_HARFBUZZ_DIR (docs/architecture/asset_harfbuzz.md). A
+# header that has no readable version is refused.
 set(TERREATE_HARFBUZZ_DIR "" CACHE PATH
   "Root of a HarfBuzz installation: include/harfbuzz/hb.h and the shared library below lib (AdapterAssetHarfbuzz build input)")
-set(TERREATE_MINIMUM_HARFBUZZ_VERSION "10.2.0")
+set(TERREATE_MINIMUM_HARFBUZZ_VERSION "13.2.1")
 set(_terreate_harfbuzz_include_dir "")
 set(_terreate_harfbuzz_library "")
 set(_terreate_harfbuzz_invalid_source "")

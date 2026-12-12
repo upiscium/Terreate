@@ -1781,7 +1781,7 @@ terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_without_harfbuzz Asset
   OFF DEFAULT_OPTION)
 
 # HarfBuzz installations that cannot be used. Fakes: the configure step stops before anything is
-# compiled. `old` holds a header that says 10.1.0 (one minor release below the minimum) and a shared
+# compiled. `old` holds a header that says 13.2.0 (one patch release below the minimum) and a shared
 # library, `static` holds only a static archive (and a header that is new enough), `good` is
 # sufficient on paper and is used only where a case fails before the build.
 function(terreate_matrix_fake_harfbuzz root major minor micro library)
@@ -1792,11 +1792,11 @@ function(terreate_matrix_fake_harfbuzz root major minor micro library)
   file(WRITE "${root}/lib/${library}" "fake\n")
 endfunction()
 set(_fake_harfbuzz_old "${_terreate_matrix_root}/fake-harfbuzz-old")
-terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_old}" 10 1 0 libharfbuzz.so)
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_old}" 13 2 0 libharfbuzz.so)
 set(_fake_harfbuzz_static "${_terreate_matrix_root}/fake-harfbuzz-static")
-terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_static}" 10 3 0 libharfbuzz.a)
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_static}" 13 3 0 libharfbuzz.a)
 set(_fake_harfbuzz_good "${_terreate_matrix_root}/fake-harfbuzz-good")
-terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_good}" 10 2 0 libharfbuzz.so)
+terreate_matrix_fake_harfbuzz("${_fake_harfbuzz_good}" 13 2 1 libharfbuzz.so)
 terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_with_old_harfbuzz Asset
   ON OFF OFF ON "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}" OFF DEFAULT_OPTION)
 terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_with_static_only_harfbuzz Asset
@@ -1873,10 +1873,10 @@ terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_bad_environment O
   "needs the root of a HarfBuzz installation .* but HARFBUZZ_DIR .* does not contain it"
   "HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz")
 terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_old_harfbuzz ON
-  "requires HarfBuzz 10\\.2\\.0 or newer, but .*version '10\\.1\\.0'"
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
   "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}")
 terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_old_harfbuzz_environment ON
-  "requires HarfBuzz 10\\.2\\.0 or newer, but .*version '10\\.1\\.0'"
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
   "HARFBUZZ_DIR=${_fake_harfbuzz_old}")
 terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_static_only_harfbuzz ON
   "needs HarfBuzz .*which was not found"
@@ -1889,6 +1889,6 @@ terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_cache_beats_envir
   "-DTERREATE_HARFBUZZ_DIR=${_terreate_matrix_root}/no-such-harfbuzz"
   "HARFBUZZ_DIR=${_fake_harfbuzz_good}")
 terreate_matrix_expect_harfbuzz_adapter_error(harfbuzz_adapter_cache_beats_environment_old ON
-  "requires HarfBuzz 10\\.2\\.0 or newer, but .*version '10\\.1\\.0'"
+  "requires HarfBuzz 13\\.2\\.1 or newer, but .*version '13\\.2\\.0'"
   "-DTERREATE_HARFBUZZ_DIR=${_fake_harfbuzz_old}"
   "HARFBUZZ_DIR=${_fake_harfbuzz_good}")
