@@ -59,6 +59,19 @@ enum class TextShapeError : std::uint8_t {
   size_overflow,
   /// A GlyphSourceView (text_shaper.hpp) was used without a bound object.
   glyph_source_not_bound,
+  /// A LayoutOptions (text_layout.hpp) value is not valid: a width that is NaN or not above 0,
+  /// a size, a line height or a line count out of range, or a policy that is not an enumerator.
+  invalid_layout_options,
+  /// A BreakOpportunity (text_layout.hpp) breaks a rule: not sorted, an offset out of range, a
+  /// kind that is not an enumerator, a bad hang range, or a mandatory break inside a right to
+  /// left run (which layoutLines cannot split).
+  invalid_break_opportunity,
+  /// A line is wider than the maximum width and cannot be broken (a single cluster or a right
+  /// to left run), and OverflowPolicy::error was chosen.
+  layout_overflow,
+  /// A TextLayout (text_layout.hpp) does not fit the ShapeResult or holds a value that is not
+  /// finite (placeLayout).
+  invalid_text_layout,
 };
 
 /// The category of TextShapeError codes (name "terreate.asset.text_shape").

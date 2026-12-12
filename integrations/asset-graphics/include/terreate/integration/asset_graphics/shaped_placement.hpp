@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <terreate/asset/font.hpp>
+#include <terreate/asset/text_layout.hpp>
 #include <terreate/asset/text_shape.hpp>
 #include <terreate/core/result.hpp>
 #include <terreate/integration/asset_graphics/glyph_placement.hpp>
@@ -58,6 +59,30 @@ struct PlaceOptions {
         rounding(pen_rounding) {}
 };
 
+/// The top left corner of a laid-out text box, in pixels of the render target, y DOWN.
+struct LayoutOrigin {
+  float x = 0.0F;
+  float y = 0.0F;
+};
+
+/// How `placeLayout` places a laid-out text. Constructor-required, like `PlaceOptions`: the colour
+/// and the rounding have no default. The size is not here: it is `asset::TextLayout::em_pixels`,
+/// the one the lines were measured at, so measuring and drawing cannot disagree.
+struct PlaceLayoutOptions {
+  /// The top left corner of the layout box, in pixels, y down; finite. A line's pen starts at
+  /// `origin_x + line.x_offset_px` and its baseline is at `origin_y + line.baseline_y_px`.
+  float origin_x;
+  float origin_y;
+  /// Copied unconverted to every `GlyphPlacement`.
+  std::array<std::uint8_t, 4> color;
+  PenRounding rounding;
+
+  constexpr PlaceLayoutOptions(const LayoutOrigin &origin,
+                               const std::array<std::uint8_t, 4> &glyph_color,
+                               PenRounding pen_rounding) noexcept
+      : origin_x(origin.x), origin_y(origin.y), color(glyph_color), rounding(pen_rounding) {}
+};
+
 /// Appends one `GlyphPlacement` for every glyph of every run of `shaped`, in run order and, inside
 /// a run, in glyph (visual) order, to `out`.
 ///
@@ -100,6 +125,36 @@ struct PlaceOptions {
 [[nodiscard]] auto placeShaped(const asset::ShapeResult &shaped, const asset::FontSet &set,
                                const PlaceOptions &options, std::vector<GlyphPlacement> &out)
     -> terreate::Result<void>;
+
+/// Appends one `GlyphPlacement` for every glyph of every line of `layout` (made by
+/// `asset::layoutLines` from `shaped`), line after line and, inside a line, run after run in glyph
+/// order, to `out`. Hanging glyphs (trailing spaces, the line terminator) ARE placed, like every
+/// glyph of a line: a terminator's `.notdef` glyph is drawn unless the glyph policy
+/// (`MissingGlyphPolicy`) of `buildGlyphInstances` skips it.
+///
+/// The maths is that of `placeShaped`, per line: the pen of a line restarts at 0 at its first
+/// glyph, inside each run segment of the line it is an exact `std::int64_t` count of font units,
+/// every quantity is converted ONCE with the run's own `units_per_em` at `layout.em_pixels`, and
+/// the one number carried over from one run segment to the next is a pixel value, all in binary64
+/// with one rounding to float (after the rounding option, if chosen). For a line:
+///   - `line_x = origin_x + line.x_offset_px` and `line_y = origin_y + line.baseline_y_px`,
+///     both added in binary64 (the line's baseline is the glyphs' `y` before their offsets);
+///   - a glyph's x is `line_x + px(pen) + px(x_offset)` as in `placeShaped` and its y is
+///     `line_y + px(y_offset)`.
+/// Lines never move each other: a line's placement depends on that line and the options only.
+///
+/// Checks, on top of those of `placeShaped` for the runs and glyphs it places: the origin is finite
+/// (`GlyphInstanceError::invalid_placement`), the rounding is an enumerator
+/// (`GlyphInstanceError::invalid_options`), `layout.em_pixels` is finite and above 0, every line
+/// is non-empty, inside the glyphs of `shaped`, ascending and not overlapping its predecessor and
+/// has a finite offset and baseline (`asset::TextShapeError::invalid_text_layout`). That the
+/// layout was made from THIS result cannot be checked beyond the ranges.
+///
+/// Strong guarantee: on any failure `out` is exactly as it was; a `std::bad_alloc` propagates with
+/// `out` unchanged. A layout without lines appends nothing.
+[[nodiscard]] auto placeLayout(const asset::ShapeResult &shaped, const asset::TextLayout &layout,
+                               const asset::FontSet &set, const PlaceLayoutOptions &options,
+                               std::vector<GlyphPlacement> &out) -> terreate::Result<void>;
 
 } // namespace terreate::integration::asset_graphics
 

@@ -1650,6 +1650,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.text_shaper: text-shaper=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.text_shaper: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_text_layout_tests tests/test_asset_text_layout.cpp)
+    target_link_libraries(terreate_asset_text_layout_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_layout_tests)
+    add_test(NAME asset.text_layout COMMAND terreate_asset_text_layout_tests)
+    set_tests_properties(asset.text_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_layout: text-layout=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_layout: (assertion=FAIL|.*BLOCKED)")
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)
@@ -2788,6 +2796,18 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(integration.asset_graphics.shaped_placement PROPERTIES
       PASS_REGULAR_EXPRESSION
         "integration\\.asset_graphics\\.shaped_placement: shaped_placement=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+    # #301 part 4: placeLayout (a TextLayout of lines -> GlyphPlacement in pixels), CPU only.
+    add_executable(terreate_integration_asset_graphics_placed_layout_tests
+      tests/test_integration_asset_graphics_placed_layout.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_placed_layout_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_placed_layout_tests)
+    add_test(NAME integration.asset_graphics.placed_layout
+      COMMAND terreate_integration_asset_graphics_placed_layout_tests)
+    set_tests_properties(integration.asset_graphics.placed_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.placed_layout: placed_layout=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
     if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
       # #301 part 3: shapeText (SimpleShaper over FreeType) -> placeShaped -> glyph instances, with

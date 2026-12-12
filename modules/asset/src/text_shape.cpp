@@ -46,6 +46,14 @@ public:
       return "a computed value does not fit its type";
     case TextShapeError::glyph_source_not_bound:
       return "no glyph source is bound";
+    case TextShapeError::invalid_layout_options:
+      return "the layout options are not valid";
+    case TextShapeError::invalid_break_opportunity:
+      return "a break opportunity breaks a rule";
+    case TextShapeError::layout_overflow:
+      return "a line cannot be broken and is wider than the maximum width";
+    case TextShapeError::invalid_text_layout:
+      return "the text layout does not fit the shape result";
     }
     return "unknown text_shape error";
   }
