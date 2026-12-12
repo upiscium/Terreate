@@ -105,7 +105,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -122,6 +122,7 @@ function(terreate_assert_install_boundary prefix name)
       "include/terreate/core.hpp"
       "include/terreate/asset.hpp"
       "include/terreate/geometry.hpp"
+      "include/terreate/rendering.hpp"
       "include/terreate/platform.hpp"
       "include/terreate/graphics.hpp")
     if(EXISTS "${prefix}/${_forbidden_path}")
@@ -135,7 +136,8 @@ endfunction()
 # `ARGV3` overrides whether Asset is built and installed. Without it Asset is
 # installed only in the full configuration, so the Core-only, Platform-only and
 # Graphics-only installs keep their meaning. `ARGV4` does the same for Geometry (#326), which is
-# independent of Asset.
+# independent of Asset. `ARGV5` overrides whether Rendering is built and installed (default: when
+# Geometry is, since Rendering defaults to ON and requires Geometry).
 function(terreate_package_configure_and_install name platform graphics)
   if(platform AND graphics)
     set(_asset ON)
@@ -149,6 +151,14 @@ function(terreate_package_configure_and_install name platform graphics)
   endif()
   if(NOT "${ARGV4}" STREQUAL "")
     set(_geometry "${ARGV4}")
+  endif()
+  if(_geometry)
+    set(_rendering ON)
+  else()
+    set(_rendering OFF)
+  endif()
+  if(NOT "${ARGV5}" STREQUAL "")
+    set(_rendering "${ARGV5}")
   endif()
   set(_fixture_build "${_terreate_package_root}/${name}/fixture-build")
   set(_prefix "${_terreate_package_root}/${name}/prefix")
@@ -166,6 +176,7 @@ function(terreate_package_configure_and_install name platform graphics)
     -DTERREATE_BUILD_CORE=ON
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_GEOMETRY=${_geometry}"
+    "-DTERREATE_BUILD_RENDERING=${_rendering}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
     "-DTERREATE_BUILD_GRAPHICS=${graphics}")
   if(platform AND graphics)
@@ -296,6 +307,15 @@ function(terreate_package_configure_and_install name platform graphics)
     endforeach()
   elseif(EXISTS "${_prefix}/include/terreate/geometry")
     message(FATAL_ERROR "${name} install has Geometry headers although Geometry is not built")
+  endif()
+  if(_rendering)
+    foreach(_rendering_header IN ITEMS rendering_error transform view)
+      if(NOT EXISTS "${_prefix}/include/terreate/rendering/${_rendering_header}.hpp")
+        message(FATAL_ERROR "${name} install is missing the public Rendering ${_rendering_header} header")
+      endif()
+    endforeach()
+  elseif(EXISTS "${_prefix}/include/terreate/rendering")
+    message(FATAL_ERROR "${name} install has Rendering headers although Rendering is not built")
   endif()
   if(platform)
     foreach(_resource IN ITEMS runtime window events)
@@ -2618,7 +2638,7 @@ terreate_build_consumer(asset_only_runtime "${asset_only_PREFIX}" Asset
 
 # Geometry (#326) alone: CPU-only and independent of Asset, so the install has no Asset, no Vulkan
 # and no GLFW. The consumer includes every installed public header and calls the installed symbols.
-terreate_package_configure_and_install(geometry_only OFF OFF OFF ON)
+terreate_package_configure_and_install(geometry_only OFF OFF OFF ON OFF)
 set(_geometry_source [=[
 #include <terreate/geometry/bounds.hpp>
 #include <terreate/geometry/cull.hpp>
@@ -2723,6 +2743,38 @@ int main() {
 ]=])
 terreate_build_consumer(geometry_only_runtime "${geometry_only_PREFIX}" Geometry
   "${_geometry_source}" "package\\.geometry: types=PASS")
+
+# Rendering alone (with its dependencies Geometry and Core): CPU-only, so the install has no Asset,
+# no Vulkan and no GLFW. The consumer includes every installed public header and calls the
+# installed symbols.
+terreate_package_configure_and_install(rendering_only OFF OFF OFF ON ON)
+set(_rendering_source [=[
+#include <terreate/rendering/rendering_error.hpp>
+#include <terreate/rendering/transform.hpp>
+#include <terreate/rendering/view.hpp>
+
+#include <cstdio>
+#include <system_error>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
+#error "Rendering must not expose Vulkan or GLFW"
+#endif
+
+int main() {
+  namespace rendering = terreate::rendering;
+  const rendering::Transform transform{.translation = {1.0F, 2.0F, 3.0F}};
+  const terreate::geometry::Mat4 matrix = rendering::toMatrix(transform);
+  if (matrix[12] != 1.0F || matrix[13] != 2.0F || matrix[14] != 3.0F) return 1;
+  const auto look = rendering::lookAt({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+  if (!look) return 2;
+  const auto degenerate = rendering::lookAt({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+  if (degenerate || degenerate.error().code() != rendering::make_error_code(rendering::RenderingError::degenerate_view)) return 3;
+  std::puts("package.rendering: types=PASS");
+  return 0;
+}
+]=])
+terreate_build_consumer(rendering_only_runtime "${rendering_only_PREFIX}" Rendering
+  "${_rendering_source}" "package\\.rendering: types=PASS")
 
 terreate_package_configure_and_install(platform_only ON OFF)
 # The installed Platform runs on GLFW's null backend, which needs no display.
@@ -4063,6 +4115,8 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "core_only;Asset;ASSET"
                                 "core_only;Geometry;GEOMETRY"
                                 "asset_only;Geometry;GEOMETRY"
+                                "core_only;Rendering;RENDERING"
+                                "geometry_only;Rendering;RENDERING"
                                 "graphics_only;Asset;ASSET"
                                 "graphics_only;Platform;PLATFORM"
                                 "core_only;IntegrationPlatformGraphics;INTEGRATION_PLATFORM_GRAPHICS"
@@ -4133,7 +4187,7 @@ endif()
 # 2. Installed package files and the include directories a consumer receives
 #    must not refer to the source tree or the fixture build trees. The install
 #    prefixes live under the build tree, so paths inside a prefix are allowed.
-foreach(_prefix_name IN ITEMS all_components core_only asset_only geometry_only platform_only graphics_only)
+foreach(_prefix_name IN ITEMS all_components core_only asset_only geometry_only rendering_only platform_only graphics_only)
   file(GLOB_RECURSE _package_files "${${_prefix_name}_PREFIX}/*.cmake")
   if(NOT _package_files)
     message(FATAL_ERROR "${_prefix_name} install has no CMake package files")
@@ -4150,11 +4204,11 @@ foreach(_prefix_name IN ITEMS all_components core_only asset_only geometry_only 
   endforeach()
 endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
-find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Platform Graphics IntegrationPlatformGraphics
+find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                           AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
-foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Platform Terreate::Graphics
+foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                          Terreate::AdapterAssetImageStb)
   foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
@@ -4289,7 +4343,7 @@ find_package(Terreate REQUIRED COMPONENTS Geometry)
 if(NOT TARGET Terreate::Geometry OR NOT TARGET Terreate::Core)
   message(FATAL_ERROR "a Geometry request did not import Geometry and Core")
 endif()
-foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Graphics Terreate::Platform
+foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Rendering Terreate::Graphics Terreate::Platform
                              Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
                              glfw Vulkan::Vulkan draco::draco meshoptimizer::meshoptimizer)
   if(TARGET ${_unexpected})
@@ -4321,6 +4375,55 @@ set_target_properties(geometry_isolation PROPERTIES
     message(FATAL_ERROR
       "${_geometry_prefix_name} Geometry consumer failed to build without Vulkan or GLFW\n"
       "${_geometry_isolation_build_output}\n${_geometry_isolation_build_error}")
+  endif()
+endforeach()
+
+# 3d. A Rendering consumer receives Geometry and Core and nothing else: no Vulkan, GLFW, Asset,
+#     Graphics or Platform. The package is configured and built with both searches disabled, and
+#     Terreate::Rendering links Geometry and Core only. A Rendering request does not search for any
+#     external package.
+foreach(_rendering_prefix_name IN ITEMS rendering_only all_components)
+  terreate_configure_consumer("rendering-isolation-${_rendering_prefix_name}"
+    "${${_rendering_prefix_name}_PREFIX}" [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS Rendering)
+if(NOT TARGET Terreate::Rendering OR NOT TARGET Terreate::Geometry OR NOT TARGET Terreate::Core)
+  message(FATAL_ERROR "a Rendering request did not import Rendering, Geometry and Core")
+endif()
+foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             glfw Vulkan::Vulkan draco::draco meshoptimizer::meshoptimizer)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a Rendering request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::Rendering INTERFACE_LINK_LIBRARIES)
+list(SORT _links)
+if(NOT "${_links}" STREQUAL "Terreate::Core;Terreate::Geometry")
+  message(FATAL_ERROR "Terreate::Rendering must link Geometry and Core only: ${_links}")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/rendering/transform.hpp>\nint main() { const terreate::rendering::Transform t{.translation = {1.0F, 2.0F, 3.0F}}; return terreate::rendering::toMatrix(t)[12] == 1.0F ? 0 : 1; }\n")
+add_executable(rendering_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(rendering_isolation PRIVATE Terreate::Rendering)
+set_target_properties(rendering_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _rendering_isolation_result _rendering_isolation_output)
+  if(NOT _rendering_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_rendering_prefix_name} Rendering consumer needed more than Geometry and Core\n${_rendering_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/rendering-isolation-${_rendering_prefix_name}-build"
+    RESULT_VARIABLE _rendering_isolation_build_result
+    OUTPUT_VARIABLE _rendering_isolation_build_output
+    ERROR_VARIABLE _rendering_isolation_build_error)
+  if(NOT _rendering_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_rendering_prefix_name} Rendering consumer failed to build without Vulkan or GLFW\n"
+      "${_rendering_isolation_build_output}\n${_rendering_isolation_build_error}")
   endif()
 endforeach()
 
@@ -5664,11 +5767,11 @@ endif()
 
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
-find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Platform Graphics IntegrationPlatformGraphics
+find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                           AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
-foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Platform Terreate::Graphics
+foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt|[Bb]asisu|SpirvReflect|spirv_reflect|SPIRV-Tools")
