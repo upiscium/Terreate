@@ -370,6 +370,8 @@ _terreate_case(clean ""
   "adapters/graphics-shaderc/src/compiler.cpp" "#include <shaderc/shaderc.hpp>\n#include <terreate/graphics/shader_compiler.hpp>"
   "adapters/asset-freetype/src/freetype_backend.hpp" "#include <ft2build.h>\n#include <freetype/freetype.h>\n#include <terreate/adapter/asset_freetype/rasterizer.hpp>\n#include <terreate/asset/font.hpp>"
   "adapters/asset-freetype/include/terreate/adapter/asset_freetype/rasterizer.hpp" "#include <terreate/asset/font.hpp>"
+  "adapters/asset-harfbuzz/src/harfbuzz_backend.hpp" "#include <hb.h>\n#include <hb-ot.h>\n#include <terreate/adapter/asset_harfbuzz/shaper.hpp>\n#include <terreate/asset/text_shaper.hpp>"
+  "adapters/asset-harfbuzz/include/terreate/adapter/asset_harfbuzz/shaper.hpp" "#include <terreate/asset/text_shaper.hpp>"
   "integrations/asset-graphics/src/upload.cpp" "#include <terreate/asset/image.hpp>\n#include <terreate/graphics/device.hpp>"
   "tests/test_a.cpp" "#include <terreate/graphics/device.hpp>\n#include <terreate/asset/image.hpp>\n#include \"fixture.hpp\"\n#include <vulkan/vulkan.hpp>"
   "tests/fixture.hpp" "// local")
@@ -507,6 +509,17 @@ _terreate_case(freetype_leaks
   "modules/asset/src/f.cpp" "#include <freetype/freetype.h>"
   "modules/graphics/src/g.cpp" "#include <ft2build.h>"
   "adapters/asset-freetype/include/terreate/adapter/asset_freetype/c.hpp" "#include <freetype/ftoutln.h>")
+_terreate_case(harfbuzz_leaks
+  "third-party: modules/asset/src/f\\.cpp:1: component 'asset' includes the harfbuzz header;third-party: modules/graphics/src/g\\.cpp:1: component 'graphics' includes the harfbuzz header;third-party: adapters/asset-harfbuzz/include/terreate/adapter/asset_harfbuzz/c\\.hpp:1: public header of 'adapter/asset_harfbuzz' includes the harfbuzz header;third-party: adapters/asset-freetype/src/h\\.cpp:1: component 'adapter/asset_freetype' includes the harfbuzz header"
+  "modules/asset/src/f.cpp" "#include <hb.h>"
+  "modules/graphics/src/g.cpp" "#include <hb-ot.h>"
+  "adapters/asset-harfbuzz/include/terreate/adapter/asset_harfbuzz/c.hpp" "#include <harfbuzz/hb-ft.h>"
+  "adapters/asset-freetype/src/h.cpp" "#include <harfbuzz/hb.h>")
+# The two backends do not match each other's regex: FreeType in the HarfBuzz Adapter's sources is a
+# third-party leak, and HarfBuzz in the FreeType Adapter's was one above.
+_terreate_case(harfbuzz_adapter_includes_freetype
+  "third-party: adapters/asset-harfbuzz/src/s\\.cpp:1: component 'adapter/asset_harfbuzz' includes the freetype header"
+  "adapters/asset-harfbuzz/src/s.cpp" "#include <ft2build.h>")
 
 # The table covers every component directory.
 _terreate_case(component_without_table_row

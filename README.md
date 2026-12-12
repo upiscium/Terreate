@@ -27,6 +27,10 @@ is not bundled or installed by Terreate. **If you distribute a binary that conta
 documentation**, for example: "Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights
 reserved." See [FreeType Adapter](docs/architecture/asset_freetype.md).
 
+The optional HarfBuzz Adapter (`AdapterAssetHarfbuzz`) uses HarfBuzz, which is licensed under the **MIT (Old) license**. HarfBuzz is not bundled or
+installed by Terreate; **if you distribute a binary that contains HarfBuzz, its license requires you to keep its copyright notice and permission
+notice**. See [HarfBuzz Adapter](docs/architecture/asset_harfbuzz.md).
+
 ## Development shell
 
 Enter the pinned project environment before configuring:
@@ -286,6 +290,8 @@ it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetFreetype)`, which
 no FreeType). The glyph renderer of #344 (the glyph index and quads, the atlas upload, the baseline shaders and the draw helper, in
 `Terreate::IntegrationAssetGraphics`) and the example that draws text with it, `examples/text`, are described in
 [Glyph quads](docs/architecture/asset_graphics_glyph.md): it draws glyphs that the application has placed, it does not shape text.
+
+The HarfBuzz Adapter (#301 part 5), `Terreate::AdapterAssetHarfbuzz`, is a shaper for the text shaping contract of Asset: a `terreate::adapter::asset_harfbuzz::HarfbuzzShaper` is bound as an `asset::ShaperView` and shapes one run with HarfBuzz (kerning, ligatures, contextual forms and mark positioning of complex scripts, right-to-left runs in visual order, OpenType features passed through), reporting its `ShaperCapabilities` for `asset::shapeText`; `asset::SimpleShaper` and this shaper are interchangeable behind the same view and `shapeText` validates both the same way (see [HarfBuzz Adapter](docs/architecture/asset_harfbuzz.md)). The glyph ids are those of the font file, so they match the FreeType Adapter's without the two Adapters depending on each other. A glyph the contract cannot express (a negative advance) fails the run instead of being repaired. It does not run the bidirectional algorithm or break lines. **HarfBuzz is not sandboxed and has no time bound: process fonts and texts from untrusted sources in a separate restricted process.** HarfBuzz is a private backend (no public header includes it), is **not bundled**, and is found by files like FreeType: `libharfbuzz-dev` on Debian 13 (10.2.0, the minimum, not run) or `TERREATE_HARFBUZZ_DIR` / `HARFBUZZ_DIR` (the devShell sets it, HarfBuzz 13.2.1); only the shared library is accepted. Its option, `TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ`, is on by default only when `TERREATE_BUILD_ASSET` is on and a sufficient HarfBuzz is found; request it with `find_package(Terreate REQUIRED COMPONENTS AdapterAssetHarfbuzz)`, which imports Asset, Core and HarfBuzz (an Asset-only consumer needs no HarfBuzz).
 
 The image-based lighting data of #290 (`asset::IblData` on the CPU, its upload and the packed SH9 in `Terreate::IntegrationAssetGraphics`) and the example that samples it, `examples/ibl`, are described in [Image-based lighting on the GPU](docs/architecture/asset_graphics_ibl.md): the example is a demonstration of the sampling contract, not a renderer (#289). The examples are listed in [Examples](docs/examples.md); none of them is installed.
 

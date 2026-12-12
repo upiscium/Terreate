@@ -49,6 +49,7 @@ echo "VulkanMemoryAllocator: $(dpkg-query -W -f='${Version}' libvulkan-memory-al
 echo "stb: $(dpkg-query -W -f='${Version}' libstb-dev)"
 echo "shaderc: $(dpkg-query -W -f='${Version}' libshaderc-dev) (Debian package, found by the standard search; no CMake package)"
 echo "FreeType: $(dpkg-query -W -f='${Version}' libfreetype-dev) (Debian package, found by the standard search; headers in /usr/include/freetype2, the shared libfreetype.so; its static libfreetype.a is not accepted)"
+echo "HarfBuzz: $(dpkg-query -W -f='${Version}' libharfbuzz-dev) (Debian package, found by the standard search; headers in /usr/include/harfbuzz, the shared libharfbuzz.so; its static libharfbuzz.a is not accepted)"
 draco_version=$(sed -n 's/.*kDracoVersion\[\] = "\(.*\)";.*/\1/p' "$draco_prefix/include/draco/core/draco_version.h")
 echo "Draco $draco_version (built by fetch-deps.sh; Debian's libdraco-dev 1.5.6 is too old): ${draco_dir:-NOT FOUND}"
 echo "meshoptimizer $(basename "$meshopt_prefix") (built by fetch-deps.sh; Debian 13's 0.22 cannot decode vertex format version 1): ${meshopt_dir:-NOT FOUND}"
@@ -92,6 +93,14 @@ if ! grep -q '^TERREATE_BUILD_ADAPTER_ASSET_FREETYPE:BOOL=ON$' "$build/CMakeCach
   exit 1
 fi
 echo "AdapterAssetFreetype: enabled"
+
+# The HarfBuzz Adapter (#301) too: Debian's libharfbuzz-dev (10.2.0, the minimum) is found by the
+# standard search and the Adapter is on by default when it is.
+if ! grep -q '^TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ:BOOL=ON$' "$build/CMakeCache.txt"; then
+  echo "the HarfBuzz Adapter (TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ) is not enabled although libharfbuzz-dev is installed"
+  exit 1
+fi
+echo "AdapterAssetHarfbuzz: enabled"
 
 echo "== build"
 cmake --build "$build" -j "$jobs"

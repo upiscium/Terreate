@@ -25,6 +25,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/asset_meshopt
   adapter/asset_basisu
   adapter/asset_freetype
+  adapter/asset_harfbuzz
   adapter/graphics_spirv_reflect
   adapter/graphics_shaderc
   integration/platform_graphics
@@ -50,6 +51,7 @@ set(TERREATE_BOUNDARY_ALLOW_adapter_asset_draco asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_meshopt asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_basisu asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_freetype asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_harfbuzz asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_spirv_reflect graphics core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_shaderc graphics core)
 # An Integration depends only on the public APIs of the components it connects.
@@ -72,7 +74,7 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 # Vulkan-Hpp and VMA are Graphics' stated public backend (the Graphics API exposes vk:: types
 # and a native escape hatch), so only Graphics' public headers carry them.
 set(TERREATE_BOUNDARY_THIRD_PARTY
-  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc freetype cgltf stb)
+  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc freetype harfbuzz cgltf stb)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
@@ -124,6 +126,17 @@ set(TERREATE_BOUNDARY_TP_PUBLIC_shaderc "")
 set(TERREATE_BOUNDARY_TP_REGEX_freetype "(^|/)(ft2build\\.h$|freetype/)")
 set(TERREATE_BOUNDARY_TP_SRC_freetype adapter/asset_freetype)
 set(TERREATE_BOUNDARY_TP_PUBLIC_freetype "")
+
+# HarfBuzz (#301) is the backend of the shaping Adapter. Its sources include HarfBuzz in the DIRECT
+# form, `<hb.h>` and `<hb-ot.h>` (the include directory the build gives is the one that holds
+# them), and the same headers under the directory name (`<harfbuzz/hb.h>`) are the other form it
+# can be reached by. The regex needs the exact `hb.h`, a `hb-*.h` name or the directory `harfbuzz/`
+# as a whole path segment, so the Adapter's own `terreate/adapter/asset_harfbuzz/...` include (whose
+# segment is `asset_harfbuzz`) does not match it, and the FreeType regex above does not match any of
+# these. Only the Adapter's private src/harfbuzz_backend.hpp includes HarfBuzz.
+set(TERREATE_BOUNDARY_TP_REGEX_harfbuzz "(^|/)(hb\\.h$|hb-[a-z0-9-]*\\.h$|harfbuzz/)")
+set(TERREATE_BOUNDARY_TP_SRC_harfbuzz adapter/asset_harfbuzz)
+set(TERREATE_BOUNDARY_TP_PUBLIC_harfbuzz "")
 
 set(TERREATE_BOUNDARY_TP_REGEX_cgltf"(^|/)cgltf\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)

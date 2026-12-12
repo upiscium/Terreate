@@ -486,7 +486,7 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     terreate_integration_platform_graphics terreate_integration_asset_graphics
     terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
     terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
-    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc)
+    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc terreate_adapter_asset_harfbuzz)
   if(TARGET ${_other_target})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_target_property(_other_links ${_other_target} ${_link_property})
@@ -498,7 +498,71 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
-# Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
+# The HarfBuzz Adapter (#301): present exactly when expected. Its public dependency is Asset (Core
+# comes through it), never Graphics or Platform. HarfBuzz is linked privately through the imported
+# target terreate_harfbuzz_backend, which a static library exports as a link-only requirement (so a
+# consumer's link finds it) and which appears in no public include directory, definition or option:
+# no consumer compiles against a HarfBuzz header.
+if(TERREATE_EXPECT_ADAPTER_ASSET_HARFBUZZ)
+  if(NOT TARGET Terreate::AdapterAssetHarfbuzz)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetHarfbuzz")
+  endif()
+  get_target_property(_harfbuzz_links terreate_adapter_asset_harfbuzz LINK_LIBRARIES)
+  if(NOT "${_harfbuzz_links}" STREQUAL "Terreate::Asset;terreate_harfbuzz_backend")
+    message(FATAL_ERROR
+      "the HarfBuzz Adapter must link exactly Asset publicly and HarfBuzz privately in "
+      "LINK_LIBRARIES: ${_harfbuzz_links}")
+  endif()
+  get_target_property(_harfbuzz_interface_links terreate_adapter_asset_harfbuzz
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_harfbuzz_interface_links}" STREQUAL
+     "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
+    message(FATAL_ERROR
+      "the HarfBuzz Adapter must expose exactly Asset and a link-only HarfBuzz in "
+      "INTERFACE_LINK_LIBRARIES: ${_harfbuzz_interface_links}")
+  endif()
+  get_target_property(_harfbuzz_backend_includes terreate_harfbuzz_backend INTERFACE_INCLUDE_DIRECTORIES)
+  get_target_property(_harfbuzz_backend_library terreate_harfbuzz_backend IMPORTED_LOCATION)
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_harfbuzz_interface terreate_adapter_asset_harfbuzz ${_interface_property})
+    set(_harfbuzz_leaked FALSE)
+    foreach(_harfbuzz_path IN ITEMS "${_harfbuzz_backend_includes}" "${_harfbuzz_backend_library}")
+      if(NOT "${_harfbuzz_path}" STREQUAL "" AND NOT "${_harfbuzz_interface}" STREQUAL "" AND
+         NOT "${_harfbuzz_interface}" MATCHES "NOTFOUND")
+        string(FIND "${_harfbuzz_interface}" "${_harfbuzz_path}" _harfbuzz_position)
+        if(NOT _harfbuzz_position EQUAL -1)
+          set(_harfbuzz_leaked TRUE)
+        endif()
+      endif()
+    endforeach()
+    if(_harfbuzz_leaked OR "${_harfbuzz_interface}" MATCHES "libharfbuzz|include/harfbuzz")
+      message(FATAL_ERROR
+        "HarfBuzz leaked into the public ${_interface_property} of the Adapter: ${_harfbuzz_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetHarfbuzz)
+  message(FATAL_ERROR "disabled component unexpectedly created Terreate::AdapterAssetHarfbuzz")
+endif()
+# Nothing else receives HarfBuzz, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
+    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc
+    terreate_adapter_asset_freetype)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Hh]arf[Bb]uzz")
+        message(FATAL_ERROR
+          "${_other_target} must not link HarfBuzz or the HarfBuzz Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()# Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
 foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
     terreate_integration_platform_graphics terreate_integration_asset_graphics
     terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
@@ -610,7 +674,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Geometry|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -927,6 +991,37 @@ int main() {
              : 2;
 }
 ]=])
+elseif(_component STREQUAL "AdapterAssetHarfbuzz")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, that the
+  # consumer sees no HarfBuzz (neither the include guards HB_H and HB_OT_H nor HB_VERSION_MAJOR nor
+  # hb_buffer_t), no Graphics and no GLFW through them, and (by linking) that the Adapter's archive
+  # finds HarfBuzz at link time. The program (built here, run by nothing in the matrix) creates a
+  # shaper, which needs HarfBuzz at run time to report its version.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_harfbuzz/shaper.hpp>
+
+#include <type_traits>
+#include <utility>
+
+#if defined(HB_H) || defined(HB_OT_H) || defined(HB_VERSION_MAJOR) || \
+    defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the HarfBuzz Adapter must not expose HarfBuzz, Vulkan or GLFW"
+#endif
+
+// hb_buffer_t is a typedef of HarfBuzz: declaring a struct of that name at global scope fails to
+// compile when the Adapter's public headers declared it.
+struct hb_buffer_t {};
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_harfbuzz::HarfbuzzShaper::create()),
+    terreate::Result<terreate::adapter::asset_harfbuzz::HarfbuzzShaper>>);
+
+int main() {
+  auto shaper = terreate::adapter::asset_harfbuzz::HarfbuzzShaper::create();
+  return shaper.has_value() && shaper->valid() && shaper->faceCount() == 0 ? 0 : 1;
+}
+]=])
+
 elseif(_component STREQUAL "IntegrationAssetGraphics")
   # The public header of the Integration pulls in Asset and Graphics, so one
   # include proves both usage requirements reach a consumer (and no Platform).

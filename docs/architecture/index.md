@@ -70,7 +70,7 @@ naming the file, line and the components involved, when:
   header (the only exceptions are three Graphics tests, listed with their reason in the rules file;
   a new exception, or one that matches nothing any more, fails);
 - a third-party backend header (Vulkan-Hpp, VMA, GLFW, Draco, meshoptimizer, Basis Universal,
-  SPIRV-Reflect, SPIRV-Tools, shaderc, FreeType, cgltf, stb_image) is included by a component that does not own it, or
+  SPIRV-Reflect, SPIRV-Tools, shaderc, FreeType, HarfBuzz, cgltf, stb_image) is included by a component that does not own it, or
   by a public header of a component that keeps it private (only Graphics' public headers expose
   Vulkan-Hpp and VMA).
 
@@ -132,6 +132,8 @@ SPIR-V, the include hook through the application's resolver, structured diagnost
 The optional FreeType Adapter (#527: opening TrueType/OpenType faces from memory into `asset::FontFace`, glyph lookup, metrics
 and coverage rasterization) is in
 [FreeType Adapter](asset_freetype.md).
+The optional HarfBuzz Adapter (#301 part 5: a `ShaperView` over HarfBuzz for the text shaping contract, with kerning, ligatures, complex scripts and right-to-left runs) is in
+[HarfBuzz Adapter](asset_harfbuzz.md).
 The glyph rendering of the Font Asset to Graphics path (#344: the CPU glyph index and instance data, the GPU atlas, the baseline shaders and draw helper, and the `examples/text` walk-through; no shaping) is in
 [Glyph quads](asset_graphics_glyph.md).
 The GPU half of image-based lighting (#290 part 4: uploading `asset::IblData` as a cube-compatible specular image with all mip levels, the optional irradiance cube, the BRDF LUT and the packed SH9, with the sampling contract; no shader) is in
