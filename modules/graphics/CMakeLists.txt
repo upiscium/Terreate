@@ -229,6 +229,7 @@ add_library(terreate_graphics STATIC
   include/terreate/graphics/barriers.hpp
   src/vertex_layout.cpp
   include/terreate/graphics/vertex_layout.hpp
+  include/terreate/graphics/mesh_draw_info.hpp
   src/format_properties.cpp
   include/terreate/graphics/format_properties.hpp
   src/query_pool.cpp

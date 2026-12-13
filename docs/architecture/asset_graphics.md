@@ -110,6 +110,12 @@ The rules, none of them hidden:
   `vertex_bindings` and `vertex_attributes` and sets `topology` on a
   `graphics::GraphicsPipelineDescription`; every other member is left alone. The plan holds the
   native structs, so you may also copy them yourself.
+- **What a draw needs after the upload** (#287): `meshDrawInfo(plan)` returns a
+  `graphics::MeshDrawInfo` with the vertex and index counts, the index type, the topology, the
+  vertex binding and the attribute descriptions, copied one to one. It does not refer to the plan, so
+  the plan (and its CPU bytes) can be dropped after the upload while this small value stays next to
+  the `MeshBuffers`. The [Rendering-Graphics Integration](rendering_graphics.md) draws from it
+  without depending on Asset.
 
 ## Errors and diagnostics
 

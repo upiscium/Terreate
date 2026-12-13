@@ -517,6 +517,33 @@ _terreate_case(rendering_includes_asset_rendering
   "dependency-direction: modules/rendering/src/b\\.cpp:1: component 'rendering' includes component 'integration/asset_rendering'"
   ${_fx_core} ${_fx_rendering}
   "modules/rendering/src/b.cpp" "#include <terreate/integration/asset_rendering/light.hpp>")
+# The Rendering-Graphics Integration (#287) sees exactly Rendering and Graphics (plus Geometry and
+# Core); no Asset, no other Integration; Asset, Rendering and Graphics never see it.
+set(_fx_graphics "modules/graphics/include/terreate/graphics/device.hpp" "#include <terreate/core/result.hpp>")
+_terreate_case(rendering_graphics_legal_includes ""
+  ${_fx_core} ${_fx_rendering} ${_fx_graphics}
+  "integrations/rendering-graphics/src/ok.cpp"
+  "#include <terreate/rendering/light.hpp>\n#include <terreate/graphics/device.hpp>\n#include <terreate/geometry/matrix.hpp>\n#include <terreate/core/result.hpp>")
+_terreate_case(rendering_graphics_includes_asset
+  "dependency-direction: integrations/rendering-graphics/src/a\\.cpp:2: component 'integration/rendering_graphics' includes component 'asset'"
+  ${_fx_core} ${_fx_asset} ${_fx_rendering} ${_fx_graphics}
+  "integrations/rendering-graphics/src/a.cpp" "#include <terreate/rendering/light.hpp>\n#include <terreate/asset/image.hpp>")
+_terreate_case(rendering_graphics_includes_asset_graphics
+  "dependency-direction: integrations/rendering-graphics/src/i\\.cpp:1: component 'integration/rendering_graphics' includes component 'integration/asset_graphics'"
+  ${_fx_core}
+  "integrations/rendering-graphics/src/i.cpp" "#include <terreate/integration/asset_graphics/mesh_upload.hpp>")
+_terreate_case(asset_includes_rendering_graphics
+  "dependency-direction: modules/asset/src/r\\.cpp:1: component 'asset' includes component 'integration/rendering_graphics'"
+  ${_fx_core} ${_fx_asset}
+  "modules/asset/src/r.cpp" "#include <terreate/integration/rendering_graphics/mesh_draw.hpp>")
+_terreate_case(rendering_includes_rendering_graphics
+  "dependency-direction: modules/rendering/src/b\\.cpp:1: component 'rendering' includes component 'integration/rendering_graphics'"
+  ${_fx_core} ${_fx_rendering}
+  "modules/rendering/src/b.cpp" "#include <terreate/integration/rendering_graphics/mesh_shaders.hpp>")
+_terreate_case(graphics_includes_rendering_graphics
+  "dependency-direction: modules/graphics/src/b\\.cpp:1: component 'graphics' includes component 'integration/rendering_graphics'"
+  ${_fx_core} ${_fx_graphics}
+  "modules/graphics/src/b.cpp" "#include <terreate/integration/rendering_graphics/mesh_draw.hpp>")
 _terreate_case(example_reaches_private_header
   "private-reach: examples/e/main\\.cpp:1: '@examples' includes \"instance_query\\.hpp\""
   ${_fx_graphics_private}

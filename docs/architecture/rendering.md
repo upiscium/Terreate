@@ -2,7 +2,7 @@
 
 `Terreate::Rendering` (`terreate::rendering`) is a CPU-only Module for the data that rendering, culling and picking
 share: how an object is placed (`Transform`) and how a camera sees (the view matrix, the projection matrix and the
-options that describe the projection) and what shines (punctual lights). It is the future home of the mesh rendering (#287) and PBR (#289) data. Its first
+options that describe the projection) and what shines (punctual lights). It is the future home of PBR (#289) data; the mesh drawing of #287 is the separate [Rendering-Graphics Integration](rendering_graphics.md), which reads its values. Its first
 parts, described here, are the module skeleton, `Transform` and the camera `View` (part 1) and the lights (part 2); the Asset bridge (part 3) is the separate [Asset-Rendering Integration](asset_rendering.md). The plan table at the end lists the
 plan of #286, which is now complete.
 
@@ -203,7 +203,8 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 | Work | Relation |
 | --- | --- |
 | #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
-| #287 (mesh rendering), #289 (PBR) | Future consumers and co-residents of this module. |
+| #287 (mesh rendering) | Implemented as the separate [Rendering-Graphics Integration](rendering_graphics.md), a consumer of `Transform`, `View` and `DirectionalLight`. |
+| #289 (PBR) | Future consumer and co-resident of this module. |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
 | Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3, the separate [Asset-Rendering Integration](asset_rendering.md). |
 

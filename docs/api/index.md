@@ -16,6 +16,7 @@ graphics
 integration
 asset_graphics
 asset_rendering
+rendering_graphics
 asset_image_stb
 asset_gltf_cgltf
 asset_draco
@@ -40,6 +41,7 @@ asset_harfbuzz
 | Platform-Graphics Integration | `Terreate::IntegrationPlatformGraphics` | `terreate::integration` | [Integration](integration.md) |
 | Asset-Graphics Integration | `Terreate::IntegrationAssetGraphics` | `terreate::integration::asset_graphics` | [Asset-Graphics Integration](asset_graphics.md) |
 | Asset-Rendering Integration | `Terreate::IntegrationAssetRendering` | `terreate::integration::asset_rendering` | [Asset-Rendering Integration](asset_rendering.md) |
+| Rendering-Graphics Integration | `Terreate::IntegrationRenderingGraphics` | `terreate::integration::rendering_graphics` | [Rendering-Graphics Integration](rendering_graphics.md) |
 | stb_image Adapter | `Terreate::AdapterAssetImageStb` | `terreate::adapter::asset_image_stb` | [stb_image Adapter](asset_image_stb.md) |
 | cgltf Adapter | `Terreate::AdapterAssetGltfCgltf` | `terreate::adapter::asset_gltf_cgltf` | [cgltf Adapter](asset_gltf_cgltf.md) |
 | Draco Adapter | `Terreate::AdapterAssetDraco` | `terreate::adapter::asset_draco` | [Draco Adapter](asset_draco.md) |

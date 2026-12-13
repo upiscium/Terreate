@@ -347,6 +347,14 @@ the application owns the hierarchy. Its option, `TERREATE_BUILD_INTEGRATION_ASSE
 `TERREATE_BUILD_ASSET` and `TERREATE_BUILD_RENDERING` are, and turning it on without one of them is a configure error. Request it with
 `find_package(Terreate REQUIRED COMPONENTS IntegrationAssetRendering)`, which imports Asset, Rendering, Geometry and Core.
 
+The Rendering-Graphics Integration (#287 part 1), `Terreate::IntegrationRenderingGraphics`, draws meshes with Rendering's values through
+Graphics: the unlit and Lambert mesh shader presets (offline SPIR-V with a drift check), the per-draw push constants (128 bytes) and the
+per-frame uniform (112 bytes), pipeline and descriptor descriptions that fit them, and one validated draw recorder (see
+[Rendering-Graphics Integration](docs/architecture/rendering_graphics.md)). It links exactly Rendering and Graphics (Geometry, Core and
+Vulkan come through them) and needs no Asset. Its option, `TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS`, is on by default only when both
+`TERREATE_BUILD_RENDERING` and `TERREATE_BUILD_GRAPHICS` are, and turning it on without one of them is a configure error. Request it with
+`find_package(Terreate REQUIRED COMPONENTS IntegrationRenderingGraphics)`, which imports Rendering, Graphics, Geometry and Core.
+
 `cmake.package_smoke` checks this from outside the build tree (#285). It
 installs four packages (all components, Core only, Platform only, Graphics
 only), then configures separate consumer projects that use only

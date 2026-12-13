@@ -151,6 +151,28 @@ void boxPlan() {
         "applyTo replaces bindings and attributes and sets the topology");
   check(pipeline.vertex_entry_point == "main" && pipeline.cull_mode == vk::CullModeFlagBits::eBack,
         "applyTo leaves the other pipeline members alone");
+
+  // meshDrawInfo copies what a draw needs, one to one, and does not refer to the plan.
+  {
+    graphics::MeshDrawInfo info = ag::meshDrawInfo(plan);
+    check(info.vertex_count == plan.vertex_count && info.index_count == plan.index_count &&
+              info.index_type == plan.index_type && info.topology == plan.topology &&
+              info.binding == plan.binding && info.attributes == plan.attributes,
+          "meshDrawInfo copies the counts, index type, topology, binding and attributes");
+    check(info.vertex_count == 24 && info.index_count == 36 &&
+              info.index_type == vk::IndexType::eUint16 && info.indexed(),
+          "the box: 24 vertices, 36 uint16 indices");
+    graphics::GraphicsPipelineDescription from_info;
+    info.applyTo(from_info);
+    check(from_info.vertex_bindings == pipeline.vertex_bindings &&
+              from_info.vertex_attributes == pipeline.vertex_attributes &&
+              from_info.topology == pipeline.topology,
+          "MeshDrawInfo::applyTo is MeshUploadPlan::applyTo");
+    ag::MeshUploadPlan dropped = plan;
+    const graphics::MeshDrawInfo kept = ag::meshDrawInfo(dropped);
+    dropped = ag::MeshUploadPlan{};
+    check(kept == info, "the draw info outlives the plan it came from");
+  }
 }
 
 void unmappedAndBinding() {

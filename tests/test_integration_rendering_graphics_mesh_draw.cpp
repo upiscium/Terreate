@@ -1,0 +1,477 @@
+// #287 (GPU half): the objects the mesh helper describes, made on every usable device with the
+// validation layer on, and the checks of validateMeshDraw / writeMeshFrameUniforms that need real
+// objects. What gets DRAWN (the pixels) is the test example.mesh_scene.
+//   - all six SPIR-V blobs are accepted as shader modules (createMeshShaderModule), and the three
+//     pipelines built from the descriptions are accepted;
+//   - the frame uniform buffer: description, descriptor set, and writeMeshFrameUniforms through a
+//     mapping the call makes itself and through one the application made, read back from the
+//     buffer;
+//   - validateMeshDraw accepts the matching arguments and refuses, each with its own code, a
+//   pipeline
+//     of another vertex input or topology, a layout without the push-constant range or the uniform
+//     binding, buffers without their usage, too small or misaligned, and an index buffer that is
+//     missing or extra.
+#include <terreate/graphics/buffer.hpp>
+#include <terreate/graphics/descriptor_pool.hpp>
+#include <terreate/graphics/descriptor_set.hpp>
+#include <terreate/graphics/descriptor_set_layout.hpp>
+#include <terreate/graphics/graphics_pipeline.hpp>
+#include <terreate/graphics/pipeline_layout.hpp>
+#include <terreate/graphics/shader_module.hpp>
+#include <terreate/integration/rendering_graphics/mesh_draw.hpp>
+#include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+
+#include "gpu_device_loop.hpp"
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+namespace graphics = terreate::graphics;
+namespace rg = terreate::integration::rendering_graphics;
+
+const char *test_name = "integration.rendering_graphics.mesh_draw";
+
+struct Context {
+  int failures = 0;
+  bool check(bool condition, const std::string &message) {
+    if (!condition) {
+      ++failures;
+      std::fprintf(stderr, "%s: assertion=FAIL: %s\n", test_name, message.c_str());
+    }
+    return condition;
+  }
+  template <typename T> bool succeeded(const terreate::Result<T> &result, const std::string &what) {
+    if (result)
+      return true;
+    return check(false, what + ": " + result.error().code().message() + " " +
+                            result.error().context() + " " + result.error().detail());
+  }
+  template <typename T, typename Code>
+  bool failedWith(const terreate::Result<T> &result, Code error, const std::string &what) {
+    if (result)
+      return check(false, what + ": unexpectedly succeeded");
+    return check(result.error().code() == make_error_code(error),
+                 what + ": wrong error " + result.error().code().message());
+  }
+};
+Context context;
+
+// A mesh of 4 vertices of 32 bytes (position, normal, texcoord) drawn as 6 indices of 16 bits.
+graphics::MeshDrawInfo quadInfo() {
+  graphics::MeshDrawInfo info;
+  info.vertex_count = 4;
+  info.index_count = 6;
+  info.index_type = vk::IndexType::eUint16;
+  info.topology = vk::PrimitiveTopology::eTriangleList;
+  info.binding = vk::VertexInputBindingDescription{0, 32, vk::VertexInputRate::eVertex};
+  info.attributes = {{0, 0, vk::Format::eR32G32B32Sfloat, 0},
+                     {1, 0, vk::Format::eR32G32B32Sfloat, 12},
+                     {2, 0, vk::Format::eR32G32Sfloat, 24}};
+  return info;
+}
+
+std::optional<graphics::Buffer> makeBuffer(gpu_loop::DeviceRun &gpu, vk::DeviceSize size,
+                                           vk::BufferUsageFlags usage,
+                                           graphics::BufferMemoryIntent intent) {
+  graphics::BufferDescription description;
+  description.size = size;
+  description.usage = usage;
+  description.allocation = graphics::bufferAllocationFor(intent);
+  auto buffer = graphics::createBuffer(gpu.allocator, description);
+  if (!context.succeeded(buffer, "createBuffer"))
+    return std::nullopt;
+  return std::move(*buffer);
+}
+
+void shaderModules(gpu_loop::DeviceRun &gpu) {
+  const std::array<rg::MeshShader, 6> all{
+      rg::MeshShader::vertex_unlit,   rg::MeshShader::vertex_unlit_color,
+      rg::MeshShader::vertex_lambert, rg::MeshShader::vertex_lambert_color,
+      rg::MeshShader::fragment_unlit, rg::MeshShader::fragment_lambert};
+  for (const rg::MeshShader shader : all) {
+    const auto module = rg::createMeshShaderModule(gpu.device, shader);
+    context.succeeded(module, "createMeshShaderModule " + std::to_string(static_cast<int>(shader)));
+  }
+  context.failedWith(
+      rg::createMeshShaderModule(gpu.device, std::bit_cast<rg::MeshShader>(std::uint8_t{77})),
+      rg::MeshDrawError::invalid_request, "a value that is not a MeshShader");
+}
+
+void frameUniformBuffer(gpu_loop::DeviceRun &gpu) {
+  auto buffer =
+      makeBuffer(gpu, rg::mesh_frame_uniform_bytes, vk::BufferUsageFlagBits::eUniformBuffer,
+                 graphics::BufferMemoryIntent::host_sequential_write);
+  // The description of the helper is the one the buffer above is made with.
+  const auto description = rg::meshFrameBufferDescription();
+  context.check(description.size == rg::mesh_frame_uniform_bytes, "the description's size");
+  auto described = graphics::createBuffer(gpu.allocator, description);
+  if (!context.succeeded(described, "a buffer from meshFrameBufferDescription") || !buffer)
+    return;
+
+  rg::MeshFrameUniforms uniforms;
+  for (std::size_t i = 0; i < uniforms.view_projection.size(); ++i)
+    uniforms.view_projection[i] = static_cast<float>(i) + 0.5F;
+  uniforms.light_direction = {0.0F, -1.0F, 0.0F, 0.0F};
+  uniforms.light_color = {1.0F, 0.9F, 0.8F, 2.0F};
+  uniforms.ambient = {0.1F, 0.2F, 0.3F, 0.0F};
+
+  // The call maps and unmaps by itself.
+  context.check(!described->mapped(), "the new buffer is not mapped");
+  if (context.succeeded(rg::writeMeshFrameUniforms(*described, uniforms), "write (unmapped)")) {
+    context.check(!described->mapped(), "a buffer that was not mapped is unmapped again");
+    const auto mapped = described->map();
+    if (context.succeeded(mapped, "map to read back")) {
+      rg::MeshFrameUniforms read{};
+      std::memcpy(&read, *mapped, sizeof(read));
+      context.check(read.view_projection == uniforms.view_projection &&
+                        read.light_direction == uniforms.light_direction &&
+                        read.light_color == uniforms.light_color &&
+                        read.ambient == uniforms.ambient,
+                    "the bytes written are the uniforms");
+      context.succeeded(described->unmap(), "unmap");
+    }
+  }
+  // A buffer the application mapped stays mapped.
+  const auto mapped = buffer->map();
+  if (context.succeeded(mapped, "map the second buffer")) {
+    uniforms.ambient[0] = 0.75F;
+    if (context.succeeded(rg::writeMeshFrameUniforms(*buffer, uniforms), "write (mapped)")) {
+      context.check(buffer->mapped(), "a buffer the application mapped stays mapped");
+      rg::MeshFrameUniforms read{};
+      std::memcpy(&read, *mapped, sizeof(read));
+      context.check(read.ambient[0] == 0.75F, "the mapped write is visible through the mapping");
+    }
+    context.succeeded(buffer->unmap(), "unmap the second buffer");
+  }
+
+  // Too small, and not host visible.
+  if (auto small = makeBuffer(gpu, 64, vk::BufferUsageFlagBits::eUniformBuffer,
+                              graphics::BufferMemoryIntent::host_sequential_write))
+    context.failedWith(rg::writeMeshFrameUniforms(*small, uniforms),
+                       rg::MeshDrawError::buffer_range_out_of_bounds, "a 64-byte buffer");
+  if (auto device_local = makeBuffer(gpu, rg::mesh_frame_uniform_bytes,
+                                     vk::BufferUsageFlagBits::eUniformBuffer |
+                                         vk::BufferUsageFlagBits::eTransferDst,
+                                     graphics::BufferMemoryIntent::device_local)) {
+    const auto result = rg::writeMeshFrameUniforms(*device_local, uniforms);
+    // The device-local intent asks for no host access, so the buffer cannot be mapped (on any
+    // device, including those whose memory happens to be host visible): the Graphics error of
+    // map() is returned unchanged.
+    context.check(
+        !result && (result.error().code() ==
+                        graphics::make_error_code(graphics::BufferError::not_host_visible) ||
+                    result.error().code() == graphics::make_error_code(
+                                                 graphics::BufferError::unsupported_configuration)),
+        "a buffer without host access is refused by map(): " +
+            (result ? std::string("it was written") : result.error().code().message()));
+  }
+}
+
+void drawValidation(gpu_loop::DeviceRun &gpu) {
+  auto &device = gpu.device;
+  const graphics::MeshDrawInfo info = quadInfo();
+
+  // The objects of one correct draw.
+  auto vertex_module = rg::createMeshShaderModule(device, rg::MeshShader::vertex_unlit);
+  auto fragment_module = rg::createMeshShaderModule(device, rg::MeshShader::fragment_unlit);
+  auto lambert_vertex = rg::createMeshShaderModule(device, rg::MeshShader::vertex_lambert);
+  auto lambert_fragment = rg::createMeshShaderModule(device, rg::MeshShader::fragment_lambert);
+  if (!context.succeeded(vertex_module, "vertex module") ||
+      !context.succeeded(fragment_module, "fragment module") ||
+      !context.succeeded(lambert_vertex, "lambert vertex module") ||
+      !context.succeeded(lambert_fragment, "lambert fragment module"))
+    return;
+  auto set_layout =
+      graphics::createDescriptorSetLayout(device, rg::meshFrameDescriptorSetLayoutDescription());
+  if (!context.succeeded(set_layout, "set layout"))
+    return;
+  const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
+  auto layout =
+      graphics::createPipelineLayout(device, set_layouts, rg::meshPipelineLayoutDescription());
+  if (!context.succeeded(layout, "pipeline layout"))
+    return;
+  auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
+  if (!context.succeeded(pool_description, "pool description"))
+    return;
+  auto pool = graphics::createDescriptorPool(device, *pool_description);
+  if (!context.succeeded(pool, "descriptor pool"))
+    return;
+  auto set = pool->allocate(*set_layout);
+  if (!context.succeeded(set, "descriptor set"))
+    return;
+  auto uniforms =
+      makeBuffer(gpu, rg::mesh_frame_uniform_bytes, vk::BufferUsageFlagBits::eUniformBuffer,
+                 graphics::BufferMemoryIntent::host_sequential_write);
+  if (!uniforms ||
+      !context.succeeded(rg::updateMeshFrameDescriptor(device, *set_layout, *set, *uniforms),
+                         "updateMeshFrameDescriptor"))
+    return;
+
+  rg::MeshPipelineRequest request;
+  request.color_format = vk::Format::eR8G8B8A8Unorm;
+  auto description = rg::meshPipelineDescription(info, request);
+  if (!context.succeeded(description, "meshPipelineDescription"))
+    return;
+  auto pipeline = graphics::createGraphicsPipeline(device, *layout, *vertex_module,
+                                                   *fragment_module, *description);
+  if (!context.succeeded(pipeline, "the unlit pipeline"))
+    return;
+  // The alpha-blended one, with a depth format, and the lambert one: accepted by the device.
+  rg::MeshPipelineRequest blended = request;
+  blended.blend = rg::MeshBlend::alpha_blended;
+  blended.depth_format = vk::Format::eD16Unorm;
+  if (auto blended_description = rg::meshPipelineDescription(info, blended);
+      context.succeeded(blended_description, "alpha-blended description"))
+    context.succeeded(graphics::createGraphicsPipeline(device, *layout, *vertex_module,
+                                                       *fragment_module, *blended_description),
+                      "the alpha-blended pipeline");
+  rg::MeshPipelineRequest lit = request;
+  lit.shading = rg::MeshShading::lambert;
+  if (auto lit_description = rg::meshPipelineDescription(info, lit);
+      context.succeeded(lit_description, "lambert description"))
+    context.succeeded(graphics::createGraphicsPipeline(device, *layout, *lambert_vertex,
+                                                       *lambert_fragment, *lit_description),
+                      "the lambert pipeline");
+
+  auto vertex =
+      makeBuffer(gpu, 4 * 32 + 16,
+                 vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                 graphics::BufferMemoryIntent::device_local);
+  auto index = makeBuffer(
+      gpu, 6 * 2 + 4, vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+      graphics::BufferMemoryIntent::device_local);
+  if (!vertex || !index)
+    return;
+
+  rg::MeshDrawParams params;
+  params.pipeline = &*pipeline;
+  params.layout = &*layout;
+  params.frame_set = &*set;
+  params.mesh = &info;
+  params.vertex_buffer = &*vertex;
+  params.index_buffer = &*index;
+  context.succeeded(rg::validateMeshDraw(params), "the matching arguments");
+
+  // Offsets inside the slack of the buffers are fine.
+  rg::MeshDrawParams shifted = params;
+  shifted.vertex_offset = 16;
+  shifted.index_offset = 4;
+  context.succeeded(rg::validateMeshDraw(shifted), "offsets that still fit");
+
+  // Nulls.
+  for (std::size_t i = 0; i < 5; ++i) {
+    rg::MeshDrawParams missing = params;
+    switch (i) {
+    case 0:
+      missing.pipeline = nullptr;
+      break;
+    case 1:
+      missing.layout = nullptr;
+      break;
+    case 2:
+      missing.frame_set = nullptr;
+      break;
+    case 3:
+      missing.mesh = nullptr;
+      break;
+    default:
+      missing.vertex_buffer = nullptr;
+      break;
+    }
+    context.failedWith(rg::validateMeshDraw(missing), rg::MeshDrawError::null_resource,
+                       "a null member " + std::to_string(i));
+  }
+
+  // Buffers.
+  rg::MeshDrawParams range = params;
+  range.vertex_offset = 17;
+  context.failedWith(rg::validateMeshDraw(range), rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "a vertex offset that is not a multiple of 4");
+  range.vertex_offset = 20;
+  context.failedWith(rg::validateMeshDraw(range), rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "vertices that run past the buffer");
+  range = params;
+  range.index_offset = 3;
+  context.failedWith(rg::validateMeshDraw(range), rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "an index offset that is not a multiple of the index size");
+  range.index_offset = 6;
+  context.failedWith(rg::validateMeshDraw(range), rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "indices that run past the buffer");
+  if (auto no_usage = makeBuffer(gpu, 256, vk::BufferUsageFlagBits::eTransferDst,
+                                 graphics::BufferMemoryIntent::device_local)) {
+    rg::MeshDrawParams usage = params;
+    usage.vertex_buffer = &*no_usage;
+    context.failedWith(rg::validateMeshDraw(usage), rg::MeshDrawError::buffer_usage,
+                       "a vertex buffer without eVertexBuffer");
+    usage = params;
+    usage.index_buffer = &*no_usage;
+    context.failedWith(rg::validateMeshDraw(usage), rg::MeshDrawError::buffer_usage,
+                       "an index buffer without eIndexBuffer");
+  }
+  rg::MeshDrawParams no_index = params;
+  no_index.index_buffer = nullptr;
+  context.failedWith(rg::validateMeshDraw(no_index), rg::MeshDrawError::index_buffer_mismatch,
+                     "an indexed mesh without an index buffer");
+  graphics::MeshDrawInfo plain = info;
+  plain.index_count = 0;
+  plain.index_type = vk::IndexType::eNoneKHR;
+  rg::MeshDrawParams extra_index = params;
+  extra_index.mesh = &plain;
+  context.failedWith(rg::validateMeshDraw(extra_index), rg::MeshDrawError::index_buffer_mismatch,
+                     "an index buffer for a mesh that is not indexed");
+  extra_index.index_buffer = nullptr;
+  context.succeeded(rg::validateMeshDraw(extra_index),
+                    "a mesh that is not indexed with no index buffer");
+}
+
+void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
+  auto &device = gpu.device;
+  const graphics::MeshDrawInfo info = quadInfo();
+  auto vertex_module = rg::createMeshShaderModule(device, rg::MeshShader::vertex_unlit);
+  auto fragment_module = rg::createMeshShaderModule(device, rg::MeshShader::fragment_unlit);
+  auto set_layout =
+      graphics::createDescriptorSetLayout(device, rg::meshFrameDescriptorSetLayoutDescription());
+  if (!context.succeeded(vertex_module, "vertex module") ||
+      !context.succeeded(fragment_module, "fragment module") ||
+      !context.succeeded(set_layout, "set layout"))
+    return;
+  const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
+  auto layout =
+      graphics::createPipelineLayout(device, set_layouts, rg::meshPipelineLayoutDescription());
+  auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
+  if (!context.succeeded(layout, "pipeline layout") ||
+      !context.succeeded(pool_description, "pool description"))
+    return;
+  auto pool = graphics::createDescriptorPool(device, *pool_description);
+  if (!context.succeeded(pool, "descriptor pool"))
+    return;
+  auto set = pool->allocate(*set_layout);
+  auto vertex = makeBuffer(gpu, 128, vk::BufferUsageFlagBits::eVertexBuffer,
+                           graphics::BufferMemoryIntent::device_local);
+  auto index = makeBuffer(gpu, 12, vk::BufferUsageFlagBits::eIndexBuffer,
+                          graphics::BufferMemoryIntent::device_local);
+  if (!context.succeeded(set, "descriptor set") || !vertex || !index)
+    return;
+
+  rg::MeshPipelineRequest request;
+  request.color_format = vk::Format::eR8G8B8A8Unorm;
+  const auto description = rg::meshPipelineDescription(info, request);
+  if (!context.succeeded(description, "description"))
+    return;
+
+  // A pipeline whose vertex input is another one (the position only, 12 bytes) is refused.
+  graphics::MeshDrawInfo position_only = info;
+  position_only.binding.stride = 12;
+  position_only.attributes = {{0, 0, vk::Format::eR32G32B32Sfloat, 0}};
+  const auto other_description = rg::meshPipelineDescription(position_only, request);
+  if (context.succeeded(other_description, "position-only description")) {
+    auto other = graphics::createGraphicsPipeline(device, *layout, *vertex_module, *fragment_module,
+                                                  *other_description);
+    if (context.succeeded(other, "the position-only pipeline")) {
+      rg::MeshDrawParams params;
+      params.pipeline = &*other;
+      params.layout = &*layout;
+      params.frame_set = &*set;
+      params.mesh = &info;
+      params.vertex_buffer = &*vertex;
+      params.index_buffer = &*index;
+      context.failedWith(rg::validateMeshDraw(params),
+                         rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                         "a pipeline of another vertex input");
+      params.mesh = &position_only;
+      params.index_buffer = &*index; // the copy is still indexed
+      context.succeeded(rg::validateMeshDraw(params), "the matching position-only mesh");
+    }
+  }
+  // A pipeline of another topology is refused.
+  graphics::MeshDrawInfo lines = info;
+  lines.topology = vk::PrimitiveTopology::eLineList;
+  const auto line_description = rg::meshPipelineDescription(lines, request);
+  if (context.succeeded(line_description, "line description")) {
+    auto line_pipeline = graphics::createGraphicsPipeline(device, *layout, *vertex_module,
+                                                          *fragment_module, *line_description);
+    if (context.succeeded(line_pipeline, "the line pipeline")) {
+      rg::MeshDrawParams params;
+      params.pipeline = &*line_pipeline;
+      params.layout = &*layout;
+      params.frame_set = &*set;
+      params.mesh = &info;
+      params.vertex_buffer = &*vertex;
+      params.index_buffer = &*index;
+      context.failedWith(rg::validateMeshDraw(params),
+                         rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                         "a pipeline of another topology");
+    }
+  }
+
+  // A layout without the 128-byte range, and one without the uniform binding.
+  auto pipeline = graphics::createGraphicsPipeline(device, *layout, *vertex_module,
+                                                   *fragment_module, *description);
+  if (!context.succeeded(pipeline, "the pipeline"))
+    return;
+  graphics::PipelineLayoutDescription half;
+  half.push_constant_ranges = {vk::PushConstantRange{
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 64}};
+  auto small_layout = graphics::createPipelineLayout(device, set_layouts, half);
+  if (context.succeeded(small_layout, "a pipeline layout with 64 bytes")) {
+    rg::MeshDrawParams params;
+    params.pipeline = &*pipeline;
+    params.layout = &*small_layout;
+    params.frame_set = &*set;
+    params.mesh = &info;
+    params.vertex_buffer = &*vertex;
+    params.index_buffer = &*index;
+    context.failedWith(rg::validateMeshDraw(params), rg::MeshDrawError::layout_mismatch,
+                       "a layout with another push-constant range");
+  }
+  graphics::DescriptorSetLayoutDescription storage;
+  storage.bindings = {{0, vk::DescriptorType::eStorageBuffer, 1,
+                       vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment}};
+  auto storage_layout = graphics::createDescriptorSetLayout(device, storage);
+  if (context.succeeded(storage_layout, "a storage-buffer set layout")) {
+    const std::array<const graphics::DescriptorSetLayout *, 1> storage_layouts{&*storage_layout};
+    auto other_layout = graphics::createPipelineLayout(device, storage_layouts,
+                                                       rg::meshPipelineLayoutDescription());
+    if (context.succeeded(other_layout, "a pipeline layout with a storage buffer at set 0")) {
+      rg::MeshDrawParams params;
+      params.pipeline = &*pipeline;
+      params.layout = &*other_layout;
+      params.frame_set = &*set;
+      params.mesh = &info;
+      params.vertex_buffer = &*vertex;
+      params.index_buffer = &*index;
+      context.failedWith(rg::validateMeshDraw(params), rg::MeshDrawError::layout_mismatch,
+                         "a layout whose set 0 binding 0 is not a uniform buffer");
+    }
+  }
+}
+
+gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
+  const int failures_before = context.failures;
+  shaderModules(run);
+  frameUniformBuffer(run);
+  drawValidation(run);
+  pipelineAndLayoutMismatch(run);
+  return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
+                                             : gpu_loop::DeviceOutcome::failed;
+}
+
+} // namespace
+
+int main() {
+  const int status = gpu_loop::runOnEveryDevice(
+      {test_name, "mesh_draw", "terreate-rendering-graphics-mesh-draw"}, exercise);
+  if (status == EXIT_SUCCESS && context.failures != 0)
+    return EXIT_FAILURE;
+  return status;
+}

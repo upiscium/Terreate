@@ -72,6 +72,18 @@ endif()
 option(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING
   "Build the optional, CPU-only Terreate Asset-Rendering Integration component"
   ${_terreate_integration_asset_rendering_default})
+# The Rendering-Graphics Integration (#287, part 1) draws Rendering's values (transforms, lights) with
+# Graphics: the baseline mesh shaders and one validated draw recorder. Same rule: on by default only
+# when both of its dependencies are, and a configure error when asked for without one of them.
+# Rendering and Graphics never depend on each other or on it, and it needs no Asset.
+if(TERREATE_BUILD_RENDERING AND TERREATE_BUILD_GRAPHICS)
+  set(_terreate_integration_rendering_graphics_default ON)
+else()
+  set(_terreate_integration_rendering_graphics_default OFF)
+endif()
+option(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS
+  "Build the optional Terreate Rendering-Graphics Integration component"
+  ${_terreate_integration_rendering_graphics_default})
 # The stb_image Adapter (#277) decodes baseline image formats from memory into an
 # Asset ImageData. stb_image is a single header compiled into the Adapter's static
 # library only: it is a build-time input, never a package dependency. Where the
@@ -1291,6 +1303,18 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
   endforeach()
 endif()
 
+if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+  foreach(_terreate_integration_dependency IN ITEMS RENDERING GRAPHICS)
+    if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
+      message(FATAL_ERROR
+        "TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=ON requires "
+        "TERREATE_BUILD_${_terreate_integration_dependency}=ON; Terreate does "
+        "not enable a component implicitly. Enable it, or set "
+        "TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=OFF")
+    endif()
+  endforeach()
+endif()
+
 if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
   if(NOT TERREATE_BUILD_ASSET)
     message(FATAL_ERROR
@@ -1677,6 +1701,9 @@ endif()
 if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
   add_subdirectory(integrations/asset-rendering)
 endif()
+if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+  add_subdirectory(integrations/rendering-graphics)
+endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
   add_subdirectory(adapters/asset-image-stb)
 endif()
@@ -2055,6 +2082,79 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     target_link_libraries(terreate_asset_rendering_header_check PRIVATE
       Terreate::IntegrationAssetRendering)
     terreate_configure_target(terreate_asset_rendering_header_check)
+  endif()
+
+  # #287 part 1: the Rendering-Graphics Integration (Rendering, Graphics, Geometry, Core; no Asset).
+  # The shaders test is CPU only (blobs validated and pinned, descriptions, push constant packing);
+  # the drift test compares the GLSL SHA-256 recorded in src/mesh_spirv.cpp with the GLSL files and
+  # needs no shader compiler; the GPU test draws offscreen and reads back.
+  if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+    add_executable(terreate_integration_rendering_graphics_mesh_shaders_tests
+      tests/test_integration_rendering_graphics_mesh_shaders.cpp)
+    target_link_libraries(terreate_integration_rendering_graphics_mesh_shaders_tests PRIVATE
+      Terreate::IntegrationRenderingGraphics)
+    terreate_configure_target(terreate_integration_rendering_graphics_mesh_shaders_tests)
+    add_test(NAME integration.rendering_graphics.mesh_shaders
+      COMMAND terreate_integration_rendering_graphics_mesh_shaders_tests)
+    set_tests_properties(integration.rendering_graphics.mesh_shaders PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics\\.mesh_shaders: mesh_shaders=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.rendering_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    add_test(NAME integration.rendering_graphics.mesh_shader_drift
+      COMMAND ${CMAKE_COMMAND}
+        -DTERREATE_MESH_RENDERING_GRAPHICS_DIR=${PROJECT_SOURCE_DIR}/integrations/rendering-graphics
+        -P ${PROJECT_SOURCE_DIR}/integrations/rendering-graphics/shaders/check_mesh_spirv.cmake)
+    set_tests_properties(integration.rendering_graphics.mesh_shader_drift PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics\\.mesh_shader_drift: mesh_shader_drift=PASS")
+
+    add_executable(terreate_integration_rendering_graphics_mesh_draw_tests
+      tests/test_integration_rendering_graphics_mesh_draw.cpp)
+    target_link_libraries(terreate_integration_rendering_graphics_mesh_draw_tests PRIVATE
+      Terreate::IntegrationRenderingGraphics)
+    terreate_configure_target(terreate_integration_rendering_graphics_mesh_draw_tests)
+    add_test(NAME integration.rendering_graphics.mesh_draw
+      COMMAND terreate_integration_rendering_graphics_mesh_draw_tests)
+    set_tests_properties(integration.rendering_graphics.mesh_draw PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics\\.mesh_draw: mesh_draw=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics\\.mesh_draw: mesh_draw=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # The scene of examples/mesh (mesh upload through the Asset-Graphics Integration, the mesh
+    # shaders and the draw recorder) drawn offscreen with the example's own header and read back.
+    if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+      add_executable(terreate_example_mesh_scene_tests tests/test_example_mesh_scene.cpp)
+      target_link_libraries(terreate_example_mesh_scene_tests PRIVATE
+        Terreate::IntegrationRenderingGraphics Terreate::IntegrationAssetGraphics)
+      target_include_directories(terreate_example_mesh_scene_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/mesh")
+      terreate_configure_target(terreate_example_mesh_scene_tests)
+      add_test(NAME example.mesh_scene COMMAND terreate_example_mesh_scene_tests)
+      set_tests_properties(example.mesh_scene PROPERTIES
+        PASS_REGULAR_EXPRESSION "example\\.mesh_scene: mesh_scene=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION "example\\.mesh_scene: mesh_scene=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "example\\.mesh_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+    endif()
+
+    set(_terreate_rendering_graphics_header_sources "")
+    foreach(_terreate_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw)
+      set(_terreate_rendering_graphics_header_source
+        "${CMAKE_CURRENT_BINARY_DIR}/rendering_graphics_header_check/${_terreate_rendering_graphics_header}.cpp")
+      file(GENERATE OUTPUT "${_terreate_rendering_graphics_header_source}"
+        CONTENT "#include <terreate/integration/rendering_graphics/${_terreate_rendering_graphics_header}.hpp>\n")
+      list(APPEND _terreate_rendering_graphics_header_sources
+        "${_terreate_rendering_graphics_header_source}")
+    endforeach()
+    add_library(terreate_rendering_graphics_header_check OBJECT
+      ${_terreate_rendering_graphics_header_sources})
+    target_link_libraries(terreate_rendering_graphics_header_check PRIVATE
+      Terreate::IntegrationRenderingGraphics)
+    terreate_configure_target(terreate_rendering_graphics_header_check)
   endif()
 
   if(TERREATE_BUILD_GRAPHICS)
@@ -2804,6 +2904,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       # renderer, #344). Without it the other examples are unchanged.
       if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
         add_subdirectory(examples/text)
+        # The mesh example draws with the Rendering-Graphics Integration as well (#287).
+        if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+          add_subdirectory(examples/mesh)
+        endif()
         # The IBL example samples an uploaded IblData (#290): the same Integration.
         add_subdirectory(examples/ibl)
       endif()
@@ -3670,6 +3774,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetRenderingTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+    export(TARGETS terreate_integration_rendering_graphics
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationRenderingGraphicsTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
   if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
     export(TARGETS terreate_adapter_asset_image_stb
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetImageStbTargets.cmake"
@@ -3806,6 +3915,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
     install(EXPORT TerreateIntegrationAssetRenderingTargets
       FILE TerreateIntegrationAssetRenderingTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
+    install(EXPORT TerreateIntegrationRenderingGraphicsTargets
+      FILE TerreateIntegrationRenderingGraphicsTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()
