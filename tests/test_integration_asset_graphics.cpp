@@ -207,8 +207,9 @@ bool roundTrip(Gpu &gpu, const ag::MeshUploadPlan &plan, const ag::MeshBuffers &
     const std::size_t used =
         std::size_t{plan.index_count} * (plan.index_type == vk::IndexType::eUint16 ? 2U : 4U);
     check(used <= index.size() && index.size() - used < 4 &&
-              std::all_of(index.begin() + static_cast<std::ptrdiff_t>(used), index.end(),
-                          [](std::byte b) { return b == std::byte{0}; }),
+              std::all_of(
+                  index.begin() + static_cast<std::ptrdiff_t>(used), index.end(),
+                  [](std::byte b) { return b == std::byte{0}; }),
           label + ": the index padding reads back as zero");
   }
 

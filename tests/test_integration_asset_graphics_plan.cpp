@@ -342,8 +342,6 @@ void errors() {
           "every MeshUploadError has a message");
 }
 
-} // namespace
-
 // An odd number of uint16 indices is padded to 4 bytes; the count stays the true one.
 void oddIndices() {
   const auto triangle = terreate::unwrap(asset::triangle({}));
@@ -360,10 +358,9 @@ void oddIndices() {
         "3 uint16 indices: 8 index bytes, the last 2 zero, the count stays 3");
   check(plan.vertex_bytes.size() % 4 == 0 && plan.vertex_buffer.size == plan.vertex_bytes.size(),
         "the vertex bytes are a multiple of 4");
-  // The bytes the upload batch would see are all 4-byte sized.
-  const auto items_ok = (plan.index_bytes.size() % 4) == 0 && (plan.vertex_bytes.size() % 4) == 0;
-  check(items_ok, "both upload payloads are multiples of 4");
 }
+
+} // namespace
 
 int main() {
   boxPlan();
