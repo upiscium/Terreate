@@ -34,11 +34,11 @@ bool vecNear(const Vec3 &v, double x, double y, double z, double tolerance) {
 }
 
 // Quaternion for a rotation of `degrees` about a unit axis, in float.
-Quat axisAngle(double ax, double ay, double az, double degrees) {
+Quat axisAngle(const std::array<double, 3> &axis, double degrees) {
   const double half = degrees * 3.14159265358979323846 / 360.0;
   const double s = std::sin(half);
-  return {static_cast<float>(ax * s), static_cast<float>(ay * s), static_cast<float>(az * s),
-          static_cast<float>(std::cos(half))};
+  return {static_cast<float>(axis[0] * s), static_cast<float>(axis[1] * s),
+          static_cast<float>(axis[2] * s), static_cast<float>(std::cos(half))};
 }
 
 // v' = v + 2w (q x v) + 2 q x (q x v), the textbook rotation of v by a unit quaternion.
@@ -66,22 +66,22 @@ void testDirectionRule() {
   check(identity && *identity == Vec3{0.0F, 0.0F, -1.0F}, "identity -> exactly (0, 0, -1)");
 
   // Rx(+90): the third column is (0, -sin, cos) = (0, -1, 0), so the direction is (0, +1, 0).
-  Transform rx{.rotation = axisAngle(1, 0, 0, 90.0)};
+  Transform rx{.rotation = axisAngle({1, 0, 0}, 90.0)};
   auto dx = lightDirection(toMatrix(rx));
   check(dx && vecNear(*dx, 0, 1, 0, 1e-6), "Rx(90) turns -Z to +Y");
 
   // Ry(+90): the third column is (sin, 0, cos) = (1, 0, 0), so the direction is (-1, 0, 0).
-  Transform ry{.rotation = axisAngle(0, 1, 0, 90.0)};
+  Transform ry{.rotation = axisAngle({0, 1, 0}, 90.0)};
   auto dy = lightDirection(toMatrix(ry));
   check(dy && vecNear(*dy, -1, 0, 0, 1e-6), "Ry(90) turns -Z to -X");
 
   // Rz leaves the Z axis alone.
-  Transform rz{.rotation = axisAngle(0, 0, 1, 37.0)};
+  Transform rz{.rotation = axisAngle({0, 0, 1}, 37.0)};
   auto dz = lightDirection(toMatrix(rz));
   check(dz && vecNear(*dz, 0, 0, -1, 1e-6), "Rz keeps -Z");
 
   // Ry(180): -Z becomes +Z.
-  Transform flip{.rotation = axisAngle(0, 1, 0, 180.0)};
+  Transform flip{.rotation = axisAngle({0, 1, 0}, 180.0)};
   auto df = lightDirection(toMatrix(flip));
   check(df && vecNear(*df, 0, 0, 1, 1e-6), "Ry(180) turns -Z to +Z");
 
@@ -106,7 +106,7 @@ void testDirectionRule() {
 void testScaleAndMirror() {
   // Positive non-uniform scale with Ry(90): the column is 5 * (1, 0, 0); x and y scales do not
   // touch the third column.
-  Transform t{.rotation = axisAngle(0, 1, 0, 90.0), .scale = {100.0F, 0.01F, 5.0F}};
+  Transform t{.rotation = axisAngle({0, 1, 0}, 90.0), .scale = {100.0F, 0.01F, 5.0F}};
   auto d = lightDirection(toMatrix(t));
   check(d && vecNear(*d, -1, 0, 0, 1e-6), "non-uniform positive scale: Ry(90) -> -X");
 
@@ -114,7 +114,7 @@ void testScaleAndMirror() {
   Transform mx{.scale = {-1.0F, 1.0F, 1.0F}};
   auto dmx = lightDirection(toMatrix(mx));
   check(dmx && *dmx == Vec3{0.0F, 0.0F, -1.0F}, "mirror in x keeps -Z");
-  Transform mxy{.rotation = axisAngle(0, 1, 0, 90.0), .scale = {-3.0F, -2.0F, 1.0F}};
+  Transform mxy{.rotation = axisAngle({0, 1, 0}, 90.0), .scale = {-3.0F, -2.0F, 1.0F}};
   auto dmxy = lightDirection(toMatrix(mxy));
   check(dmxy && vecNear(*dmxy, -1, 0, 0, 1e-6), "mirror in x and y keeps the rotated direction");
 
@@ -155,7 +155,7 @@ void testDirectionErrors() {
 
 void testPosition() {
   Transform t{.translation = {1.5F, -2.0F, 3.25F},
-              .rotation = axisAngle(0, 1, 0, 40.0),
+              .rotation = axisAngle({0, 1, 0}, 40.0),
               .scale = {2.0F, 3.0F, 4.0F}};
   check(lightPosition(toMatrix(t)) == Vec3{1.5F, -2.0F, 3.25F}, "position is the translation");
   check(lightPosition(geometry::identity()) == Vec3{0.0F, 0.0F, 0.0F}, "identity position");
@@ -278,7 +278,7 @@ void testValidateSpot() {
   // The variant dispatches to the right overload.
   Light any = SpotLight{};
   check(validate(any).has_value(), "variant: valid spot");
-  std::get<SpotLight>(any).outer_cone_angle = 2.0F;
+  any = SpotLight{.outer_cone_angle = 2.0F};
   check(hasError(validate(any), RenderingError::invalid_light_value), "variant: invalid spot");
   any = DirectionalLight{.intensity = -1.0F};
   check(hasError(validate(any), RenderingError::invalid_light_value), "variant: directional");
@@ -287,7 +287,7 @@ void testValidateSpot() {
 }
 
 void testBuilders() {
-  Transform t{.translation = {1.0F, 2.0F, 3.0F}, .rotation = axisAngle(0, 1, 0, 90.0)};
+  Transform t{.translation = {1.0F, 2.0F, 3.0F}, .rotation = axisAngle({0, 1, 0}, 90.0)};
 
   auto spot = makeSpotLight(t, {1.0F, 0.5F, 0.25F}, 800.0F, 20.0F, 0.1F, 0.4F);
   check(spot.has_value(), "makeSpotLight(Transform)");
@@ -319,7 +319,7 @@ void testBuilders() {
 
   // A mirrored, scaled placement uses the -Z rule of the matrix.
   Transform m{.translation = {0.0F, 4.0F, 0.0F},
-              .rotation = axisAngle(1, 0, 0, 90.0),
+              .rotation = axisAngle({1, 0, 0}, 90.0),
               .scale = {-2.0F, 3.0F, 0.5F}};
   auto ms = makeSpotLight(m, white, 1.0F, std::nullopt, 0.0F, 0.5F);
   check(ms && vecNear(ms->direction, 0, 1, 0, 1e-6) && ms->position == Vec3{0.0F, 4.0F, 0.0F},
