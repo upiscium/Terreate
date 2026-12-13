@@ -203,6 +203,13 @@ bool roundTrip(Gpu &gpu, const ag::MeshUploadPlan &plan, const ag::MeshBuffers &
     check(index.size() == plan.index_bytes.size() &&
               std::equal(index.begin(), index.end(), plan.index_bytes.begin()),
           label + ": the index buffer holds the plan's index bytes");
+    // The indices are intact and any pad (index_count * size .. the end) is zero.
+    const std::size_t used =
+        std::size_t{plan.index_count} * (plan.index_type == vk::IndexType::eUint16 ? 2U : 4U);
+    check(used <= index.size() && index.size() - used < 4 &&
+              std::all_of(index.begin() + static_cast<std::ptrdiff_t>(used), index.end(),
+                          [](std::byte b) { return b == std::byte{0}; }),
+          label + ": the index padding reads back as zero");
   }
 
   // The application retires the staging buffers with the real receipt.
@@ -313,6 +320,21 @@ int exercise(const graphics::Instance &instance, const graphics::PhysicalDeviceC
     if (!check(bool(buffers), "plane buffers"))
       return EXIT_FAILURE;
     if (!roundTrip(gpu, *plan, *buffers, "plane"))
+      return EXIT_FAILURE;
+  }
+
+  // Indexed with an odd number of uint16 indices: a triangle (3 indices, padded to 8 bytes).
+  {
+    const auto triangle = terreate::unwrap(asset::triangle({}));
+    const auto plan = ag::planMeshUpload(triangle, upload_description({position, normal}));
+    if (!check(bool(plan) && plan->index_count == 3 && plan->index_bytes.size() == 8 &&
+                   plan->index_type == vk::IndexType::eUint16,
+               "triangle plan"))
+      return EXIT_FAILURE;
+    auto buffers = ag::createMeshBuffers(*allocator, *plan);
+    if (!check(bool(buffers) && buffers->index.has_value(), "triangle buffers"))
+      return EXIT_FAILURE;
+    if (!roundTrip(gpu, *plan, *buffers, "triangle"))
       return EXIT_FAILURE;
   }
 

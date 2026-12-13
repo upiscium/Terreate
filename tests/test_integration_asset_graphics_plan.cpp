@@ -344,8 +344,30 @@ void errors() {
 
 } // namespace
 
+// An odd number of uint16 indices is padded to 4 bytes; the count stays the true one.
+void oddIndices() {
+  const auto triangle = terreate::unwrap(asset::triangle({}));
+  const auto indices = std::get<std::vector<std::uint16_t>>(triangle.indices);
+  const auto result = ag::planMeshUpload(triangle, describe({{position, 0}}));
+  if (!check(bool(result) && indices.size() == 3, "a triangle plans"))
+    return;
+  const auto &plan = *result;
+  const auto expected = bytesOf(indices);
+  check(plan.index_type == vk::IndexType::eUint16 && plan.index_count == 3 &&
+            plan.index_bytes.size() == 8 && plan.index_buffer && plan.index_buffer->size == 8 &&
+            std::equal(expected.begin(), expected.end(), plan.index_bytes.begin()) &&
+            plan.index_bytes[6] == std::byte{0} && plan.index_bytes[7] == std::byte{0},
+        "3 uint16 indices: 8 index bytes, the last 2 zero, the count stays 3");
+  check(plan.vertex_bytes.size() % 4 == 0 && plan.vertex_buffer.size == plan.vertex_bytes.size(),
+        "the vertex bytes are a multiple of 4");
+  // The bytes the upload batch would see are all 4-byte sized.
+  const auto items_ok = (plan.index_bytes.size() % 4) == 0 && (plan.vertex_bytes.size() % 4) == 0;
+  check(items_ok, "both upload payloads are multiples of 4");
+}
+
 int main() {
   boxPlan();
+  oddIndices();
   unmappedAndBinding();
   spherePlan();
   wideIndices();
