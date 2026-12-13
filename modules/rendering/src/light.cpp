@@ -48,17 +48,23 @@ Result<void> badDirection(const char *operation) {
 // The members shared by every kind: finiteness, then range.
 Result<void> checkFinite(const Vec3 &color, float intensity, const std::optional<float> &range,
                          const char *operation) {
-  if (!finite(color)) return nonFinite(operation, "the color");
-  if (!geometry::isFinite(intensity)) return nonFinite(operation, "the intensity");
-  if (!finite(range)) return nonFinite(operation, "the range");
+  if (!finite(color))
+    return nonFinite(operation, "the color");
+  if (!geometry::isFinite(intensity))
+    return nonFinite(operation, "the intensity");
+  if (!finite(range))
+    return nonFinite(operation, "the range");
   return {};
 }
 
 Result<void> checkRanges(const Vec3 &color, float intensity, const std::optional<float> &range,
                          const char *operation) {
-  if (!colorInUnit(color)) return badValue(operation, "the color");
-  if (!(intensity >= 0.0F)) return badValue(operation, "the intensity");
-  if (range && !(*range > 0.0F)) return badValue(operation, "the range");
+  if (!colorInUnit(color))
+    return badValue(operation, "the color");
+  if (!(intensity >= 0.0F))
+    return badValue(operation, "the intensity");
+  if (range && !(*range > 0.0F))
+    return badValue(operation, "the range");
   return {};
 }
 
@@ -66,35 +72,46 @@ Result<void> checkRanges(const Vec3 &color, float intensity, const std::optional
 
 auto validate(const DirectionalLight &light) -> Result<void> {
   constexpr const char *operation = "rendering::validate(DirectionalLight)";
-  if (auto r = checkFinite(light.color, light.intensity, std::nullopt, operation); !r) return r;
-  if (!finite(light.direction)) return nonFinite(operation, "the direction");
-  if (auto r = checkRanges(light.color, light.intensity, std::nullopt, operation); !r) return r;
-  if (!unitLength(light.direction)) return badDirection(operation);
+  if (auto r = checkFinite(light.color, light.intensity, std::nullopt, operation); !r)
+    return r;
+  if (!finite(light.direction))
+    return nonFinite(operation, "the direction");
+  if (auto r = checkRanges(light.color, light.intensity, std::nullopt, operation); !r)
+    return r;
+  if (!unitLength(light.direction))
+    return badDirection(operation);
   return {};
 }
 
 auto validate(const PointLight &light) -> Result<void> {
   constexpr const char *operation = "rendering::validate(PointLight)";
-  if (auto r = checkFinite(light.color, light.intensity, light.range, operation); !r) return r;
-  if (!finite(light.position)) return nonFinite(operation, "the position");
+  if (auto r = checkFinite(light.color, light.intensity, light.range, operation); !r)
+    return r;
+  if (!finite(light.position))
+    return nonFinite(operation, "the position");
   return checkRanges(light.color, light.intensity, light.range, operation);
 }
 
 auto validate(const SpotLight &light) -> Result<void> {
   constexpr const char *operation = "rendering::validate(SpotLight)";
-  if (auto r = checkFinite(light.color, light.intensity, light.range, operation); !r) return r;
-  if (!finite(light.position)) return nonFinite(operation, "the position");
-  if (!finite(light.direction)) return nonFinite(operation, "the direction");
+  if (auto r = checkFinite(light.color, light.intensity, light.range, operation); !r)
+    return r;
+  if (!finite(light.position))
+    return nonFinite(operation, "the position");
+  if (!finite(light.direction))
+    return nonFinite(operation, "the direction");
   if (!geometry::isFinite(light.inner_cone_angle) || !geometry::isFinite(light.outer_cone_angle)) {
     return nonFinite(operation, "a cone angle");
   }
-  if (auto r = checkRanges(light.color, light.intensity, light.range, operation); !r) return r;
+  if (auto r = checkRanges(light.color, light.intensity, light.range, operation); !r)
+    return r;
   // The rule of Asset's validation: 0 <= inner < outer <= pi / 2.
   if (light.inner_cone_angle < 0.0F || !(light.outer_cone_angle > light.inner_cone_angle) ||
       light.outer_cone_angle > light_max_cone_angle) {
     return badValue(operation, "the cone angles");
   }
-  if (!unitLength(light.direction)) return badDirection(operation);
+  if (!unitLength(light.direction))
+    return badDirection(operation);
   return {};
 }
 
@@ -133,7 +150,8 @@ Result<void> checkPlacement(const Mat4 &world, bool reads_position, bool reads_d
   }
   if (reads_direction) {
     const Vec3 column{world[8], world[9], world[10]};
-    if (!finite(column)) return nonFinite(operation, "the third matrix column");
+    if (!finite(column))
+      return nonFinite(operation, "the third matrix column");
   }
   if (!geometry::isAffine(world)) {
     return std::unexpected(
@@ -147,32 +165,39 @@ Result<void> checkPlacement(const Mat4 &world, bool reads_position, bool reads_d
 auto makeDirectionalLight(const Mat4 &world, const Vec3 &color, float intensity)
     -> Result<DirectionalLight> {
   constexpr const char *operation = "rendering::makeDirectionalLight";
-  if (auto r = checkPlacement(world, false, true, operation); !r) return std::unexpected(r.error());
+  if (auto r = checkPlacement(world, false, true, operation); !r)
+    return std::unexpected(r.error());
   auto direction = lightDirection(world);
-  if (!direction) return std::unexpected(direction.error());
+  if (!direction)
+    return std::unexpected(direction.error());
   DirectionalLight light{color, intensity, *direction};
-  if (auto r = validate(light); !r) return std::unexpected(r.error());
+  if (auto r = validate(light); !r)
+    return std::unexpected(r.error());
   return light;
 }
 
 auto makeDirectionalLight(const Transform &world, const Vec3 &color, float intensity)
     -> Result<DirectionalLight> {
-  if (auto r = validate(world); !r) return std::unexpected(r.error());
+  if (auto r = validate(world); !r)
+    return std::unexpected(r.error());
   return makeDirectionalLight(toMatrix(world), color, intensity);
 }
 
 auto makePointLight(const Mat4 &world, const Vec3 &color, float intensity,
                     std::optional<float> range) -> Result<PointLight> {
   constexpr const char *operation = "rendering::makePointLight";
-  if (auto r = checkPlacement(world, true, false, operation); !r) return std::unexpected(r.error());
+  if (auto r = checkPlacement(world, true, false, operation); !r)
+    return std::unexpected(r.error());
   PointLight light{color, intensity, range, lightPosition(world)};
-  if (auto r = validate(light); !r) return std::unexpected(r.error());
+  if (auto r = validate(light); !r)
+    return std::unexpected(r.error());
   return light;
 }
 
 auto makePointLight(const Transform &world, const Vec3 &color, float intensity,
                     std::optional<float> range) -> Result<PointLight> {
-  if (auto r = validate(world); !r) return std::unexpected(r.error());
+  if (auto r = validate(world); !r)
+    return std::unexpected(r.error());
   return makePointLight(toMatrix(world), color, intensity, range);
 }
 
@@ -180,19 +205,23 @@ auto makeSpotLight(const Mat4 &world, const Vec3 &color, float intensity,
                    std::optional<float> range, float inner_cone_angle, float outer_cone_angle)
     -> Result<SpotLight> {
   constexpr const char *operation = "rendering::makeSpotLight";
-  if (auto r = checkPlacement(world, true, true, operation); !r) return std::unexpected(r.error());
+  if (auto r = checkPlacement(world, true, true, operation); !r)
+    return std::unexpected(r.error());
   auto direction = lightDirection(world);
-  if (!direction) return std::unexpected(direction.error());
-  SpotLight light{color,     intensity,        range, lightPosition(world), *direction,
-                  inner_cone_angle, outer_cone_angle};
-  if (auto r = validate(light); !r) return std::unexpected(r.error());
+  if (!direction)
+    return std::unexpected(direction.error());
+  SpotLight light{color,      intensity,        range,           lightPosition(world),
+                  *direction, inner_cone_angle, outer_cone_angle};
+  if (auto r = validate(light); !r)
+    return std::unexpected(r.error());
   return light;
 }
 
 auto makeSpotLight(const Transform &world, const Vec3 &color, float intensity,
                    std::optional<float> range, float inner_cone_angle, float outer_cone_angle)
     -> Result<SpotLight> {
-  if (auto r = validate(world); !r) return std::unexpected(r.error());
+  if (auto r = validate(world); !r)
+    return std::unexpected(r.error());
   return makeSpotLight(toMatrix(world), color, intensity, range, inner_cone_angle,
                        outer_cone_angle);
 }

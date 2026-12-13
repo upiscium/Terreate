@@ -97,7 +97,8 @@ void testDirectionRule() {
   // The result is a unit vector for a scaled and rotated placement.
   Transform scaled{.rotation = q, .scale = {10.0F, 0.25F, 7.0F}};
   auto ds = lightDirection(toMatrix(scaled));
-  check(ds && near(geometry::length(*ds), 1.0, 1e-6), "a scaled placement still gives a unit vector");
+  check(ds && near(geometry::length(*ds), 1.0, 1e-6),
+        "a scaled placement still gives a unit vector");
   check(ds && vecNear(*ds, expected[0], expected[1], expected[2], 2e-6),
         "a positive scale does not change the direction");
 }
@@ -364,8 +365,8 @@ void testBuilderErrors() {
         "NaN intensity");
 
   // An invalid Transform is reported by validate(Transform).
-  check(hasError(makeSpotLight(Transform{.rotation = {0, 0, 0, 0}}, white, 1.0F, std::nullopt,
-                               0.0F, 0.5F),
+  check(hasError(makeSpotLight(Transform{.rotation = {0, 0, 0, 0}}, white, 1.0F, std::nullopt, 0.0F,
+                               0.5F),
                  RenderingError::invalid_rotation),
         "invalid rotation");
   check(hasError(makeDirectionalLight(Transform{.translation = {kNaN, 0, 0}}, white, 1.0F),
@@ -379,8 +380,7 @@ void testBuilderErrors() {
   check(hasError(makeSpotLight(flat, white, 1.0F, std::nullopt, 0.0F, 0.5F),
                  RenderingError::invalid_light_direction),
         "spot: zero z scale");
-  check(makePointLight(flat, white, 1.0F, std::nullopt).has_value(),
-        "point: zero z scale is fine");
+  check(makePointLight(flat, white, 1.0F, std::nullopt).has_value(), "point: zero z scale is fine");
 
   // A matrix that is not affine.
   Mat4 projective = geometry::identity();
@@ -424,10 +424,13 @@ std::uint64_t goldenHash() {
                   1.0F - 0.5F * s * s};
     t.scale = {random.next(0.1F, 5.0F), random.next(0.1F, 5.0F), random.next(0.1F, 5.0F)};
     const Mat4 m = toMatrix(t);
-    for (const float v : lightPosition(m)) rendering_test::hashFloat(hash, v);
+    for (const float v : lightPosition(m))
+      rendering_test::hashFloat(hash, v);
     auto d = lightDirection(m);
-    if (!d) return 0;
-    for (const float v : *d) rendering_test::hashFloat(hash, v);
+    if (!d)
+      return 0;
+    for (const float v : *d)
+      rendering_test::hashFloat(hash, v);
   }
   return hash;
 }
@@ -447,7 +450,8 @@ void testErrorValues() {
         "the light error values are appended (8, 9)");
   const std::error_category &category = rendering_error_category();
   check(category.message(8) != "unknown rendering error" &&
-            category.message(9) != "unknown rendering error" && category.message(8) != category.message(9),
+            category.message(9) != "unknown rendering error" &&
+            category.message(8) != category.message(9),
         "the light errors have messages");
 }
 
