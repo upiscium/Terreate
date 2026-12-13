@@ -425,8 +425,8 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   per-draw slot; `GlyphRenderError` gains `layout_mismatch`, `invalid_push_range`, `draw_uniform_buffer_usage` and
   `draw_uniform_out_of_bounds` (appended). **What breaks in a caller**: `glyphDescriptorSetLayoutDescription`, `glyphPushConstantRanges` and
   `glyphPipelineLayoutDescription` take the placement and now return `terreate::Result<...>`; `glyphFragmentShaderFor(kind)` becomes
-  `glyphFragmentShaderFor(kind, placement)` and `GlyphShader::vertex` is replaced by `glyphVertexShaderFor(placement)`; a
-  `GlyphPipelineRequest` or `GlyphDrawParams` without a placement is refused with `invalid_request`. `GlyphPushConstants`,
+  `glyphFragmentShaderFor(kind, placement)`, and the vertex shader is chosen with `glyphVertexShaderFor(placement)` (`GlyphShader::vertex` remains the `push` one); a
+  `GlyphPipelineRequest` without a placement is refused with `invalid_request`, and so is a `GlyphDrawParams` (after its null-resource checks). `GlyphPushConstants`,
   `glyphPushConstants` and the shader maths are unchanged. To keep the old behaviour set `placement = GlyphDataPlacement::push` everywhere.
   `examples/text` (`SceneOptions`, `Scene::updateFrame`), the glyph tests (the draw tests run both placements and compare the readbacks, which
   are identical) and the package consumer are updated. Not covered: no shader reads an application push-constant range (the tests check the

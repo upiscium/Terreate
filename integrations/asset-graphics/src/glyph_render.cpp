@@ -158,7 +158,8 @@ auto glyphPipelineLayoutDescription(GlyphDataPlacement placement,
                  std::to_string(max_push_constants_size) + " bytes");
   }
   const auto overlaps = [](const vk::PushConstantRange &a, const vk::PushConstantRange &b) {
-    return a.offset < b.offset + b.size && b.offset < a.offset + a.size;
+    return std::uint64_t{a.offset} < std::uint64_t{b.offset} + b.size &&
+           std::uint64_t{b.offset} < std::uint64_t{a.offset} + a.size;
   };
   for (std::size_t i = 0; i < application_ranges.size(); ++i) {
     const vk::PushConstantRange &range = application_ranges[i];

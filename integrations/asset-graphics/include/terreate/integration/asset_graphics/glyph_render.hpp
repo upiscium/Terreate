@@ -235,8 +235,7 @@ struct GlyphPipelineRequest {
 /// (`glyphDrawUniformSlotBytes`): size `slot_count * slot_bytes`, usage `eUniformBuffer`,
 /// host-writable memory (`BufferMemoryIntent::host_sequential_write`). One buffer per frame in
 /// flight: a buffer the GPU still reads must not be rewritten. Plain data: edit it before
-/// `graphics::createBuffer`. `invalid_request` for a zero count or a slot smaller than a block,
-/// `size_overflow` when the size does not fit.
+/// `graphics::createBuffer`. `invalid_request` for a zero count or a slot smaller than a block.
 [[nodiscard]] auto glyphDrawUniformBufferDescription(std::uint32_t slot_count,
                                                      std::uint32_t slot_bytes)
     -> terreate::Result<graphics::BufferDescription>;
