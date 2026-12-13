@@ -33,6 +33,13 @@ enum class RenderingError : std::uint8_t {
   /// A matrix is not of the class the function accepts: a view matrix whose bottom row is not
   /// `(0, 0, 0, 1)` within `geometry::affine_row_tolerance` (`makeView`).
   invalid_matrix,
+  /// A light value is out of range (`validate` of a light, the light builders): a colour component
+  /// outside 0..1, a negative intensity, a range that is not above 0, or cone angles that do not
+  /// satisfy `0 <= inner < outer <= pi / 2`.
+  invalid_light_value,
+  /// A light direction is unusable: not of unit length within `light_direction_tolerance`, or a
+  /// placement matrix whose third column is zero so there is no direction to derive.
+  invalid_light_direction,
 };
 
 /// The category of RenderingError codes (name "terreate.rendering").

@@ -14,8 +14,10 @@ endif()
 # Core and nothing else (#286). The Asset bridge is a later, separate Integration.
 add_library(terreate_rendering STATIC
   src/rendering_error.cpp
+  src/light.cpp
   src/transform.cpp
   src/view.cpp
+  include/terreate/rendering/light.hpp
   include/terreate/rendering/rendering_error.hpp
   include/terreate/rendering/transform.hpp
   include/terreate/rendering/view.hpp)

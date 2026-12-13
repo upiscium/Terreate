@@ -2,8 +2,8 @@
 
 `Terreate::Rendering` (`terreate::rendering`) is a CPU-only Module for the data that rendering, culling and picking
 share: how an object is placed (`Transform`) and how a camera sees (the view matrix, the projection matrix and the
-options that describe the projection). It is the future home of the mesh rendering (#287) and PBR (#289) data. Its first
-part, described here, is the module skeleton, `Transform` and the camera `View`; the plan table at the end lists the
+options that describe the projection) and what shines (punctual lights). It is the future home of the mesh rendering (#287) and PBR (#289) data. Its first
+parts, described here, are the module skeleton, `Transform` and the camera `View` (part 1) and the lights (part 2); the plan table at the end lists the
 parts that follow.
 
 Rendering does not restate the conventions of Geometry. Handedness, winding, the matrix layout, the clip space and the
@@ -17,7 +17,7 @@ instead of defining its own.
 
 | Non-goal | Where it belongs instead |
 | --- | --- |
-| Lights | Part 2 of #286 (a later PR). |
+| GPU light layouts (std140, light arrays), attenuation and shading functions, shadows | Graphics, an Integration and the renderer (#289). Rendering holds the light values only. |
 | Reading Asset data (`asset::TrsTransform`, `ModelData`) | Part 3 of #286: a separate Integration. Rendering never includes an Asset header; `Transform` has the same members and `T * R * S` semantics as `asset::TrsTransform` so that the bridge is a member-by-member copy. |
 | Anything on the GPU: uploads, uniform buffers, pipelines | Graphics and an Integration. Rendering produces the `float` matrices a shader reads; it owns no Vulkan object. |
 | A scene graph, a transform hierarchy, an ECS | The application. `compose` multiplies two transforms; it keeps no parent link. |
@@ -109,6 +109,50 @@ auto ray = geometry::screenToRay({0, 0, 1280, 720}, {640, 360}, inverse,
 
 The far distance is not read when `infinite_far` is true.
 
+## Lights (part 2)
+
+`<terreate/rendering/light.hpp>`: the three punctual lights of glTF `KHR_lights_punctual` as CPU-side values. They use
+the units, colour space and limits of glTF and of Asset's `LightData` (`modules/asset/.../model_data.hpp`, validated in
+`model_data.cpp`), so the bridge of part 3 is a member-by-member copy plus the placement.
+
+| Type | Members | Invariant |
+| --- | --- | --- |
+| `DirectionalLight` | `Vec3 color{1,1,1}; float intensity = 1; Vec3 direction{0,0,-1}` | `color` each in 0..1 (linear RGB); `intensity` in lux, finite and >= 0; `direction` is the way the light travels, unit length within `light_direction_tolerance` (1e-3). No position, no range. |
+| `PointLight` | `color; intensity; std::optional<float> range; Vec3 position` | `intensity` in candela; `range` none (no limit) or finite and > 0; `position` finite. No direction, no cone. |
+| `SpotLight` | `color; intensity; range; position; direction; float inner_cone_angle = 0; float outer_cone_angle = pi/4` | As the point light, plus a unit `direction` (the cone axis, the way the light travels) and `0 <= inner < outer <= pi/2` (radians; the limit is the `float` `light_max_cone_angle`, as in Asset). |
+| `Light` | `std::variant<DirectionalLight, PointLight, SpotLight>` | `validate(Light)` dispatches. |
+
+Decision: three types and a variant, not one struct with a kind. Each kind then carries exactly the properties glTF gives
+it, so a directional light with a range or a point light with a cone cannot be written (Asset's single `LightData` has to
+ignore those members by kind). The cost, a `std::visit` for a consumer that treats all kinds alike, is small; the types
+are plain aggregates and the variant order (directional, point, spot) is the order of `asset::LightType`.
+
+Position and direction are in WORLD space and held explicitly: a light does not refer to a node and no matrix is stored.
+`direction` is the direction the light travels (from the light into the scene), not the direction to the light; a shader
+that wants the "to the light" vector negates it.
+
+Placement, glTF's rule: a light shines along the node's local -Z.
+
+- `lightPosition(Mat4)`: the translation, elements 12 to 14. Hot path, no failure.
+- `lightDirection(Mat4) -> Result<Vec3>`: the normalised negated third column (elements 8 to 10), i.e. the image of -Z.
+  Only those elements are read. A rotation turns it; a positive scale (uniform or not) does not change it; a mirror in x
+  or y alone does not change it; a negative z scale flips it (the column then points the other way, exactly as the
+  transformed -Z axis does). A zero column (a zero z scale) gives `invalid_light_direction`; a NaN or infinity gives
+  `non_finite_input`. Arithmetic is Geometry's `normalize` (binary64, rounded once; tiny and huge columns do not
+  overflow).
+- `makeDirectionalLight`, `makePointLight`, `makeSpotLight`, each from a `Mat4` or a `Transform`: they read only what the
+  kind has (a directional light ignores the translation, a point light the rotation), reject a matrix whose bottom row is
+  not `(0, 0, 0, 1)` (`invalid_matrix`), and return a light that passed `validate`. A `Transform` is checked with
+  `validate(Transform)` first.
+
+`validate` reports the first violation in this order: every component finite (`non_finite_input`, including an
+infinite `range`), then values (`invalid_light_value`), then the direction (`invalid_light_direction`).
+
+Not included on purpose: precomputed spot cone cosines (`cos(outer)`, `1 / (cos(inner) - cos(outer))`): there is no
+consumer yet, and they are two calls to `std::cos` that the consumer of the renderer (#289) can add where it needs them;
+a GPU or std140 layout; the glTF attenuation `clamp(1 - (d / range)^4, 0, 1) / d^2` and the spot angular falloff (the
+renderer evaluates them); shadows.
+
 ## Numerics
 
 - Public values are `float`; internal sums, products, determinants and the depth coefficients are binary64, rounded to
@@ -137,6 +181,8 @@ The far distance is not read when `infinite_far` is true.
 | `invalid_projection` | 5 | A projection parameter is out of its range, or an element does not fit in a `float`. |
 | `invalid_option` | 6 | An unnamed `DepthRange` (including a zero-initialised `ProjectionOptions`), or an infinite far plane requested for an orthographic projection. |
 | `invalid_matrix` | 7 | `makeView`: the view matrix is not affine. |
+| `invalid_light_value` | 8 | A light value is out of range: a colour component outside 0..1, a negative intensity, a range not above 0, cone angles that break `0 <= inner < outer <= pi / 2` (`validate`, the light builders). |
+| `invalid_light_direction` | 9 | A light direction is not unit length within `light_direction_tolerance` (1e-3), or a placement matrix has a zero third column so no direction exists. |
 
 `inverseViewProjection` returns Geometry's errors unchanged (`GeometryError::non_finite_input`,
 `GeometryError::singular_matrix`): Rendering does not translate another module's error. A `Result` error carries the
@@ -153,7 +199,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 
 | Work | Relation |
 | --- | --- |
-| #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and, later, `Light`. |
+| #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
 | #287 (mesh rendering), #289 (PBR) | Future consumers and co-residents of this module. |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
 | Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3. |
@@ -162,13 +208,13 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 
 | Part | Content | State |
 | --- | --- | --- |
-| 1 | Module skeleton, `Transform`, `View`, view and projection builders, the integration with Geometry's frustum and picking | this page |
-| 2 | Lights | later PR |
+| 1 | Module skeleton, `Transform`, `View`, view and projection builders, the integration with Geometry's frustum and picking | implemented (#562) |
+| 2 | Lights: `DirectionalLight`, `PointLight`, `SpotLight`, `Light`, `validate`, the -Z placement helpers and builders | this page |
 | 3 | The Asset bridge (a separate Integration: `asset::TrsTransform` / `ModelData` nodes to `Transform`) | later PR |
 
 ## What is not covered
 
-Lights; the Asset bridge; GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
+Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; the Asset bridge; GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
 frustum); a camera or controller type; transform hierarchies; the inverse or interpolation of a `Transform`
 (use `geometry::invertAffine` on `toMatrix`); concurrency tests.
 
@@ -179,4 +225,4 @@ frustum); a camera or controller type; transform hierarchies; the inverse or int
 for all eight depth combinations, depth mapping of near and far, error paths, `View`, golden hash), `rendering.integration`
 (for every depth range x reversed Z x finite / infinite far: Geometry's `extractFrustum` classifies known points, and
 `screenToRay` gives rays through known pixels, with the y flip and handedness checked end to end; an orthographic case; a
-model-space `P * V * M` frustum). Each test links Rendering only.
+model-space `P * V * M` frustum), `rendering.light` (hand-computed directions for rotated, scaled, mirrored and flipped placements, an independent quaternion formula, every validation error and its order, the builders, degenerate inputs, a golden hash of the arithmetic-only `lightPosition` and `lightDirection`). Each test links Rendering only.
