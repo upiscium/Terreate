@@ -80,7 +80,10 @@ struct MeshUploadPlan {
   /// bytes.
   std::vector<std::byte> vertex_bytes;
   /// The indices as stored in the mesh (`uint16` or `uint32`, host byte order);
-  /// empty when the mesh is not indexed.
+  /// empty when the mesh is not indexed. Graphics uploads only multiples of 4
+  /// bytes, so an odd number of `uint16` indices is followed by 2 zero bytes
+  /// (and `index_buffer->size` includes them); `index_count` stays the true
+  /// count and the pad is never drawn.
   std::vector<std::byte> index_bytes;
   /// The vertex binding: number, stride and per-vertex rate.
   vk::VertexInputBindingDescription binding{};

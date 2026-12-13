@@ -339,6 +339,8 @@ int exercise(const graphics::Instance &instance, const graphics::PhysicalDeviceC
   cases.push_back({"box given", box, given});
   cases.push_back({"plane uint32 default",
                    terreate::unwrap(asset::plane({.segmentsX = 256, .segmentsZ = 256})), defaults});
+  cases.push_back(
+      {"triangle uint16, odd index count", terreate::unwrap(asset::triangle({})), defaults});
   asset::MeshData flat = box;
   flat.indices = std::monostate{};
   flat.bounds.reset();

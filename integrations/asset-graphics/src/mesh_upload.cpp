@@ -111,10 +111,14 @@ std::optional<vk::PrimitiveTopology> toVulkan(asset::PrimitiveTopology topology)
 
 constexpr std::uint64_t max32 = std::numeric_limits<std::uint32_t>::max();
 
+// The index bytes, zero-padded up to a multiple of 4: Graphics' Buffer upload
+// accepts only 4-byte sizes, and an odd number of uint16 indices is 2 mod 4.
+// The pad is never indexed; the true count stays in `MeshUploadPlan::index_count`.
 template <class Index> std::vector<std::byte> toBytes(const std::vector<Index> &indices) {
-  std::vector<std::byte> bytes(indices.size() * sizeof(Index));
+  const std::size_t used = indices.size() * sizeof(Index);
+  std::vector<std::byte> bytes((used + 3) / 4 * 4);
   if (!indices.empty())
-    std::memcpy(bytes.data(), indices.data(), bytes.size());
+    std::memcpy(bytes.data(), indices.data(), used);
   return bytes;
 }
 

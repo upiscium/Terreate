@@ -1127,6 +1127,7 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 
 ### Fixed
 
+- **Asset-Graphics mesh upload of a mesh with an odd number of `uint16` indices** (for example `asset::triangle`, 3 indices = 6 bytes) failed with "Buffer copy offsets and sizes must be 4-byte aligned" from Graphics' upload batch, which accepts only multiples of 4 bytes (a documented Graphics rule). `planMeshUpload` now zero-pads `index_bytes` up to a multiple of 4 and `index_buffer->size` includes the pad, so the index buffer may be up to 2 bytes larger than `index_count * sizeof(index)`; `index_count` stays the true count and the pad is never drawn. `uint32` and even-count `uint16` plans are unchanged, and vertex bytes need no padding (float32 formats only, so the stride is a multiple of 4). Graphics is unchanged. Tests: `integration.asset_graphics.plan`, and the GPU round trip of `integration.asset_graphics` reads the padded buffer back.
 - A Vulkan-Hpp directory that is also one of the compiler's own system include directories (`/usr/include` or
   `/usr/local/include`) made the Graphics header probe, in the source build and in the installed package
   config, fail: the probe put it before the C++ standard library directories, which breaks their

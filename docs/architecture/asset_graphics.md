@@ -106,6 +106,7 @@ The rules, none of them hidden:
   The default memory is the `device_local` intent (`graphics::bufferAllocationFor`); any
   `BufferAllocationDescription` can replace it.
 - **Indices are used as stored**: `uint16` stays `uint16`, `uint32` stays `uint32`.
+- **Index bytes are padded to a multiple of 4.** Graphics' Buffer upload accepts only 4-byte sizes ([the upload batch](upload_batch.md)), so an odd number of `uint16` indices (`asset::triangle` has 3) is followed by 2 zero bytes in `index_bytes`, and `index_buffer->size` includes them: the buffer may be up to 2 bytes larger than `index_count * sizeof(index)`. `index_count` is the true count (draw with it; the pad is never indexed). `uint32` and even `uint16` counts are not padded. Vertex bytes need no pad: every supported format is float32, so the stride is a multiple of 4.
 - **Applying the plan to a pipeline**: `plan.applyTo(pipeline_description)` replaces
   `vertex_bindings` and `vertex_attributes` and sets `topology` on a
   `graphics::GraphicsPipelineDescription`; every other member is left alone. The plan holds the
