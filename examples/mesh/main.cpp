@@ -436,6 +436,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   // so the whole push-constant range stays free for the application. `push_full` (all 128 bytes
   // of push constants) and `push_compact` (80 bytes, the vertex shader derives the normal matrix)
   // are the alternatives; see MeshDataPlacement.
+  me::SceneOptions scene_options;
   scene_options.placement = rg::MeshDataPlacement::uniform;
   const auto &limits = chosen->capabilities().properties.limits;
   scene_options.max_push_constants_size = limits.maxPushConstantsSize;
