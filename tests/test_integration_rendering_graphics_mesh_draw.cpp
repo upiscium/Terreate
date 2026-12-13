@@ -636,7 +636,8 @@ void placementValidation(gpu_loop::DeviceRun &gpu) {
     const auto mapped = draw_buffer->map();
     if (context.succeeded(mapped, "map the per-draw buffer")) {
       rg::MeshDrawUniforms read{};
-      std::memcpy(&read, static_cast<const std::byte *>(*mapped) + (2 * *slot_bytes), sizeof(read));
+      std::memcpy(&read, static_cast<const std::byte *>(*mapped) + (std::size_t{2} * *slot_bytes),
+                  sizeof(read));
       context.check(read.base_color == block.base_color, "slot 2 holds the block");
       context.succeeded(draw_buffer->unmap(), "unmap");
     }

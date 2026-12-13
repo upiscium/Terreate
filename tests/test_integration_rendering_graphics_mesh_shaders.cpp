@@ -147,7 +147,7 @@ std::uint64_t fnv1a(std::span<const std::uint32_t> words) {
   return hash;
 }
 
-enum class Draw { none, block128, block80 };
+enum class Draw : std::uint8_t { none, block128, block80 };
 
 struct Blob {
   rg::MeshShader shader;
@@ -828,7 +828,7 @@ void checkPlacementData() {
             (description->allocation.required_flags & vk::MemoryPropertyFlagBits::eHostVisible),
         "the per-draw buffer is host-visible uniform storage of slot_count * slot_bytes");
 
-  std::vector<std::byte> storage(3 * 256, std::byte{0xAB});
+  std::vector<std::byte> storage(std::size_t{768}, std::byte{0xAB});
   rg::MeshDrawUniforms draw;
   draw.model[0] = 2.0F;
   draw.base_color = {0.25F, 0.5F, 0.75F, 1.0F};
