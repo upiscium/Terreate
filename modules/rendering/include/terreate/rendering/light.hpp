@@ -115,7 +115,7 @@ using Light = std::variant<DirectionalLight, PointLight, SpotLight>;
 /// arguments. The result is the same as filling the struct by hand and calling `validate`; any
 /// error of `lightDirection` or `validate` is returned. Only the parts a kind has are read: a
 /// directional light ignores the translation and a point light the rotation (a NaN there is not
-/// seen). A `Transform` argument is checked by `validate(Transform)` first, whose errors are
+/// seen). The placement is checked first (non-finite part read, then `invalid_matrix` for a bottom row that is not affine, a NaN there included, then the direction), and only then the light's own values by `validate`, so a zero third column is reported before a bad colour. A `Transform` argument is checked by `validate(Transform)` first, whose errors are
 /// returned unchanged.
 [[nodiscard]] auto makeDirectionalLight(const Mat4 &world, const Vec3 &color, float intensity)
     -> Result<DirectionalLight>;

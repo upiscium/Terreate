@@ -390,6 +390,18 @@ void testBuilderErrors() {
         "non-affine matrix");
   check(hasError(makeDirectionalLight(projective, white, 1.0F), RenderingError::invalid_matrix),
         "non-affine matrix (directional)");
+  Mat4 nanRow = geometry::identity();
+  nanRow[15] = kNaN;
+  check(hasError(makePointLight(nanRow, white, 1.0F, std::nullopt), RenderingError::invalid_matrix),
+        "NaN in the bottom row: invalid_matrix");
+  // Placement errors come before the light's own values.
+  check(hasError(makeDirectionalLight(flat, {kNaN, 0.0F, 0.0F}, 1.0F),
+                 RenderingError::invalid_light_direction),
+        "placement before values");
+  auto flipped = makeDirectionalLight(Transform{.scale = {1.0F, 1.0F, -1.0F}}, white, 1.0F);
+  check(flipped && flipped->direction == Vec3{0.0F, 0.0F, 1.0F}, "builder: negative z scale flips");
+  Light nanPoint = PointLight{.position = {kNaN, 0.0F, 0.0F}};
+  check(hasError(validate(nanPoint), RenderingError::non_finite_input), "variant: NaN point");
 }
 
 // ---------------------------------------------------------------------------------------------
