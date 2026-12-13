@@ -122,7 +122,9 @@ using Light = std::variant<DirectionalLight, PointLight, SpotLight>;
 /// argument is checked the same way and by the same parts: only what the kind uses (directional:
 /// the rotation, which must be finite and of unit length within `quaternion_length_tolerance`, and
 /// the z scale; point: the translation; spot: all of these), with `non_finite_input` or
-/// `invalid_rotation`; the unused parts (and the x and y scale) are not seen, as with a `Mat4`.
+/// `invalid_rotation`; the unused parts (and the x and y scale) are not seen, as with a `Mat4`. The
+/// one difference is the quaternion length, which only a `Transform` can show: a Mat4 of the same
+/// transform (toMatrix divides by |q|^2) succeeds for a non-unit quaternion.
 [[nodiscard]] auto makeDirectionalLight(const Mat4 &world, const Vec3 &color, float intensity)
     -> Result<DirectionalLight>;
 [[nodiscard]] auto makeDirectionalLight(const Transform &world, const Vec3 &color, float intensity)

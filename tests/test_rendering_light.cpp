@@ -478,6 +478,30 @@ void testTransformMat4Equivalence() {
     ++index;
   }
 
+  // The one difference that cannot be removed: a Transform has the invariant that its quaternion is
+  // of unit length, which a Mat4 cannot show (toMatrix divides by |q|^2). A light kind that reads
+  // the rotation (directional, spot) reports invalid_rotation for a Transform whose quaternion is
+  // outside quaternion_length_tolerance (the zero quaternion included), where the Mat4 of the same
+  // transform succeeds (a non-unit quaternion) or gives non_finite_input (the zero quaternion). A
+  // point light does not read the rotation and sees neither. Inside the tolerance both agree.
+  const Transform big{.rotation = {0.0F, 0.0F, 0.0F, 2.0F}};
+  const Transform zero_q{.rotation = {0.0F, 0.0F, 0.0F, 0.0F}};
+  const Transform near_unit{.rotation = {0.0F, 0.0F, 0.0F, 1.0005F}};
+  check(hasError(makeDirectionalLight(big, white, 1.0F), RenderingError::invalid_rotation) &&
+            makeDirectionalLight(toMatrix(big), white, 1.0F).has_value(),
+        "directional: a non-unit quaternion is invalid_rotation only as a Transform");
+  check(hasError(makeSpotLight(zero_q, white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                 RenderingError::invalid_rotation) &&
+            hasError(makeSpotLight(toMatrix(zero_q), white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                     RenderingError::non_finite_input),
+        "spot: the zero quaternion differs in the code");
+  check(makePointLight(big, white, 1.0F, std::nullopt).has_value() &&
+            makePointLight(zero_q, white, 1.0F, std::nullopt).has_value(),
+        "point: the quaternion is not read");
+  check(same(makeDirectionalLight(near_unit, white, 1.0F),
+             makeDirectionalLight(toMatrix(near_unit), white, 1.0F)),
+        "a quaternion inside the tolerance: both forms agree");
+
   // The pinned outcomes behind the table: what each kind does not read is not seen.
   const Transform nan_translation{.translation = {nan, 0.0F, 0.0F}};
   const Transform nan_rotation{.rotation = {nan, 0.0F, 0.0F, 1.0F}};

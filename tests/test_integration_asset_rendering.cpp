@@ -165,8 +165,13 @@ void testDirectional() {
                      RenderingError::non_finite_input),
         "point: a NaN translation is seen in either form");
   const auto spot_light = makeLight(asset::LightType::spot);
-  check(!bridge::toLight(spot_light, nan_translation) && !bridge::toLight(spot_light, nan_rotation),
-        "spot: both are seen");
+  check(hasError(bridge::toLight(spot_light, nan_translation), RenderingError::non_finite_input) &&
+            hasError(bridge::toLight(spot_light, rendering::toMatrix(nan_translation)),
+                     RenderingError::non_finite_input) &&
+            hasError(bridge::toLight(spot_light, nan_rotation), RenderingError::non_finite_input) &&
+            hasError(bridge::toLight(spot_light, rendering::toMatrix(nan_rotation)),
+                     RenderingError::non_finite_input),
+        "spot: both are seen in either form");
 
   // A valid range cannot be stored and is dropped; a bad one is an error (Asset checks it).
   auto with_range = light;
