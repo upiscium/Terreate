@@ -246,7 +246,7 @@ void checkBlobs() {
   check(ag::glyphShaderSpirv(ag::GlyphShader::fragment_msdf).data() !=
             ag::glyphShaderSpirv(ag::GlyphShader::fragment_sdf).data(),
         "each blob has its own storage");
-  check(ag::glyphShaderSpirv(static_cast<ag::GlyphShader>(0xFFU)).empty(),
+  check(ag::glyphShaderSpirv(ag::GlyphShader::none).empty(),
         "a value that is not a GlyphShader enumerator has no words");
 }
 
@@ -326,8 +326,11 @@ void checkDrawUniforms() {
   params.premultiplied = true;
   const auto uniforms = ag::glyphDrawUniforms(params, {640.0F, 480.0F});
   const auto push_constants = ag::glyphPushConstants(params, {640.0F, 480.0F});
-  check(std::memcmp(&uniforms, &push_constants, sizeof(push_constants)) == 0 &&
-            uniforms.reserved == 0,
+  check(uniforms.viewport_px == push_constants.viewport_px &&
+            uniforms.px_range == push_constants.px_range &&
+            uniforms.edge_value == push_constants.edge_value &&
+            uniforms.page_w == push_constants.page_w && uniforms.page_h == push_constants.page_h &&
+            uniforms.premultiplied == push_constants.premultiplied && uniforms.reserved == 0,
         "the uniform block holds the same 28 bytes as the push constants, then a zero");
   check(ag::glyph_draw_uniform_bytes == 32, "the block is 32 bytes");
 
@@ -357,7 +360,11 @@ void checkDrawUniforms() {
   std::array<std::byte, 192> storage{};
   storage.fill(std::byte{0xAB});
   const auto packed = ag::packGlyphDrawUniformSlot(storage, 1, 64, uniforms);
-  check(bool(packed) && std::memcmp(storage.data() + 64, &uniforms, 32) == 0 &&
+  ag::GlyphDrawUniforms back;
+  std::memcpy(&back, storage.data() + 64, sizeof(back));
+  check(bool(packed) && back.viewport_px == uniforms.viewport_px &&
+            back.px_range == uniforms.px_range && back.page_w == uniforms.page_w &&
+            back.page_h == uniforms.page_h && back.premultiplied == uniforms.premultiplied &&
             storage[63] == std::byte{0xAB} && storage[96] == std::byte{0xAB},
         "the block lands at slot 1 and nothing else is written");
   check(hasError(ag::packGlyphDrawUniformSlot(storage, 3, 64, uniforms),

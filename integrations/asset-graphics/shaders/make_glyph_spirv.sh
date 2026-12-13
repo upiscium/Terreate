@@ -138,6 +138,8 @@ auto glyphShaderSpirv(GlyphShader shader) noexcept -> std::span<const std::uint3
     return fragment_mtsdf_uniform_words;
   case GlyphShader::fragment_color_bgra_uniform:
     return fragment_color_bgra_uniform_words;
+  case GlyphShader::none:
+    break;
   }
   return {};
 }

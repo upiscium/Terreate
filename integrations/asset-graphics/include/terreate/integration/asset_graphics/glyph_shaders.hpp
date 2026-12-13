@@ -66,6 +66,8 @@ enum class GlyphShader : std::uint8_t {
   fragment_msdf_uniform,
   fragment_mtsdf_uniform,
   fragment_color_bgra_uniform,
+  /// No shader: what a `placement` that is not an enumerator selects (`glyphShaderSpirv` is empty).
+  none = 0xFF,
 };
 
 /// The entry point name of every blob (`GraphicsPipelineDescription::vertex_entry_point` and
@@ -78,7 +80,7 @@ inline constexpr const char *glyph_shader_entry_point = "main";
 [[nodiscard]] auto glyphShaderSpirv(GlyphShader shader) noexcept -> std::span<const std::uint32_t>;
 
 /// The vertex shader of `placement`; an atlas of any kind uses it. A `placement` that is not an
-/// enumerator gives a value that is not a `GlyphShader` enumerator (an empty `glyphShaderSpirv`),
+/// enumerator gives `GlyphShader::none` (an empty `glyphShaderSpirv`),
 /// so that it cannot be mistaken for a default.
 [[nodiscard]] constexpr auto glyphVertexShaderFor(GlyphDataPlacement placement) noexcept
     -> GlyphShader {
@@ -88,7 +90,7 @@ inline constexpr const char *glyph_shader_entry_point = "main";
   case GlyphDataPlacement::uniform:
     return GlyphShader::vertex_uniform;
   }
-  return static_cast<GlyphShader>(0xFFU);
+  return GlyphShader::none;
 }
 
 /// The fragment shader that reads an atlas of `kind` with the data in `placement`: `sdf` and `psdf`
@@ -98,7 +100,7 @@ inline constexpr const char *glyph_shader_entry_point = "main";
                                                     GlyphDataPlacement placement) noexcept
     -> GlyphShader {
   if (placement != GlyphDataPlacement::push && placement != GlyphDataPlacement::uniform)
-    return static_cast<GlyphShader>(0xFFU);
+    return GlyphShader::none;
   const bool uniform = placement == GlyphDataPlacement::uniform;
   switch (kind) {
   case asset::GlyphRasterKind::coverage:

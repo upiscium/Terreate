@@ -192,7 +192,7 @@ std::optional<gk::Image8> drawGlyph(gk::Kit &kit, const std::string &device, con
                     ": the interior of A is opaque with the instance colour");
   context.check(gk::pixelAt(result->pixels, 0, 0) == gk::Rgba8{0, 0, 0, 0},
                 device + ": " + draw.name + ": the corner is untouched");
-  return std::move(result->pixels);
+  return result->pixels;
 }
 
 std::unique_ptr<Fixture> fixture;
@@ -225,12 +225,14 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
       images[p].push_back(drawGlyph(kit, run.device_name, *fixture, c.atlas, c.draw));
   }
   for (std::size_t i = 0; i < cases.size(); ++i) {
-    if (!images[0][i] || !images[1][i]) {
+    const auto &pushed = images[0][i];
+    const auto &uniformed = images[1][i];
+    if (!pushed || !uniformed) {
       context.check(false,
                     run.device_name + ": " + cases[i].draw.name + ": a placement drew nothing");
       continue;
     }
-    const auto difference = gk::compare(*images[0][i], *images[1][i]);
+    const auto difference = gk::compare(*pushed, *uniformed);
     context.check(difference.max_abs == 0.0F, run.device_name + ": " + cases[i].draw.name +
                                                   ": push and uniform give identical pixels (max " +
                                                   std::to_string(difference.max_abs) + ")");
