@@ -169,8 +169,15 @@ refused), the buffer is `meshDrawUniformBufferDescription(slot_count, slot_bytes
 then flushed) writes a slot. `meshPushConstants` builds the block (`MeshDrawUniforms` is `MeshPushConstants`). One
 per-draw buffer per frame in flight, like the frame buffer: the GPU must not be reading what you rewrite.
 `updateMeshDrawDescriptor` writes binding 1 (the range is one block; the dynamic offset moves it), next to
-`updateMeshFrameDescriptor` for binding 0 of the same set. Graphics checks the dynamic offset against the device
-limit when the set is bound; `validateMeshDraw` checks that the slot lies inside the buffer and is a multiple of 16.
+`updateMeshFrameDescriptor` for binding 0 of the same set. The alignment of the dynamic offset is checked by Graphics:
+`recordBindDescriptorSets` refuses an offset that is not a multiple of the device's `minUniformBufferOffsetAlignment`
+(`PipelineCommandError::dynamic_offset_misaligned`, `validateDynamicOffsets` in `pipeline_commands.cpp`), and
+`recordMeshDraw` returns that error unchanged (the pipeline bind before it stays recorded, as for any recorder error: do
+not submit). `validateMeshDraw` has no device limits, so it checks only that the slot lies inside the buffer and is a
+multiple of 16; `meshDrawUniformSlotBytes` gives offsets that satisfy the device limit by construction.
+`writeMeshDrawUniforms` flushes the slot through `Buffer::flush`, which calls `vmaFlushAllocation`; VMA rounds the
+range to `nonCoherentAtomSize` itself (and does nothing on coherent memory), so slots need no atom alignment, and a
+rounded range that reaches a neighbouring slot only flushes bytes the host already wrote.
 
 `recordMeshDraw` checks that the layout fits the placement of the params (`layout_mismatch`: the helper's range for
 the push placements, binding 1 as a dynamic uniform buffer for `uniform`, and no binding 1 for the push placements). It
@@ -254,6 +261,5 @@ without a usable device. The window path (`example.mesh`) needs a window system 
 
 Instancing (a second vertex binding), sorting keys and batching, indirect draws and bindless (Graphics has neither),
 textures, normal maps and PBR (#289), more than one light, shadows, skinning and morph targets, a `MeshDrawInfo` with
-more than one vertex binding, and point lists. A mesh of 16-bit indices with an odd index count (for example a single
-triangle from `asset::triangle`) cannot be uploaded by the Asset-Graphics upload batch (a buffer copy must be a multiple
-of 4 bytes); this is a limitation of that upload, not of the draw helper.
+more than one vertex binding, and point lists. (A mesh of 16-bit indices with an odd index count uploads since #567: the
+index buffer is padded to a multiple of 4 bytes.)

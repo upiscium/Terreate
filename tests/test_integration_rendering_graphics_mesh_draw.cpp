@@ -607,6 +607,28 @@ void placementValidation(gpu_loop::DeviceRun &gpu) {
   context.failedWith(rg::validateMeshDraw(params_for(*uniform, MeshDataPlacement{})),
                      MeshDrawError::invalid_request, "the placement 0");
 
+  // A push_full layout that also has binding 1 (a dynamic uniform buffer at set 0) is not the
+  // push_full layout: the extra binding is refused, so the placement cannot be mistaken.
+  {
+    const auto uniform_set =
+        rg::meshFrameDescriptorSetLayoutDescription(MeshDataPlacement::uniform);
+    const auto full_layout = rg::meshPipelineLayoutDescription(MeshDataPlacement::push_full);
+    if (context.succeeded(uniform_set, "the uniform set description") &&
+        context.succeeded(full_layout, "the push_full layout description")) {
+      auto set_layout = graphics::createDescriptorSetLayout(device, *uniform_set);
+      if (context.succeeded(set_layout, "a set layout with binding 1")) {
+        const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
+        auto layout = graphics::createPipelineLayout(device, set_layouts, *full_layout);
+        if (context.succeeded(layout, "a push_full pipeline layout with binding 1")) {
+          rg::MeshDrawParams odd = params_for(*full, MeshDataPlacement::push_full);
+          odd.layout = &*layout;
+          context.failedWith(rg::validateMeshDraw(odd), MeshDrawError::layout_mismatch,
+                             "push_full params on a layout that has binding 1");
+        }
+      }
+    }
+  }
+
   // The per-draw buffer of the uniform placement.
   rg::MeshDrawParams params = params_for(*uniform, MeshDataPlacement::uniform);
   params.draw_uniform_offset = *slot_bytes * 3;
