@@ -20,8 +20,8 @@ namespace terreate::integration::asset_rendering {
 /// placement through Rendering's builders (`makeDirectionalLight`, `makePointLight`,
 /// `makeSpotLight`), so glTF's rule applies: the light shines along the node's local -Z, i.e. the
 /// normalised negative third column of the matrix. Members a kind does not have are not read: the
-/// cone angles of a directional or point light, and the `range` of a directional light except for
-/// the check below (a directional light has no range to store).
+/// cone angles of a directional or point light, the `name` (a `Light` has none), and the `range` of
+/// a directional light except for the check below (a directional light has no range to store).
 ///
 /// Errors (all `rendering::RenderingError`, in this order of precedence; the first is returned):
 ///  1. `invalid_option`: `type` is not one of the three named values.

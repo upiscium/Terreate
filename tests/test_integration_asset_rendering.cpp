@@ -143,6 +143,12 @@ void testDirectional() {
   check(moved && std::get<rendering::DirectionalLight>(*moved) == *d,
         "a directional light ignores the translation");
 
+  // A Transform placement is validated as a whole (Rendering's builder), so a NaN translation is
+  // rejected here even though a directional light does not use it.
+  check(hasError(bridge::toLight(light, rendering::Transform{.translation = {kNaN, 0.0F, 0.0F}}),
+                 RenderingError::non_finite_input),
+        "a Transform placement is validated whole");
+
   // A valid range cannot be stored and is dropped; a bad one is an error (Asset checks it).
   auto with_range = light;
   with_range.range = 5.0F;
