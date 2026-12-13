@@ -309,7 +309,7 @@ void drawArgumentsCase(Rig &rig) {
       {[](ag::GlyphDrawParams &p) { p.placement = {}; }, Error::invalid_request, false});
   draw.rejected.push_back({[is_uniform](ag::GlyphDrawParams &p) {
                              p.placement = is_uniform ? ag::GlyphDataPlacement::push
-                                                   : ag::GlyphDataPlacement::uniform;
+                                                      : ag::GlyphDataPlacement::uniform;
                              // Usable numbers, so that the refusal is the layout's and not the
                              // numbers'.
                              p.atlas.page_w = 64.0F;
