@@ -12,6 +12,7 @@
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/buffer.hpp>
 #include <terreate/graphics/graphics_pipeline.hpp>
+#include <terreate/graphics/mesh_draw_info.hpp>
 #include <terreate/graphics/upload_batch.hpp>
 
 /// Connects Asset and Graphics for meshes, through their public APIs only
@@ -120,6 +121,15 @@ struct MeshUploadPlan {
   /// member (primitive restart, culling, depth, formats) is left as it is.
   void applyTo(graphics::GraphicsPipelineDescription &description) const;
 };
+
+/// The draw information of `plan` as a `graphics::MeshDrawInfo`: the vertex and index counts, the
+/// index type, the topology, the vertex binding and the attribute descriptions, copied one to one.
+/// CPU only, nothing is created and nothing is checked (a plan from `planMeshUpload` is already
+/// consistent). The result does not refer to `plan`, so the application can drop the plan (and its
+/// bytes) after the upload and keep this small value next to the `MeshBuffers`. A draw helper such
+/// as the Rendering-Graphics Integration takes it instead of a `MeshUploadPlan`, so that drawing
+/// needs no Asset. Allocation failure throws `std::bad_alloc`.
+[[nodiscard]] auto meshDrawInfo(const MeshUploadPlan &plan) -> graphics::MeshDrawInfo;
 
 /// The failures of this Integration. A mesh that fails `asset::validate` is not
 /// in this list: its `asset::MeshDataError` is returned unchanged. Errors of

@@ -1,0 +1,265 @@
+# Rendering-Graphics Integration: drawing meshes (#287 part 1)
+
+`Terreate::IntegrationRenderingGraphics` (`terreate::integration::rendering_graphics`) draws a mesh that is already
+on the GPU with [Rendering](rendering.md)'s values (`Transform`, `View`, `DirectionalLight`) through
+[Graphics](graphics_pipeline.md). Its headers are `<terreate/integration/rendering_graphics/mesh_shaders.hpp>` (the
+baseline shaders and the two data blocks they read) and `<terreate/integration/rendering_graphics/mesh_draw.hpp>` (the
+descriptions of the pipeline state, the frame uniform buffer and one validated draw recorder).
+
+It is the explicit counterpart of the glyph draw helper of [Glyph quads](asset_graphics_glyph.md): functions that
+return **editable descriptions**, a pipeline the **application** creates, and **one recorder** with borrowed
+arguments. It owns no object, keeps no state, creates no pipeline, begins and ends no rendering, records no barrier,
+submits nothing, waits for nothing, and decides no draw order. There is no scene, no material system and no global
+renderer; native Vulkan stays available at every step.
+
+## Responsibility and non-goals
+
+| It does | It does not |
+| --- | --- |
+| Two shader presets as offline SPIR-V (`unlit`, `lambert`) | Compile shaders at build or run time; PBR, textures, normal maps (#289) |
+| Describe the descriptor set layout, the push-constant range, the pipeline layout and the pipeline for a mesh | Create a layout, pipeline, pool, set or buffer except `createMeshShaderModule` |
+| Pack the per-draw push constants and the per-frame uniform block from `Transform`/`Mat4`, `View` and `DirectionalLight` | Own a camera, a scene graph, an ECS or a transform hierarchy |
+| Record one mesh into the application's own rendering scope | Sort, batch, cull, instance or choose the draw order |
+| Offer a blend and depth-write preset for opaque and for alpha-blended draws | Sort transparent draws (the application draws them far to near) |
+
+Instancing (a second vertex binding for per-instance data), sorting keys for transparent draws and batching are
+later parts of #287.
+
+## Public dependencies
+
+Exactly `Terreate::Rendering` and `Terreate::Graphics` (and, through them, Geometry, Core and Vulkan). **Not Asset**:
+a mesh arrives as a vertex buffer, an optional index buffer and a `graphics::MeshDrawInfo`, whatever made them. The
+include-boundary rules allow this component to include `rendering`, `graphics`, `geometry` and `core` and nothing
+else, and Rendering and Graphics may not include it. The option is `TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS`: on
+by default only when Rendering and Graphics are, and a configure error when asked for without one of them. Request it
+with `find_package(Terreate REQUIRED COMPONENTS IntegrationRenderingGraphics)`.
+
+### Where `MeshDrawInfo` lives
+
+`graphics::MeshDrawInfo` (`<terreate/graphics/mesh_draw_info.hpp>`) is plain Graphics data: the vertex and index counts,
+the index type, the topology, the one vertex binding and its attributes. Graphics defines it so that **both** sides can
+use it without knowing each other: the Asset-Graphics Integration fills it from a plan
+(`asset_graphics::meshDrawInfo(const MeshUploadPlan &)`, which copies the plan's fields one to one and does not refer
+to the plan afterwards), and this Integration reads it. An Integration may not include another Integration, and
+defining the type here would force Asset-Graphics to depend on Rendering-Graphics; defining it in Asset-Graphics
+would force a drawing application to depend on Asset. A mesh that does not come from Asset fills the struct by hand.
+
+## Drawing meshes
+
+The walk-through of `examples/mesh` (the application) and `examples/mesh/mesh_scene.hpp` (everything that does not
+depend on the window; the same code is drawn offscreen by the CTest `example.mesh_scene`).
+
+1. **The mesh on the GPU.** With Asset: `asset_graphics::uploadMeshBlocking` (or `submitMeshUpload`) with the default
+   attribute bindings (position 0, normal 1, texcoord set 0 2, colour set 0 3, tangent 4) gives the buffers and a plan;
+   keep `meshDrawInfo(plan)` next to the buffers and drop the plan (its CPU bytes).
+2. **Choose the placement of the per-draw data** (`MeshDataPlacement`: `push_full`, `push_compact` or `uniform`,
+   see "Where the per-draw data lives"), then the shader modules:
+   `createMeshShaderModule(device, meshVertexShaderFor(shading, vertex_color, placement))` and
+   `createMeshShaderModule(device, meshFragmentShaderFor(shading))`. (`meshShaderSpirv` plus `graphics::SpirvBinary`
+   and `createShaderModule` is what it calls.)
+3. **Layouts.** `meshFrameDescriptorSetLayoutDescription(placement)` to `graphics::createDescriptorSetLayout`;
+   `meshPipelineLayoutDescription(placement, own_ranges, device_limit)` with that set layout to
+   `graphics::createPipelineLayout` (your own push-constant ranges, where the placement leaves room, go in here).
+4. **The pipeline.** `meshPipelineDescription(info, request)` returns a `graphics::GraphicsPipelineDescription` (edit it
+   if needed), and `graphics::createGraphicsPipeline` takes it with the two modules and the layout. One pipeline per
+   vertex layout, preset, blend mode and attachment format. Viewport and scissor are dynamic.
+5. **The frame uniforms.** One uniform buffer per frame in flight (`meshFrameBufferDescription()`), a descriptor set
+   written once with `updateMeshFrameDescriptor`, and each frame
+   `writeMeshFrameUniforms(buffer, meshFrameUniforms(view, light, ambient))`. The GPU must not be reading the buffer
+   you rewrite: the fence of the frame that used the slot is the application's.
+6. **Per frame**, inside the application's own Dynamic Rendering scope with the viewport and scissor set: for every
+   mesh `meshPushConstants` (or `meshCompactPushConstants`, or a slot of the per-draw buffer written with
+   `writeMeshDrawUniforms`) and `recordMeshDraw`, in the application's order.
+
+`recordMeshDraw(device, command, scope, params)` records, in this order and nothing else, `graphics::recordBindPipeline`,
+`recordBindDescriptorSets` (set 0 is the frame set; for `uniform` with the draw's dynamic offset), `recordPushConstants` (the block of the placement: 128 bytes for `push_full`, 80 for `push_compact`, none for `uniform`),
+`recordBindVertexBuffers`, and for an indexed mesh `recordBindIndexBuffer` and `recordDrawIndexed` (all indices, one
+instance), otherwise `recordDraw`. It runs through the stateful Graphics recorders (`GraphicsBindingState`, which lives
+for the call), so Graphics checks the bound pipeline's vertex input against the bound buffers. `validateMeshDraw`
+runs first, with no device, and refuses a null object, a mesh info that is not self-consistent, a vertex or index
+buffer without its usage or too small for the counts, an index buffer that is missing (or extra), a pipeline whose
+effective vertex input or topology is not the mesh's, and a layout that is not the helper's. Errors of the Graphics
+recorders are returned unchanged; after one of those the command buffer should not be submitted.
+
+## The shader presets
+
+There are two presets and no material system. A preset is a vertex shader and a fragment shader chosen by
+`MeshShading` and by whether the mesh's colour attribute is read.
+
+| | `MeshShading::unlit` | `MeshShading::lambert` |
+| --- | --- | --- |
+| Output | `base_color * vertex colour`, alpha included | that colour times `ambient + light_color * intensity * max(dot(N, -light_direction), 0)`, alpha = the colour's alpha |
+| Mesh must have | position at location 0, float32 with 3 or 4 components | position (0) and normal (1), both float32 with 3 or 4 components |
+| Light | none (the frame block's light is not read) | one `rendering::DirectionalLight`, single sided, no falloff, no specular, no shadow, no 1/pi |
+| Texcoord, tangent | not read (a stream that carries them is fine) | not read |
+
+Attribute locations are those of `asset_graphics::defaultMeshAttributeBindings`, and a mesh from the default plan
+needs no remapping. The **vertex colour is explicit**, never guessed: `MeshPipelineRequest::vertex_color == true` selects
+the shader that reads location 3 and multiplies it into the base colour, and the mesh MUST have it: a vertex input a
+pipeline does not provide has no defined value, so `meshPipelineDescription` refuses a mesh without it
+(`MeshDrawError::missing_attribute`). With `false` the shader does not declare location 3 and ignores it even if the
+mesh has it. The same check refuses a lambert pipeline for a mesh without normals. The normal is transformed by the
+normal matrix of the model and normalised in the fragment shader; the surface is lit on the side the normal faces (a
+back face is not flipped, so draw lit meshes with back-face culling, the default).
+
+The output is linear: with an sRGB colour attachment the hardware applies the transfer function; with an `UNORM` one
+the numbers are written as they are (the offscreen test compares them directly). `light_color * intensity` is a plain
+scale: the lux of a `DirectionalLight` is not converted, so choose the intensity for the exposure you want.
+
+Topologies: triangle list, strip and fan, and line list and strip. Point lists are refused (the shader writes no
+point size), as are adjacency topologies and patch lists (`MeshDrawError::unsupported_topology`).
+
+### Offline SPIR-V and the drift check
+
+`shaders/mesh.vert` (one source; the macros `MESH_NORMAL` and `MESH_COLOR` switch the normal and colour inputs, so the
+twelve vertex blobs read exactly the attributes they name and fetch the per-draw data from the placement the macros `MESH_PLACEMENT_COMPACT` and `MESH_PLACEMENT_UNIFORM` select, `MESH_PLACEMENT_PUSH_FULL` being the default), `mesh_unlit.frag` and `mesh_lambert.frag` are compiled by
+`integrations/rendering-graphics/shaders/make_mesh_spirv.sh` (glslangValidator and spirv-val, both in the Nix devShell)
+into `src/mesh_spirv.cpp`, which records the SHA-256 of the three GLSL files. No compiler is needed to build or to
+run. The CTest `integration.rendering_graphics.mesh_shader_drift` fails when a GLSL file changed and the script was not
+run; `integration.rendering_graphics.mesh_shaders` pins every blob with a golden hash, checks that each is a well-formed
+module with one `main` entry point and the documented vertex input locations, and that its uniform and push-constant
+blocks have the offsets of the C++ structs. The GLSL is not installed: the installed library carries the SPIR-V, and a
+custom shader starts from the GLSL in the source tree and uses the description helpers unchanged.
+
+## Data blocks
+
+### Where the per-draw data lives: `MeshDataPlacement`
+
+The model matrix, the normal matrix and the base colour of one draw go to the shader in one of three ways. The
+application chooses, with no default (the value 0 is invalid): `MeshPipelineRequest::placement`,
+`MeshDrawParams::placement`, and the placement argument of `meshVertexShaderFor`,
+`meshFrameDescriptorSetLayoutDescription`, `meshPushConstantRanges`, `meshFreePushConstantSpace` and
+`meshPipelineLayoutDescription`. Each placement has its own vertex shader variants (the fragment shaders do not
+depend on it), its own descriptor set layout and its own push-constant range.
+
+**`uniform` is the standard choice.** Terreate's helpers pass per-draw data through a uniform buffer and leave the
+push constants to the application; `examples/mesh` uses it. `push_full` and `push_compact` are the alternatives
+for an application that prefers push constants (no per-draw buffer to write, no dynamic offset to bind).
+
+| `MeshDataPlacement` | Per-draw data | Push constants it uses | Free for the application | Cost |
+| --- | --- | --- | --- | --- |
+| `uniform` | `MeshDrawUniforms` (the same 128 bytes as `push_full`, std140: model 0, normal columns 64, base colour 112) in a uniform buffer at set 0, binding 1, bound with a DYNAMIC offset | none | the whole range | one aligned slot per draw in a host-written buffer, one descriptor bind with a dynamic offset per draw |
+| `push_full` | `MeshPushConstants`: model (offset 0), normal matrix as three `vec4` columns with `w = 0` (64), base colour (112): 128 bytes | bytes 0 to 128, vertex and fragment stages | nothing | the cheapest per draw; the normal matrix is computed on the CPU (`rendering::normalMatrix`), so a singular model is refused |
+| `push_compact` | `MeshCompactPushConstants`: model (0), base colour (64): 80 bytes | bytes 0 to 80, vertex stage | bytes 80 to `maxPushConstantsSize`: 48 of the guaranteed 128 | the vertex shader computes `transpose(inverse(mat3(model)))` for EVERY VERTEX of a lambert draw (the unlit presets do not compute it), a measurable cost on meshes with many vertices; the result can differ from the CPU normal matrix in the last bits, and a singular model gives a non-finite normal instead of an error (`meshCompactPushConstants` checks finiteness only) |
+
+`push_full` is exactly the 128 bytes every device guarantees as `maxPushConstantsSize`: with it a pipeline layout
+leaves no push-constant space for the application's own ranges. Choose `push_compact` or `uniform` when the
+application has push constants of its own. Data that varies per instance belongs in a second vertex binding (the
+instancing part of #287), not in more push constants.
+
+**The application's own ranges.** `meshFreePushConstantSpace(placement, max_push_constants_size)` gives the free bytes
+(`{128, 0}`, `{80, 48}`, `{0, 128}` for a device with the guaranteed 128; pass the device's
+`maxPushConstantsSize` to see more), and `meshPipelineLayoutDescription(placement, application_ranges,
+max_push_constants_size)` returns the helper's range followed by yours after checking them: a non-empty stage mask,
+a size above 0, offset and size multiples of 4, `offset + size <= max_push_constants_size`, no byte shared with the
+helper's range (whatever the stages), and no stage in common with the helper's range or another application range
+(Vulkan allows one push-constant range per stage: for `push_compact`, whose range has the vertex stage, yours may name
+the fragment stage but not the vertex stage; `push_full` takes none at all, it uses both stages). Anything
+else is `MeshDrawError::invalid_push_range`. `recordMeshDraw` accepts a layout that contains the helper's range (and
+any other ranges); it records only the helper's push constants, so the application records its own with
+`graphics::recordPushConstants` before or after the draw (the draw leaves the push-constant state of other ranges
+untouched).
+
+**The per-draw uniform buffer (`uniform`).** A draw's block is read from the offset `draw_uniform_offset` of the
+buffer written to binding 1. Every offset must be a multiple of the device's `minUniformBufferOffsetAlignment`, so
+a slot is the block (`mesh_draw_uniform_bytes`, 128) rounded up to that alignment:
+`meshDrawUniformSlotBytes(minUniformBufferOffsetAlignment)` (an alignment of 0 or one that is not a power of two is
+refused), the buffer is `meshDrawUniformBufferDescription(slot_count, slot_bytes)`, draw `i` uses the offset
+`i * slot_bytes`, and `packMeshDrawUniformSlot` (into any memory) or `writeMeshDrawUniforms` (into the mapped buffer,
+then flushed) writes a slot. `meshPushConstants` builds the block (`MeshDrawUniforms` is `MeshPushConstants`). One
+per-draw buffer per frame in flight, like the frame buffer: the GPU must not be reading what you rewrite.
+`updateMeshDrawDescriptor` writes binding 1 (the range is one block; the dynamic offset moves it), next to
+`updateMeshFrameDescriptor` for binding 0 of the same set. The alignment of the dynamic offset is checked by Graphics:
+`recordBindDescriptorSets` refuses an offset that is not a multiple of the device's `minUniformBufferOffsetAlignment`
+(`PipelineCommandError::dynamic_offset_misaligned`, `validateDynamicOffsets` in `pipeline_commands.cpp`), and
+`recordMeshDraw` returns that error unchanged (the pipeline bind before it stays recorded, as for any recorder error: do
+not submit). `validateMeshDraw` has no device limits, so it checks only that the slot lies inside the buffer and is a
+multiple of 16; `meshDrawUniformSlotBytes` gives offsets that satisfy the device limit by construction.
+`writeMeshDrawUniforms` flushes the slot through `Buffer::flush`, which calls `vmaFlushAllocation`; VMA rounds the
+range to `nonCoherentAtomSize` itself (and does nothing on coherent memory), so slots need no atom alignment, and a
+rounded range that reaches a neighbouring slot only flushes bytes the host already wrote.
+
+`recordMeshDraw` checks that the layout fits the placement of the params (`layout_mismatch`: the helper's range for
+the push placements, binding 1 as a dynamic uniform buffer for `uniform`, and no binding 1 for the push placements). It
+cannot see which shaders a pipeline was made with: building the shader modules and the pipeline for the placement
+that the layout and the params name is the application's.
+
+### `push_full` blocks
+
+`MeshPushConstants` (vertex and fragment stages, offset 0): the model matrix (`mat4`, column-major, offset 0), the normal
+matrix as three `vec4` columns with `w = 0` (offset 64: `rendering::normalMatrix(model)`, the inverse transpose of the
+3x3, so a non-uniform scale is handled; it is not normalised), and the base colour (`vec4`, linear RGBA with straight
+alpha, offset 112). `meshPushConstants(Mat4 or Transform, base_color)` fills it; a `Transform` is validated first. A
+singular model has no normal matrix and is refused with Rendering's `singular_matrix`, also for the unlit preset.
+
+### Per frame: a std140 uniform buffer, 112 bytes
+
+`MeshFrameUniforms` (set 0, binding 0, stages vertex and fragment): `view_projection` (`mat4`, offset 0, `P * V` of
+`rendering::viewProjection(view)`), `light_direction` (`vec4`, offset 64: xyz is the direction the light TRAVELS, the
+value of `DirectionalLight::direction`, `w = 0`), `light_color` (`vec4`, offset 80: rgb colour, `w` the intensity) and
+`ambient` (`vec4`, offset 96: rgb, `w = 0`). `static_assert`s pin the size and every offset to this std140 layout, the
+SPIR-V test checks the same offsets in the compiled blocks, and `meshLambertColor` is the formula of the lambert shader
+on the CPU, in the same order of float operations, so a test or a custom shader can be compared with it.
+`meshFrameUniforms(view, light, ambient)` validates the light (`rendering::validate`), the matrices and the ambient
+colour (finite, not negative) and returns Rendering's errors unchanged.
+
+`writeMeshFrameUniforms` copies the block through the buffer's host mapping and flushes it; a buffer the application
+mapped is used as it is and stays mapped, otherwise it is mapped and unmapped for the call. One uniform buffer per frame
+in flight keeps a write from racing a draw that is still running.
+
+## Blend and depth presets
+
+| `MeshBlend` | Blend state | Depth (when the request has a depth format) |
+| --- | --- | --- |
+| `opaque` | off, write mask RGBA | test on, write on |
+| `alpha_blended` | straight alpha: colour `SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA`, `ADD`; alpha `ONE`, `ONE_MINUS_SRC_ALPHA`, `ADD` | test on, write **off** |
+
+A see-through surface is hidden by opaque ones but does not hide what is behind it. The result depends on the draw
+order, which stays the application's: draw the opaque meshes first, then the alpha-blended ones sorted far to near.
+`MeshPipelineRequest::reversed_z` (the `ProjectionOptions` of the View) selects `eGreater` instead of `eLess`;
+`cull_mode` defaults to back faces with counter-clockwise front faces, as the procedural shapes and glTF wind their
+triangles (the Vulkan `y` flip is in the projections of Rendering, so the winding is not inverted). Both are plain
+members of the returned description.
+
+## Ownership, lifetime and threading
+
+The recorder borrows every pointer in `MeshDrawParams` for the call only; the resources must outlive the GPU work. It
+holds no state between calls (the `GraphicsBindingState` it uses lives for the call) and leaves the pipeline, set, push
+constants and buffers bound; several meshes in a row are several calls that each bind what they need. The functions of
+this Integration have no thread affinity: building a description or a block is pure, and recording is externally
+synchronized with every other use of the command buffer and its pool, like the Graphics recorders it calls.
+
+## Errors
+
+`MeshDrawError` (category `terreate.integration.rendering_graphics.mesh_draw`): `invalid_request`, `invalid_mesh_info`,
+`unsupported_topology`, `missing_attribute`, `null_resource`, `buffer_usage`, `buffer_range_out_of_bounds`,
+`index_buffer_mismatch`, `pipeline_vertex_input_mismatch`, `layout_mismatch`, `invalid_push_range`. The packing functions
+return `rendering::RenderingError` values unchanged; the Graphics recorders, `createShaderModule`, `updateDescriptorSet`
+and `Buffer::map`/`flush` return their own errors unchanged.
+
+## Native escape
+
+Every description is plain data and every function a thin sequence of public calls: edit the pipeline description
+(another cull mode or compare op, specialization constants), replace a shader module with your own
+(the descriptor and push-constant layout is the documented one), build the layouts by hand, or record the draw with
+the Graphics or native Vulkan calls and use only `meshPushConstants` and `meshFrameUniforms` for the numbers.
+`recordMeshDraw` refuses a pipeline layout that is not the helper's for the placement (set 0 with the uniform buffer at binding 0 and the
+helper's push-constant range, plus binding 1 for `uniform`; ranges of your own are fine): a draw with another layout uses the Graphics recorders directly.
+
+## Tests
+
+`integration.rendering_graphics.mesh_shaders` (CPU: blobs, packing byte by byte, the lambert formula, the descriptions
+and their errors), `integration.rendering_graphics.mesh_shader_drift`, `integration.rendering_graphics.mesh_draw` (GPU:
+the modules and pipelines are accepted with the validation layer on, the uniform buffer round trip, every
+`validateMeshDraw` error with real objects) and `example.mesh_scene` (GPU: the scene of the example is drawn offscreen
+into an `R8G8B8A8_UNORM` image with a depth buffer on every usable device and read back; the unlit colour, the shade of
+every visible face of a turning lit box, a lit ground, the depth test, the alpha blend and the vertex colours are
+compared with numbers computed on the CPU from the same View; the same scene is drawn in all three placements: `push_full` and `uniform` give identical pixels, `push_compact` agrees within 3/255 (0 on the devices tried), and with an application push-constant range next to the helper's the picture is unchanged. No shader reads the application's range in that test: it shows that the layout, the pipeline and the recorder accept it with the validation layer on, not that a shader can read it; `integration.rendering_graphics.mesh_draw` checks the layout validation of each placement with real objects). The GPU tests report SKIP, never PASS, on a machine
+without a usable device. The window path (`example.mesh`) needs a window system and reports SKIP without one.
+
+## What is not covered
+
+Instancing (a second vertex binding), sorting keys and batching, indirect draws and bindless (Graphics has neither),
+textures, normal maps and PBR (#289), more than one light, shadows, skinning and morph targets, a `MeshDrawInfo` with
+more than one vertex binding, and point lists. (A mesh of 16-bit indices with an odd index count uploads since #567: the
+index buffer is padded to a multiple of 4 bytes.)

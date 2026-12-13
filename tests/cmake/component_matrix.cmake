@@ -66,6 +66,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # defaults to ON and requires Geometry). It is independent of Asset.
 # `ARGV29` overrides the expected presence of the Asset-Rendering Integration (#286; default: present
 # when Asset and Rendering are both built).
+# `ARGV30` overrides the expected presence of the Rendering-Graphics Integration (#287; default: present
+# when Rendering and Graphics are both built).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -121,6 +123,14 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV29}" STREQUAL "")
     set(_expect_asset_rendering "${ARGV29}")
+  endif()
+  if("${_rendering}" STREQUAL "ON" AND "${graphics}" STREQUAL "ON")
+    set(_expect_rendering_graphics ON)
+  else()
+    set(_expect_rendering_graphics OFF)
+  endif()
+  if(NOT "${ARGV30}" STREQUAL "")
+    set(_expect_rendering_graphics "${ARGV30}")
   endif()
   if(NOT "${ARGV9}" STREQUAL "")
     set(_expect_adapter "${ARGV9}")
@@ -205,6 +215,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_INTEGRATION_PLATFORM_GRAPHICS=${_expect_integration}"
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_GRAPHICS=${_expect_asset_graphics}"
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_RENDERING=${_expect_asset_rendering}"
+    "-DTERREATE_EXPECT_INTEGRATION_RENDERING_GRAPHICS=${_expect_rendering_graphics}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_IMAGE_STB=${_expect_adapter}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_DRACO=${_expect_draco}"
@@ -363,6 +374,13 @@ terreate_matrix_case(graphics_without_asset Graphics ON OFF ON "" "" OFF)
 # Integration.
 terreate_matrix_case(integration_asset_rendering IntegrationAssetRendering ON OFF OFF)
 terreate_matrix_case(integration_asset_rendering_off Rendering ON OFF OFF "" -DTERREATE_BUILD_INTEGRATION_ASSET_RENDERING=OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
+
+# The Rendering-Graphics Integration (#287): on by default when Rendering and Graphics are both built
+# (Asset and Platform are not needed), and an explicit OFF is respected. Rendering and Graphics stay
+# free of it and of each other. Graphics without Rendering (Rendering OFF, ARGV28) has no Integration.
+terreate_matrix_case(integration_rendering_graphics IntegrationRenderingGraphics ON OFF ON)
+terreate_matrix_case(integration_rendering_graphics_off Graphics ON OFF ON "" -DTERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
+terreate_matrix_case(graphics_without_rendering Graphics ON OFF ON "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
 
 # The stb_image Adapter (#277): the build input is the project devShell's stb (STB_INCLUDE).
 if(NOT DEFINED ENV{STB_INCLUDE} OR "$ENV{STB_INCLUDE}" STREQUAL "" OR
@@ -1026,6 +1044,54 @@ endfunction()
 
 terreate_matrix_expect_asset_rendering_error(asset_rendering_without_asset ASSET)
 terreate_matrix_expect_asset_rendering_error(asset_rendering_without_rendering RENDERING)
+
+# The Rendering-Graphics Integration asked for without Rendering or without Graphics is a configure
+# error that names what is missing, never a silent correction.
+function(terreate_matrix_expect_rendering_graphics_error name missing_option)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  set(_command "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_GEOMETRY=ON
+    -DTERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=ON)
+  foreach(_option IN ITEMS RENDERING GRAPHICS)
+    if(_option STREQUAL missing_option)
+      list(APPEND _command "-DTERREATE_BUILD_${_option}=OFF")
+    else()
+      list(APPEND _command "-DTERREATE_BUILD_${_option}=ON")
+    endif()
+  endforeach()
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR "${name}: the contradictory options unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES
+     "TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=ON requires TERREATE_BUILD_${missing_option}=ON")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not name TERREATE_BUILD_${missing_option}:\n"
+      "${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_rendering_graphics_error(rendering_graphics_without_rendering RENDERING)
+terreate_matrix_expect_rendering_graphics_error(rendering_graphics_without_graphics GRAPHICS)
 
 # The stb_image Adapter needs Asset and a stb_image.h: asking for it without one of them is
 # a configure error that names what is missing, never a silent correction or a silent

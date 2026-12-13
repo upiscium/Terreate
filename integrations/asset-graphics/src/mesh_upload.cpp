@@ -170,6 +170,17 @@ void MeshUploadPlan::applyTo(graphics::GraphicsPipelineDescription &description)
   description.topology = topology;
 }
 
+auto meshDrawInfo(const MeshUploadPlan &plan) -> graphics::MeshDrawInfo {
+  graphics::MeshDrawInfo info;
+  info.vertex_count = plan.vertex_count;
+  info.index_count = plan.index_count;
+  info.index_type = plan.index_type;
+  info.topology = plan.topology;
+  info.binding = plan.binding;
+  info.attributes = plan.attributes;
+  return info;
+}
+
 auto planMeshUpload(const asset::MeshData &mesh, const MeshUploadDescription &description)
     -> terreate::Result<MeshUploadPlan> {
   constexpr const char *operation = "planMeshUpload";

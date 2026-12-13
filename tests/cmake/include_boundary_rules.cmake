@@ -31,7 +31,8 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/graphics_shaderc
   integration/platform_graphics
   integration/asset_graphics
-  integration/asset_rendering)
+  integration/asset_rendering
+  integration/rendering_graphics)
 
 # --- Allowed dependencies (a component may always include its own headers). -------------------
 # Core never depends on a higher category. A Module depends on Core only: Asset (CPU-only) must
@@ -64,6 +65,8 @@ set(TERREATE_BOUNDARY_ALLOW_integration_platform_graphics platform graphics core
 set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
 # The Asset-Rendering Integration (#286) sees exactly Asset and Rendering, plus Geometry (Mat4) and Core.
 set(TERREATE_BOUNDARY_ALLOW_integration_asset_rendering asset rendering geometry core)
+# The Rendering-Graphics Integration (#287) sees exactly Rendering and Graphics, plus Geometry and Core.
+set(TERREATE_BOUNDARY_ALLOW_integration_rendering_graphics rendering graphics geometry core)
 # Tests, examples and src/main.cpp are consumers of the installed surface, not components: they
 # may include any component's public header. The private-header and relative-include rules still
 # apply to them.
@@ -86,7 +89,7 @@ set(TERREATE_BOUNDARY_THIRD_PARTY
 set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
   graphics adapter/graphics_spirv_reflect adapter/graphics_shaderc integration/asset_graphics
-  integration/platform_graphics)
+  integration/platform_graphics integration/rendering_graphics)
 set(TERREATE_BOUNDARY_TP_PUBLIC_vulkan graphics)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vma "(^|/)vk_mem_alloc\\.h$")

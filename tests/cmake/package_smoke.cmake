@@ -105,7 +105,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light)|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light)|rendering_graphics/(mesh_shaders|mesh_draw)|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -193,6 +193,11 @@ function(terreate_package_configure_and_install name platform graphics)
     list(APPEND _configure_command -DTERREATE_BUILD_INTEGRATION_ASSET_RENDERING=ON)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_INTEGRATION_ASSET_RENDERING=OFF)
+  endif()
+  if(_rendering AND graphics)
+    list(APPEND _configure_command -DTERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS=OFF)
   endif()
   # The stb_image Adapter (#277) follows Asset here, explicitly; its stb_image.h comes from
   # the project devShell (STB_INCLUDE), which is a build input of the fixture only.
@@ -377,6 +382,18 @@ function(terreate_package_configure_and_install name platform graphics)
     endforeach()
   elseif(EXISTS "${_prefix}/include/terreate/integration/asset_rendering")
     message(FATAL_ERROR "${name} install has Asset-Rendering headers without both dependencies")
+  endif()
+  if(_rendering AND graphics)
+    foreach(_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw)
+      if(NOT EXISTS "${_prefix}/include/terreate/integration/rendering_graphics/${_rendering_graphics_header}.hpp")
+        message(FATAL_ERROR "${name} install is missing the public Rendering-Graphics ${_rendering_graphics_header} header")
+      endif()
+    endforeach()
+    if(NOT EXISTS "${_prefix}/include/terreate/graphics/mesh_draw_info.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Graphics mesh_draw_info header")
+    endif()
+  elseif(EXISTS "${_prefix}/include/terreate/integration/rendering_graphics")
+    message(FATAL_ERROR "${name} install has Rendering-Graphics headers without both dependencies")
   endif()
   if(_asset)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_image_stb/decoder.hpp")
@@ -3211,6 +3228,71 @@ int main() {
 terreate_build_consumer(asset_rendering_runtime "${all_components_PREFIX}"
   IntegrationAssetRendering "${_asset_rendering_source}" "package\\.asset_rendering: convert=PASS")
 
+# The installed Rendering-Graphics Integration (#287 part 1), compile only: both public headers
+# compile together against the installed Rendering, Graphics, Geometry and Core headers, and the
+# layout contracts hold at compile time. Nothing needs a device.
+set(_rendering_graphics_compile_source [=[
+#include <terreate/integration/rendering_graphics/mesh_draw.hpp>
+#include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+
+#include <array>
+#include <cstdio>
+#include <type_traits>
+#include <utility>
+
+#if defined(GLFW_VERSION_MAJOR)
+#error "the Rendering-Graphics Integration must not expose GLFW"
+#endif
+
+namespace rg = terreate::integration::rendering_graphics;
+
+static_assert(sizeof(rg::MeshPushConstants) == 128);
+static_assert(sizeof(rg::MeshFrameUniforms) == 112);
+static_assert(std::is_trivially_copyable_v<rg::MeshPushConstants>);
+static_assert(std::is_trivially_copyable_v<rg::MeshFrameUniforms>);
+static_assert(std::is_same_v<
+    decltype(rg::meshPushConstants(std::declval<const terreate::geometry::Mat4 &>(),
+                                   std::declval<const std::array<float, 4> &>())),
+    terreate::Result<rg::MeshPushConstants>>);
+static_assert(std::is_same_v<decltype(rg::meshShaderSpirv(rg::MeshShader::vertex_unlit)),
+                             std::span<const std::uint32_t>>);
+static_assert(std::is_same_v<
+    decltype(rg::validateMeshDraw(std::declval<const rg::MeshDrawParams &>())),
+    terreate::Result<void>>);
+
+int main() {
+  std::puts("package.rendering_graphics_compile: compile=PASS");
+  return 0;
+}
+]=])
+terreate_build_consumer(rendering_graphics_compile "${all_components_PREFIX}"
+  IntegrationRenderingGraphics "${_rendering_graphics_compile_source}"
+  "package\\.rendering_graphics_compile: compile=PASS")
+
+# The installed Rendering-Graphics Integration at runtime: the offline SPIR-V is in the installed
+# library (the GLSL is not installed), the layouts are the documented sizes and the push constants of
+# an identity model build. Nothing needs a device.
+set(_rendering_graphics_source [=[
+#include <terreate/integration/rendering_graphics/mesh_draw.hpp>
+#include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+
+#include <cstdio>
+
+int main() {
+  namespace rg = terreate::integration::rendering_graphics;
+  if (sizeof(rg::MeshPushConstants) != 128) return 1;
+  if (sizeof(rg::MeshFrameUniforms) != 112) return 2;
+  const auto words = rg::meshShaderSpirv(rg::MeshShader::vertex_unlit);
+  if (words.empty() || words.front() != 0x07230203U) return 3;
+  const auto push = rg::meshPushConstants(terreate::geometry::identity(), {1.0F, 1.0F, 1.0F, 1.0F});
+  if (!push) return 4;
+  std::puts("package.rendering_graphics: mesh=PASS");
+  return 0;
+}
+]=])
+terreate_build_consumer(rendering_graphics_runtime "${all_components_PREFIX}"
+  IntegrationRenderingGraphics "${_rendering_graphics_source}" "package\\.rendering_graphics: mesh=PASS")
+
 # The installed stb_image Adapter (#277): a consumer that links only the Adapter decodes a
 # tiny embedded PNG into an ImageData and sees the named errors. No Vulkan, no GLFW, no stb
 # on the consumer side: the Adapter's static library carries stb_image.
@@ -4196,6 +4278,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "asset_only;IntegrationAssetRendering;INTEGRATION_ASSET_RENDERING"
                                 "geometry_only;IntegrationAssetRendering;INTEGRATION_ASSET_RENDERING"
                                 "rendering_only;IntegrationAssetRendering;INTEGRATION_ASSET_RENDERING"
+                                "core_only;IntegrationRenderingGraphics;INTEGRATION_RENDERING_GRAPHICS"
+                                "rendering_only;IntegrationRenderingGraphics;INTEGRATION_RENDERING_GRAPHICS"
+                                "geometry_only;IntegrationRenderingGraphics;INTEGRATION_RENDERING_GRAPHICS"
+                                "graphics_only;IntegrationRenderingGraphics;INTEGRATION_RENDERING_GRAPHICS"
                                 "core_only;AdapterAssetImageStb;ADAPTER_ASSET_IMAGE_STB"
                                 "platform_only;AdapterAssetImageStb;ADAPTER_ASSET_IMAGE_STB"
                                 "graphics_only;AdapterAssetImageStb;ADAPTER_ASSET_IMAGE_STB"
@@ -4276,11 +4362,11 @@ foreach(_prefix_name IN ITEMS all_components core_only asset_only geometry_only 
 endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
-                                          IntegrationAssetGraphics IntegrationAssetRendering AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          IntegrationAssetGraphics IntegrationAssetRendering IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                           AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
-                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                          Terreate::AdapterAssetImageStb)
   foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
     get_target_property(_includes ${_target} ${_property})
@@ -4366,7 +4452,7 @@ if(TARGET meshoptimizer::meshoptimizer)
   message(FATAL_ERROR "an Asset request imported meshoptimizer")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              glfw Vulkan::Vulkan)
   if(TARGET ${_unexpected})
     message(FATAL_ERROR "an Asset request imported ${_unexpected}")
@@ -4415,7 +4501,7 @@ if(NOT TARGET Terreate::Geometry OR NOT TARGET Terreate::Core)
   message(FATAL_ERROR "a Geometry request did not import Geometry and Core")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Rendering Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              glfw Vulkan::Vulkan draco::draco meshoptimizer::meshoptimizer)
   if(TARGET ${_unexpected})
     message(FATAL_ERROR "a Geometry request imported ${_unexpected}")
@@ -4463,7 +4549,7 @@ if(NOT TARGET Terreate::Rendering OR NOT TARGET Terreate::Geometry OR NOT TARGET
   message(FATAL_ERROR "a Rendering request did not import Rendering, Geometry and Core")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              glfw Vulkan::Vulkan draco::draco meshoptimizer::meshoptimizer)
   if(TARGET ${_unexpected})
     message(FATAL_ERROR "a Rendering request imported ${_unexpected}")
@@ -4621,6 +4707,36 @@ if(NOT _asset_rendering_dependency_result EQUAL 0)
     "${_asset_rendering_dependency_output}")
 endif()
 
+# 6c. The Rendering-Graphics Integration (#287) receives exactly Rendering, Graphics, Geometry and
+#     Core (and Vulkan through Graphics): no Asset and no Platform, and the Integration links
+#     exactly Rendering and Graphics.
+terreate_configure_consumer("rendering-graphics-dependencies" "${all_components_PREFIX}" [=[
+find_package(Terreate REQUIRED COMPONENTS IntegrationRenderingGraphics)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Geometry Terreate::Rendering Terreate::Graphics
+                         Terreate::IntegrationRenderingGraphics)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "a Rendering-Graphics request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS glfw Terreate::Asset Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics
+                             Terreate::IntegrationAssetRendering)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "a Rendering-Graphics request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::IntegrationRenderingGraphics INTERFACE_LINK_LIBRARIES)
+list(SORT _links)
+if(NOT "${_links}" STREQUAL "Terreate::Graphics;Terreate::Rendering")
+  message(FATAL_ERROR "the Integration must link exactly Rendering and Graphics: ${_links}")
+endif()
+]=] _rendering_graphics_dependency_result _rendering_graphics_dependency_output)
+if(NOT _rendering_graphics_dependency_result EQUAL 0)
+  message(FATAL_ERROR
+    "a Rendering-Graphics consumer did not receive exactly its dependencies\n"
+    "${_rendering_graphics_dependency_output}")
+endif()
+
 # 7. The stb_image Adapter (#277) receives exactly Asset (and Core through it): no Vulkan,
 #    no GLFW, no Graphics, no Platform, no Integration, and no stb (the consumer is
 #    configured and built with the Vulkan and GLFW searches disabled and sees no stb
@@ -4638,7 +4754,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetIm
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              glfw Vulkan::Vulkan stb)
   if(TARGET ${_unexpected})
     message(FATAL_ERROR "an Adapter request imported ${_unexpected}")
@@ -4702,7 +4818,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetGl
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb glfw Vulkan::Vulkan stb cgltf)
   if(TARGET ${_unexpected})
     message(FATAL_ERROR "an Adapter request imported ${_unexpected}")
@@ -4762,7 +4878,7 @@ if(NOT TARGET draco::draco AND NOT TARGET draco::draco_static)
   message(FATAL_ERROR "a Draco Adapter request did not find Draco")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              glfw Vulkan::Vulkan)
   if(TARGET ${_unexpected})
@@ -4896,7 +5012,7 @@ if(NOT TARGET meshoptimizer::meshoptimizer)
   message(FATAL_ERROR "a meshoptimizer Adapter request did not find meshoptimizer")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco draco::draco draco::draco_static
                              glfw Vulkan::Vulkan)
@@ -5033,7 +5149,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetBa
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              draco::draco draco::draco_static meshoptimizer::meshoptimizer
@@ -5096,7 +5212,7 @@ if(NOT TARGET SPIRV-Tools-static)
   message(FATAL_ERROR "a SPIR-V reflection Adapter request did not find SPIRV-Tools")
 endif()
 foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              Terreate::AdapterAssetBasisu
@@ -5239,7 +5355,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Graphics Terreate::AdapterGrap
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Asset Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
@@ -5389,7 +5505,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetFr
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
@@ -5639,7 +5755,7 @@ foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetHa
   endif()
 endforeach()
 foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
-                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                              Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                              Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                              Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
@@ -5870,11 +5986,11 @@ endif()
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
-                                          IntegrationAssetGraphics IntegrationAssetRendering AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          IntegrationAssetGraphics IntegrationAssetRendering IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                           AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
-                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering)
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if("${_links}" MATCHES "[Aa]dapter|[Ss]tb|[Dd]raco|[Mm]eshopt|[Bb]asisu|SpirvReflect|spirv_reflect|SPIRV-Tools")
     message(FATAL_ERROR "${_target} links the Adapter: ${_links}")
@@ -5931,7 +6047,7 @@ endforeach()
 # The same for FreeType: only its Adapter links it, as a link-only requirement beside Asset, and no
 # other component or Adapter does.
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
-                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                          Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                          Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                          Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
@@ -5949,7 +6065,7 @@ endif()
 # The same for HarfBuzz: only its Adapter links it, as a link-only requirement beside Asset, and no
 # other component or Adapter does.
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
-                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                          Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                          Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                          Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
