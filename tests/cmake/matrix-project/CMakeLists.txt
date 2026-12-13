@@ -93,6 +93,27 @@ elseif(TARGET Terreate::IntegrationAssetGraphics)
     "disabled component unexpectedly created Terreate::IntegrationAssetGraphics")
 endif()
 
+# The Asset-Rendering Integration (#286): present exactly when expected, CPU-only, and its public
+# dependencies are exactly Asset and Rendering (Geometry and Core reach it through them); it links
+# neither Graphics nor Platform, and no module links it (the module loop below checks that).
+if(TERREATE_EXPECT_INTEGRATION_ASSET_RENDERING)
+  if(NOT TARGET Terreate::IntegrationAssetRendering)
+    message(FATAL_ERROR "expected enabled target Terreate::IntegrationAssetRendering")
+  endif()
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_ar_links terreate_integration_asset_rendering ${_link_property})
+    list(SORT _ar_links)
+    if(NOT "${_ar_links}" STREQUAL "Terreate::Asset;Terreate::Rendering")
+      message(FATAL_ERROR
+        "the Asset-Rendering Integration must publicly link exactly Asset and Rendering "
+        "in ${_link_property}: ${_ar_links}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::IntegrationAssetRendering)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::IntegrationAssetRendering")
+endif()
+
 # The stb_image Adapter (#277): present exactly when expected. Its only public
 # dependency is Asset (Core comes through it); stb is a private build input, so
 # it appears in neither its link interface nor its public include directories,
@@ -688,7 +709,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -1078,6 +1099,28 @@ static_assert(std::is_same_v<
         std::declval<const terreate::asset::MeshData &>(),
         std::declval<const terreate::integration::asset_graphics::MeshUploadDescription &>())),
     terreate::Result<terreate::integration::asset_graphics::MeshUploadPlan>>);
+
+int main() { return 0; }
+]=])
+elseif(_component STREQUAL "IntegrationAssetRendering")
+  # The public headers pull in Asset and Rendering (and Geometry), so one include of each proves the
+  # usage requirements reach a consumer, and no Vulkan or GLFW comes with them.
+  set(_consumer_source [=[
+#include <terreate/integration/asset_rendering/light.hpp>
+#include <terreate/integration/asset_rendering/transform.hpp>
+
+#include <type_traits>
+#include <utility>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
+#error "the Asset-Rendering Integration must not expose Vulkan or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(terreate::integration::asset_rendering::toLight(
+        std::declval<const terreate::asset::LightData &>(),
+        std::declval<const terreate::geometry::Mat4 &>())),
+    terreate::Result<terreate::rendering::Light>>);
 
 int main() { return 0; }
 ]=])

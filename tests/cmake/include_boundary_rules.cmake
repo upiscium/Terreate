@@ -30,7 +30,8 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/graphics_spirv_reflect
   adapter/graphics_shaderc
   integration/platform_graphics
-  integration/asset_graphics)
+  integration/asset_graphics
+  integration/asset_rendering)
 
 # --- Allowed dependencies (a component may always include its own headers). -------------------
 # Core never depends on a higher category. A Module depends on Core only: Asset (CPU-only) must
@@ -61,6 +62,8 @@ set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_shaderc graphics core)
 # An Integration depends only on the public APIs of the components it connects.
 set(TERREATE_BOUNDARY_ALLOW_integration_platform_graphics platform graphics core)
 set(TERREATE_BOUNDARY_ALLOW_integration_asset_graphics asset graphics core)
+# The Asset-Rendering Integration (#286) sees exactly Asset and Rendering, plus Geometry (Mat4) and Core.
+set(TERREATE_BOUNDARY_ALLOW_integration_asset_rendering asset rendering geometry core)
 # Tests, examples and src/main.cpp are consumers of the installed surface, not components: they
 # may include any component's public header. The private-header and relative-include rules still
 # apply to them.

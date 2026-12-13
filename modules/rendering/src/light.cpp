@@ -160,6 +160,21 @@ Result<void> checkPlacement(const Mat4 &world, bool reads_position, bool reads_d
   return {};
 }
 
+// The part of a Transform a light kind uses (the same parts its Mat4 path reads): the translation
+// (elements 12 to 14) for a position, the rotation and the z scale (the third column) for a
+// direction. The unused parts are replaced by the identity values, so that validate(Transform) sees
+// only what the kind uses: a NaN in an unused part is not seen, as with a Mat4.
+Transform usedParts(const Transform &world, bool reads_position, bool reads_direction) {
+  Transform used;
+  if (reads_position)
+    used.translation = world.translation;
+  if (reads_direction) {
+    used.rotation = world.rotation;
+    used.scale[2] = world.scale[2];
+  }
+  return used;
+}
+
 } // namespace
 
 auto makeDirectionalLight(const Mat4 &world, const Vec3 &color, float intensity)
@@ -178,9 +193,9 @@ auto makeDirectionalLight(const Mat4 &world, const Vec3 &color, float intensity)
 
 auto makeDirectionalLight(const Transform &world, const Vec3 &color, float intensity)
     -> Result<DirectionalLight> {
-  if (auto r = validate(world); !r)
+  if (auto r = validate(usedParts(world, false, true)); !r)
     return std::unexpected(r.error());
-  return makeDirectionalLight(toMatrix(world), color, intensity);
+  return makeDirectionalLight(toMatrix(usedParts(world, false, true)), color, intensity);
 }
 
 auto makePointLight(const Mat4 &world, const Vec3 &color, float intensity,
@@ -196,9 +211,9 @@ auto makePointLight(const Mat4 &world, const Vec3 &color, float intensity,
 
 auto makePointLight(const Transform &world, const Vec3 &color, float intensity,
                     std::optional<float> range) -> Result<PointLight> {
-  if (auto r = validate(world); !r)
+  if (auto r = validate(usedParts(world, true, false)); !r)
     return std::unexpected(r.error());
-  return makePointLight(toMatrix(world), color, intensity, range);
+  return makePointLight(toMatrix(usedParts(world, true, false)), color, intensity, range);
 }
 
 auto makeSpotLight(const Mat4 &world, const Vec3 &color, float intensity,
@@ -220,10 +235,10 @@ auto makeSpotLight(const Mat4 &world, const Vec3 &color, float intensity,
 auto makeSpotLight(const Transform &world, const Vec3 &color, float intensity,
                    std::optional<float> range, float inner_cone_angle, float outer_cone_angle)
     -> Result<SpotLight> {
-  if (auto r = validate(world); !r)
+  if (auto r = validate(usedParts(world, true, true)); !r)
     return std::unexpected(r.error());
-  return makeSpotLight(toMatrix(world), color, intensity, range, inner_cone_angle,
-                       outer_cone_angle);
+  return makeSpotLight(toMatrix(usedParts(world, true, true)), color, intensity, range,
+                       inner_cone_angle, outer_cone_angle);
 }
 
 } // namespace terreate::rendering

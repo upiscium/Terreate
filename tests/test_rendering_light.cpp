@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <limits>
 #include <optional>
+#include <string>
 #include <variant>
 
 #include "rendering_test_support.hpp"
@@ -369,9 +370,17 @@ void testBuilderErrors() {
                                0.5F),
                  RenderingError::invalid_rotation),
         "invalid rotation");
-  check(hasError(makeDirectionalLight(Transform{.translation = {kNaN, 0, 0}}, white, 1.0F),
+  check(hasError(makeSpotLight(Transform{.translation = {kNaN, 0, 0}}, white, 1.0F, std::nullopt,
+                               0.0F, 0.5F),
                  RenderingError::non_finite_input),
-        "non-finite translation");
+        "non-finite translation (spot reads it)");
+  check(makeDirectionalLight(Transform{.translation = {kNaN, 0, 0}}, white, 1.0F).has_value(),
+        "a directional light does not read the translation");
+  check(hasError(makeDirectionalLight(Transform{.rotation = {0, 0, 0, 0}}, white, 1.0F),
+                 RenderingError::invalid_rotation),
+        "directional: invalid rotation");
+  check(makePointLight(Transform{.rotation = {0, 0, 0, 0}}, white, 1.0F, std::nullopt).has_value(),
+        "a point light does not read the rotation");
 
   // A degenerate direction: zero z scale (directional and spot), but a point light has none.
   const Transform flat{.scale = {1.0F, 1.0F, 0.0F}};
@@ -435,6 +444,99 @@ std::uint64_t goldenHash() {
   return hash;
 }
 
+// The Transform and Mat4 builders see the same parts: for every kind and for inputs whose Mat4 is
+// toMatrix(t), the result or the error is the same, whether or not a NaN sits in a part the kind
+// does not use. (A non-unit quaternion is the one difference: only validate(Transform) knows the
+// length, toMatrix normalises it; it is checked on its own in testBuilderErrors.)
+void testTransformMat4Equivalence() {
+  const float nan = kNaN;
+  const std::array<Transform, 9> cases{
+      Transform{},
+      Transform{.translation = {1.0F, 2.0F, 3.0F}, .rotation = axisAngle({0, 1, 0}, 90.0)},
+      Transform{.translation = {nan, 0.0F, 0.0F}},
+      Transform{.rotation = {nan, 0.0F, 0.0F, 1.0F}},
+      Transform{.scale = {nan, 1.0F, 1.0F}},
+      Transform{.scale = {1.0F, nan, 1.0F}},
+      Transform{.scale = {1.0F, 1.0F, nan}},
+      Transform{.scale = {1.0F, 1.0F, 0.0F}},
+      Transform{.translation = {nan, 0.0F, 0.0F}, .rotation = {0.0F, nan, 0.0F, 1.0F}}};
+  const auto same = [](const auto &a, const auto &b) {
+    if (a.has_value() != b.has_value())
+      return false;
+    return a ? *a == *b : a.error().code() == b.error().code();
+  };
+  int index = 0;
+  for (const Transform &t : cases) {
+    const Mat4 m = toMatrix(t);
+    check(same(makeDirectionalLight(t, white, 2.0F), makeDirectionalLight(m, white, 2.0F)),
+          "directional: Transform and Mat4 agree, case " + std::to_string(index));
+    check(same(makePointLight(t, white, 2.0F, 5.0F), makePointLight(m, white, 2.0F, 5.0F)),
+          "point: Transform and Mat4 agree, case " + std::to_string(index));
+    check(same(makeSpotLight(t, white, 2.0F, 5.0F, 0.1F, 0.5F),
+               makeSpotLight(m, white, 2.0F, 5.0F, 0.1F, 0.5F)),
+          "spot: Transform and Mat4 agree, case " + std::to_string(index));
+    ++index;
+  }
+
+  // The one difference that cannot be removed: a Transform has the invariant that its quaternion is
+  // of unit length, which a Mat4 cannot show (toMatrix divides by |q|^2). A light kind that reads
+  // the rotation (directional, spot) reports invalid_rotation for a Transform whose quaternion is
+  // outside quaternion_length_tolerance (the zero quaternion included), where the Mat4 of the same
+  // transform succeeds (a non-unit quaternion) or gives non_finite_input (the zero quaternion). A
+  // point light does not read the rotation and sees neither. Inside the tolerance both agree.
+  const Transform big{.rotation = {0.0F, 0.0F, 0.0F, 2.0F}};
+  const Transform zero_q{.rotation = {0.0F, 0.0F, 0.0F, 0.0F}};
+  const Transform near_unit{.rotation = {0.0F, 0.0F, 0.0F, 1.0005F}};
+  check(hasError(makeDirectionalLight(big, white, 1.0F), RenderingError::invalid_rotation) &&
+            makeDirectionalLight(toMatrix(big), white, 1.0F).has_value(),
+        "directional: a non-unit quaternion is invalid_rotation only as a Transform");
+  check(hasError(makeSpotLight(zero_q, white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                 RenderingError::invalid_rotation) &&
+            hasError(makeSpotLight(toMatrix(zero_q), white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                     RenderingError::non_finite_input),
+        "spot: the zero quaternion differs in the code");
+  check(makePointLight(big, white, 1.0F, std::nullopt).has_value() &&
+            makePointLight(zero_q, white, 1.0F, std::nullopt).has_value(),
+        "point: the quaternion is not read");
+  check(same(makeDirectionalLight(near_unit, white, 1.0F),
+             makeDirectionalLight(toMatrix(near_unit), white, 1.0F)),
+        "a quaternion inside the tolerance: both forms agree");
+
+  // The pinned outcomes behind the table: what each kind does not read is not seen.
+  const Transform nan_translation{.translation = {nan, 0.0F, 0.0F}};
+  const Transform nan_rotation{.rotation = {nan, 0.0F, 0.0F, 1.0F}};
+  const Transform nan_scale_xy{.scale = {nan, nan, 1.0F}};
+  check(makeDirectionalLight(nan_translation, white, 1.0F).has_value(),
+        "directional: NaN translation unseen");
+  check(hasError(makePointLight(nan_translation, white, 1.0F, std::nullopt),
+                 RenderingError::non_finite_input),
+        "point: NaN translation seen");
+  check(hasError(makeSpotLight(nan_translation, white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                 RenderingError::non_finite_input),
+        "spot: NaN translation seen");
+  check(hasError(makeDirectionalLight(nan_rotation, white, 1.0F), RenderingError::non_finite_input),
+        "directional: NaN rotation seen");
+  check(makePointLight(nan_rotation, white, 1.0F, std::nullopt).has_value(),
+        "point: NaN rotation unseen");
+  check(hasError(makeSpotLight(nan_rotation, white, 1.0F, std::nullopt, 0.0F, 0.5F),
+                 RenderingError::non_finite_input),
+        "spot: NaN rotation seen");
+  check(makeDirectionalLight(nan_scale_xy, white, 1.0F).has_value(),
+        "directional: NaN x/y scale unseen");
+  check(makePointLight(nan_scale_xy, white, 1.0F, std::nullopt).has_value(),
+        "point: NaN scale unseen");
+  check(makeSpotLight(nan_scale_xy, white, 1.0F, std::nullopt, 0.0F, 0.5F).has_value(),
+        "spot: NaN x/y scale unseen");
+  // The check order is unchanged: the placement before the light values.
+  check(hasError(
+            makeDirectionalLight(Transform{.scale = {1.0F, 1.0F, 0.0F}}, {2.0F, 0.0F, 0.0F}, 1.0F),
+            RenderingError::invalid_light_direction),
+        "placement before values (Transform)");
+  check(hasError(makeSpotLight(nan_translation, {2.0F, 0.0F, 0.0F}, 1.0F, std::nullopt, 0.0F, 0.5F),
+                 RenderingError::non_finite_input),
+        "placement before values (spot, Transform)");
+}
+
 void testDeterminism() {
   const std::uint64_t first = goldenHash();
   check(first != 0 && first == goldenHash(), "the golden sequence is repeatable");
@@ -468,6 +570,7 @@ int main() {
   testValidateSpot();
   testBuilders();
   testBuilderErrors();
+  testTransformMat4Equivalence();
   testDeterminism();
   testErrorValues();
   if (rendering_test::failures != 0) {

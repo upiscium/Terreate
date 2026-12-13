@@ -1,0 +1,100 @@
+# Asset-Rendering Integration: node transforms and lights (#286 part 3)
+
+`Terreate::IntegrationAssetRendering` (`terreate::integration::asset_rendering`) converts Asset's node transforms and
+punctual lights into [Rendering](rendering.md)'s `Transform`, `Mat4` and `Light`. Its headers are
+`<terreate/integration/asset_rendering/transform.hpp>` and `<terreate/integration/asset_rendering/light.hpp>`. It is CPU
+only: no Vulkan include, no GPU object, no third-party dependency.
+
+## Responsibility and non-goals
+
+Asset describes a loaded model and Rendering holds the values a renderer reads. Neither includes the other, and neither
+depends on this Integration, which is the one place that knows both and uses only their public APIs. It converts values;
+it keeps no state and makes no allocation of its own beyond the returned `Result`.
+
+Non-goals: it does **not** walk a `ModelData` node hierarchy and does not compute world matrices. A node's transform is
+relative to its parent, and the application owns the hierarchy and when it is updated (the library has no hidden update
+step). It reads no material (#289) and no mesh (#287), and it touches no GPU.
+
+## Public dependencies
+
+Exactly `Terreate::Asset` and `Terreate::Rendering` (and, through them, Geometry and Core). Not Graphics, not Platform,
+not Vulkan, not GLFW. The include-boundary rules (`tests/cmake/include_boundary_rules.cmake`) allow this component to
+include `asset`, `rendering`, `geometry` and `core` and nothing else; Asset and Rendering still may not include each
+other or this Integration. The component matrix and the package smoke test check that the target links exactly these two,
+that Asset-only and Rendering-only builds have no Integration, and that a consumer of the Integration gets no Vulkan or
+GLFW. The option is `TERREATE_BUILD_INTEGRATION_ASSET_RENDERING`: on by default only when Asset and Rendering are, and a
+configure error when asked for without one of them. Request it with
+`find_package(Terreate REQUIRED COMPONENTS IntegrationAssetRendering)`, which imports Asset, Rendering, Geometry and Core.
+
+## Transforms
+
+Asset and Rendering share glTF's conventions (a column-major matrix with the translation in elements 12 to 14, a
+quaternion `(x, y, z, w)`, the matrix `T * R * S`), so each conversion is a copy or a call of a Rendering function. None
+validates (they are for the per-frame path): check a model once with `asset::validate(ModelData)` and a converted
+transform with `rendering::validate(Transform)`.
+
+| Function | Result | Exactness |
+| --- | --- | --- |
+| `toTransform(TrsTransform)` | `rendering::Transform` | member by member, identical bits |
+| `toMat4(TrsTransform)` | `geometry::Mat4` | `rendering::toMatrix(toTransform(trs))`: Rendering's documented, bit-reproducible formula |
+| `toMat4(MatrixTransform)` | `geometry::Mat4` | the same 16 floats in the same order |
+| `toMat4(NodeTransform)` | `geometry::Mat4` | the TRS case or the matrix case above |
+| `exactTransform(NodeTransform)` | `std::optional<Transform>` | the value for a TRS node, none for a matrix node: the bridge does not decompose a matrix, which may hold a shear |
+
+A non-unit or non-finite quaternion is copied as it is, not repaired.
+
+## Lights
+
+`toLight(const asset::LightData &, world)` returns a world-space `rendering::Light`, where `world` is the world matrix
+(`geometry::Mat4`) or the world `rendering::Transform` of the node that carries the light. The application computes it
+from its own hierarchy.
+
+- `LightData::type` selects `DirectionalLight`, `PointLight` or `SpotLight`. `color`, `intensity` and `range` are copied
+  (the units are already identical: lux for directional, candela for point and spot, linear RGB); a spot light copies
+  `inner_cone_angle` and `outer_cone_angle` unchanged.
+- The position and direction come from the placement through Rendering's builders, so glTF's rule applies: the light
+  shines along the node's local -Z, the normalised negative third column of the matrix (a positive scale does not change
+  it, a negative z scale flips it). A directional light ignores the translation and a point light the rotation.
+- Members a kind does not have are not read: the cone angles of a directional or point light, and the `name` (a `Light` has none). Both placement forms validate only the parts the kind uses (Rendering's builders), so a NaN translation is accepted for a directional light and a NaN rotation for a point light, as a `Mat4` of the same transform does. The one difference is the quaternion length: only a `Transform` can show it, so a directional or spot light reports `invalid_rotation` for a non-unit quaternion where the `Mat4` form succeeds. The `range` of a directional
+  light cannot be stored, so a valid one is dropped; see the table below for an invalid one.
+
+### What the bridge returns on invalid input
+
+Every error is a `rendering::RenderingError`; the first applicable row is returned.
+
+| Condition | Code | Asset's own report |
+| --- | --- | --- |
+| `type` is not directional, point or spot | `invalid_option` | `invalid_enum` |
+| A non-finite part of the placement that is read, a bad quaternion (`Transform` placement), a bottom row that is not affine (`Mat4` placement), a zero third column | `non_finite_input`, `invalid_rotation`, `invalid_matrix`, `invalid_light_direction` | not applicable: Asset has no placement |
+| A NaN or infinite colour, intensity, range or cone angle | `non_finite_input` | `invalid_light_value` |
+| A colour component outside 0..1, a negative intensity, a range not above 0, cone angles that violate `0 <= inner < outer <= pi / 2` | `invalid_light_value` | `invalid_light_value` |
+| A directional light with a non-finite range, then with a range not above 0 | `non_finite_input`, then `invalid_light_value` | `invalid_light_value` for both |
+
+The one deliberate difference is that Rendering separates a non-finite value from an out-of-range one, where Asset
+reports both as `invalid_light_value`. The bridge returns Rendering's code unchanged rather than translating it. The
+placement is checked before the light's own values, so a zero third column is reported before a bad colour. A light that
+`asset::validate` accepts is accepted whenever its placement is valid.
+
+## Example
+
+```cpp
+namespace ar = terreate::integration::asset_rendering;
+
+// world: the application's own world matrix of the node that carries model.lights[*node.light].
+const terreate::geometry::Mat4 world = /* from your hierarchy */;
+auto light = ar::toLight(model.lights[*node.light], world);
+if (!light) { /* light.error().code() is a RenderingError */ }
+```
+
+## Possible later helper
+
+Computing the world matrices of a `ModelData` hierarchy (a depth-first pass with `geometry::multiply`) is deliberately not
+here; if an application-independent form proves useful it can be a separate helper.
+
+## Tests
+
+`integration.asset_rendering` (exact round trips of the TRS, matrix and node conversions, a hand-computed `T * R * S`,
+every `LightType` with range none and some, the cone limits, every reported error and the order of placement errors, a
+glTF-like node whose rotation gives the expected world direction); there is no golden hash because the conversions are
+copies and calls of already pinned Rendering functions. The installed headers and the dependency set are checked in
+`cmake.package_smoke`, and the include rules in the include-boundary self-test.

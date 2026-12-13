@@ -57,7 +57,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
@@ -163,6 +163,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | describe geometry on the CPU (`MeshData`, primitive generators) | [Asset](architecture/asset.md) | [Asset](api/asset.md) |
 | describe bounding volumes and matrices for culling and picking (`Aabb`, `Sphere`, `Obb`, `Plane`, column-major `Mat4`, validated factories; conventions: right-handed, Vulkan clip space, no hidden depth defaults; Core is the only dependency) | [Geometry](architecture/geometry.md) | [Geometry](api/geometry.md) |
 | describe a model transform (TRS), a camera view and a projection matrix with explicit depth range / reversed Z / infinite far (shared with Geometry culling and picking; Core and Geometry are the only dependencies) | [Rendering](architecture/rendering.md) | [Rendering](api/rendering.md) |
+| convert an Asset node transform (TRS or matrix) and a `LightData` placed by a world matrix into Rendering values (CPU only; you compute the world matrices) | [Asset-Rendering Integration](architecture/asset_rendering.md) | [Asset-Rendering](api/asset_rendering.md) |
 | upload a `MeshData` to GPU buffers, explicitly | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
 | upload a `MeshData` in one call (beginner path: `uploadMeshBlocking`, or non-blocking `submitMeshUpload`) | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
 | upload an `ImageData` in one call, ready to sample (`uploadImageBlocking`, or non-blocking `submitImageUpload`; you create the view and sampler) | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |

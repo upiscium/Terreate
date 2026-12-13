@@ -3,8 +3,8 @@
 `Terreate::Rendering` (`terreate::rendering`) is a CPU-only Module for the data that rendering, culling and picking
 share: how an object is placed (`Transform`) and how a camera sees (the view matrix, the projection matrix and the
 options that describe the projection) and what shines (punctual lights). It is the future home of the mesh rendering (#287) and PBR (#289) data. Its first
-parts, described here, are the module skeleton, `Transform` and the camera `View` (part 1) and the lights (part 2); the plan table at the end lists the
-parts that follow.
+parts, described here, are the module skeleton, `Transform` and the camera `View` (part 1) and the lights (part 2); the Asset bridge (part 3) is the separate [Asset-Rendering Integration](asset_rendering.md). The plan table at the end lists the
+plan of #286, which is now complete.
 
 Rendering does not restate the conventions of Geometry. Handedness, winding, the matrix layout, the clip space and the
 numerics policy are those of [Geometry](geometry.md) and are binding here: right-handed with +Y up, counter-clockwise
@@ -18,7 +18,7 @@ instead of defining its own.
 | Non-goal | Where it belongs instead |
 | --- | --- |
 | GPU light layouts (std140, light arrays), attenuation and shading functions, shadows | Graphics, an Integration and the renderer (#289). Rendering holds the light values only. |
-| Reading Asset data (`asset::TrsTransform`, `ModelData`) | Part 3 of #286: a separate Integration. Rendering never includes an Asset header; `Transform` has the same members and `T * R * S` semantics as `asset::TrsTransform` so that the bridge is a member-by-member copy. |
+| Reading Asset data (`asset::TrsTransform`, `ModelData`) | Part 3 of #286, implemented: the separate [Asset-Rendering Integration](asset_rendering.md). Rendering never includes an Asset header; `Transform` has the same members and `T * R * S` semantics as `asset::TrsTransform` so that the bridge is a member-by-member copy. |
 | Anything on the GPU: uploads, uniform buffers, pipelines | Graphics and an Integration. Rendering produces the `float` matrices a shader reads; it owns no Vulkan object. |
 | A scene graph, a transform hierarchy, an ECS | The application. `compose` multiplies two transforms; it keeps no parent link. |
 | Camera controllers (orbit, fly, input handling) | The application. A `View` is a value the application rebuilds when its camera moves. |
@@ -113,7 +113,7 @@ The far distance is not read when `infinite_far` is true.
 
 `<terreate/rendering/light.hpp>`: the three punctual lights of glTF `KHR_lights_punctual` as CPU-side values. They use
 the units, colour space and limits of glTF and of Asset's `LightData` (`modules/asset/.../model_data.hpp`, validated in
-`model_data.cpp`), so the bridge of part 3 is a member-by-member copy plus the placement.
+`model_data.cpp`), so the bridge of part 3 ([Asset-Rendering Integration](asset_rendering.md)) is a member-by-member copy plus the placement.
 
 | Type | Members | Invariant |
 | --- | --- | --- |
@@ -142,8 +142,11 @@ Placement, glTF's rule: a light shines along the node's local -Z.
   overflow).
 - `makeDirectionalLight`, `makePointLight`, `makeSpotLight`, each from a `Mat4` or a `Transform`: they read only what the
   kind has (a directional light ignores the translation, a point light the rotation), reject a matrix whose bottom row is
-  not `(0, 0, 0, 1)` (`invalid_matrix`), and return a light that passed `validate`. A `Transform` is checked with
-  `validate(Transform)` first.
+  not `(0, 0, 0, 1)` (`invalid_matrix`), and return a light that passed `validate`. The `Transform` form validates exactly the
+  parts the kind uses, like the `Mat4` form: a directional light the rotation (finite, unit length) and the z scale, a point
+  light the translation, a spot light all three; a NaN in an unused part (a translation for a directional light, a rotation
+  for a point light, the x and y scale for any kind) is not seen, and for equivalent inputs both forms give the same result or
+  error. (Before this change the `Transform` form validated the whole transform; see the CHANGELOG.)
 
 `validate` reports the first violation in this order: every component finite (`non_finite_input`, including an
 infinite `range`), then values (`invalid_light_value`), then the direction (`invalid_light_direction`).
@@ -202,19 +205,19 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 | #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
 | #287 (mesh rendering), #289 (PBR) | Future consumers and co-residents of this module. |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
-| Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3. |
+| Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3, the separate [Asset-Rendering Integration](asset_rendering.md). |
 
 ## Plan of #286
 
 | Part | Content | State |
 | --- | --- | --- |
 | 1 | Module skeleton, `Transform`, `View`, view and projection builders, the integration with Geometry's frustum and picking | implemented (#562) |
-| 2 | Lights: `DirectionalLight`, `PointLight`, `SpotLight`, `Light`, `validate`, the -Z placement helpers and builders | this page |
-| 3 | The Asset bridge (a separate Integration: `asset::TrsTransform` / `ModelData` nodes to `Transform`) | later PR |
+| 2 | Lights: `DirectionalLight`, `PointLight`, `SpotLight`, `Light`, `validate`, the -Z placement helpers and builders | implemented (#564) |
+| 3 | The Asset bridge: the separate Integration `Terreate::IntegrationAssetRendering` (`asset::TrsTransform`, `MatrixTransform`, `NodeTransform` to `Transform` and `Mat4`; `asset::LightData` plus a world placement to `Light`) | implemented; the plan of #286 is complete |
 
 ## What is not covered
 
-Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; the Asset bridge; GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
+Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; walking a `ModelData` hierarchy to world matrices (the application owns it; see [Asset-Rendering Integration](asset_rendering.md)); GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
 frustum); a camera or controller type; transform hierarchies; the inverse or interpolation of a `Transform`
 (use `geometry::invertAffine` on `toMatrix`); concurrency tests.
 
