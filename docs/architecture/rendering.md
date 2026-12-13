@@ -1,0 +1,182 @@
+# Rendering: common data and coordinate contracts (#286)
+
+`Terreate::Rendering` (`terreate::rendering`) is a CPU-only Module for the data that rendering, culling and picking
+share: how an object is placed (`Transform`) and how a camera sees (the view matrix, the projection matrix and the
+options that describe the projection). It is the future home of the mesh rendering (#287) and PBR (#289) data. Its first
+part, described here, is the module skeleton, `Transform` and the camera `View`; the plan table at the end lists the
+parts that follow.
+
+Rendering does not restate the conventions of Geometry. Handedness, winding, the matrix layout, the clip space and the
+numerics policy are those of [Geometry](geometry.md) and are binding here: right-handed with +Y up, counter-clockwise
+front faces, column-major `m[column * 4 + row]`, column vectors, `clip = P * V * M * p`, Vulkan clip space (`y` down,
+depth in `[0, w]`), binary64 internal accumulation rounded once, `-ffp-contract=off`, validation never on the hot path.
+Rendering reuses Geometry's `Vec3`, `Mat4`, `DepthRange`, `multiply`, `transformPoint`, `invert` and `invertAffine`
+instead of defining its own.
+
+## Responsibility and non-goals
+
+| Non-goal | Where it belongs instead |
+| --- | --- |
+| Lights | Part 2 of #286 (a later PR). |
+| Reading Asset data (`asset::TrsTransform`, `ModelData`) | Part 3 of #286: a separate Integration. Rendering never includes an Asset header; `Transform` has the same members and `T * R * S` semantics as `asset::TrsTransform` so that the bridge is a member-by-member copy. |
+| Anything on the GPU: uploads, uniform buffers, pipelines | Graphics and an Integration. Rendering produces the `float` matrices a shader reads; it owns no Vulkan object. |
+| A scene graph, a transform hierarchy, an ECS | The application. `compose` multiplies two transforms; it keeps no parent link. |
+| Camera controllers (orbit, fly, input handling) | The application. A `View` is a value the application rebuilds when its camera moves. |
+| A general math library (quaternion algebra, operators) | Not provided. Only what the data contracts need exists, as free functions on `std::array` types. |
+| Culling and picking | [Geometry](geometry.md). Rendering produces the matrices and options; Geometry reads them. |
+
+## Public dependencies
+
+Public dependencies: `Terreate::Geometry` and `Terreate::Core` (`Result`, `Error`), nothing else. Rendering never links
+or includes Asset, Graphics, Platform or an Integration, and includes no third-party header, so a consumer that requests
+`Rendering` receives Geometry and Core and is never asked for Vulkan or GLFW.
+`tests/cmake/include_boundary_rules.cmake` allows the component `rendering` to include `geometry` and `core` only;
+`cmake.component_matrix` and `cmake.package_smoke` check the build and the installed package.
+
+Build: `TERREATE_BUILD_RENDERING` (default ON when `TERREATE_BUILD_GEOMETRY` is ON, OFF otherwise, so a configuration that turns Geometry off keeps configuring). It requires `TERREATE_BUILD_CORE=ON` and `TERREATE_BUILD_GEOMETRY=ON`
+and never enables either implicitly (a configure error names the missing one). Target `Terreate::Rendering`,
+`find_package(Terreate REQUIRED COMPONENTS Rendering)`; the request imports Rendering, Geometry and Core.
+
+## Conventions added by Rendering
+
+Everything not listed here is Geometry's.
+
+- A rotation is a quaternion `(x, y, z, w)` (`Quat = std::array<float, 4>`), the identity `(0, 0, 0, 1)`, as in glTF and
+  Asset.
+- The model matrix of a `Transform` is `T * R * S`: scale first, then rotate, then translate.
+- View space is right-handed, the camera looks down -Z with +Y up and +X to the right.
+- A projection is described by `ProjectionOptions { DepthRange depth; bool reversed_z; bool infinite_far; }`. Every
+  field is required and nothing has a default. A zero `depth` (the value of `ProjectionOptions{}`) is
+  `RenderingError::invalid_option`, exactly as a zero `DepthRange` is invalid for Geometry. The two `bool`s of an
+  initialiser that omits them are `false` (the C++ rule; a library cannot see it).
+- `frustumOptions(options, normalize_planes)` and `unprojectOptions(options)` turn the same value into the option structs
+  of `geometry::extractFrustum` and `geometry::screenToRay`. The caller states the projection once.
+- Distances (`near_distance`, `far_distance`) are positive distances in front of the camera, not view-space `z` values.
+- The `y` flip of Vulkan is inside the projection matrix (`P[5] < 0`), so the view matrix and world space are y-up and
+  the image is not upside down.
+
+## Types
+
+| Type | Members | Invariant |
+| --- | --- | --- |
+| `Transform` | `Vec3 translation{0,0,0}; Quat rotation{0,0,0,1}; Vec3 scale{1,1,1}` | all finite; `abs(length(rotation) - 1) <= quaternion_length_tolerance` (1e-3, the tolerance of Asset's model validation). Zero or negative scale is a valid value (a negative scale mirrors); a zero scale makes the matrix singular. The default member values are the identity. |
+| `Mat3` | `std::array<float, 9>`, `m[column * 3 + row]` | The normal matrix. Not padded: copy columns into `vec4`s for std140. |
+| `ProjectionOptions` | `depth`, `reversed_z`, `infinite_far` | `depth` is a named `DepthRange`; `infinite_far` is invalid for an orthographic projection. |
+| `PerspectiveFov` | `fov_y` (radians), `aspect`, `near_distance`, `far_distance` | `0 < fov_y < pi`, `aspect > 0`, `near_distance > 0`, finite `far_distance > near_distance` (unread when `infinite_far`). |
+| `PerspectiveTan` | `tan_half_fov_y`, `aspect`, `near_distance`, `far_distance` | As above with `tan_half_fov_y` finite and positive. |
+| `Orthographic` | `left, right, bottom, top, near_distance, far_distance` | all finite; `right > left`, `top > bottom`, `far_distance > near_distance` (near may be zero or negative). |
+| `View` | `Mat4 view; Mat4 projection; ProjectionOptions options` | `makeView` checks both matrices finite, `view` affine (`geometry::isAffine`) and `options.depth` named. It cannot check that `options` matches `projection`: pass the options the projection was built with. |
+
+`View` is plain, inspectable data and holds no state beyond its three members. `viewProjection(view)` is
+`projection * view`; `inverseViewProjection(view)` is its inverse (`geometry::invert`), the matrix `screenToRay` takes.
+
+## Functions
+
+- `validate(Transform)`: the first violation (`non_finite_input`, then `invalid_rotation`).
+- `toMatrix(Transform) -> Mat4` and `compose(parent, child) -> Mat4`: hot path, no validation, arithmetic only. The
+  rotation part divides by `|q|^2` instead of requiring a unit quaternion, so a quaternion inside the 1e-3 tolerance
+  still gives an orthonormal matrix. `compose` returns a `Mat4`, not a `Transform`, because the product of two TRS
+  transforms is not a TRS in general (a non-uniform scale after a rotation shears).
+- `normalMatrix(Mat4) -> Result<Mat3>`: the inverse transpose of the upper 3x3 (cofactors over the determinant, binary64),
+  with Geometry's `invertAffine` singularity rule (`|det| <= 1e-12 * scale^3`). The translation and bottom row are
+  ignored; the result is not normalised and a mirror is not corrected. `transformVector(Mat3, Vec3)` applies it (compiled in the library like the rest).
+- `lookAt(eye, target, up)` and `lookTo(eye, forward, up)`: rows `r`, `u`, `-f` with `f = normalize(forward)`,
+  `r = normalize(f x up)`, `u = r x f`; `up` need not be unit or orthogonal.
+- `perspectiveFov`, `perspectiveTan`, `orthographic`: the matrices are tabulated in the header comments (the depth
+  coefficients `a` and `b` of `z_clip = a * z_view + b` for every combination of depth range, reversed Z and infinite far;
+  `w = -z_view`).
+- `makeView`, `viewProjection`, `inverseViewProjection`, `frustumOptions`, `unprojectOptions`.
+
+### Reading the matrices with Geometry
+
+```cpp
+namespace rendering = terreate::rendering;
+namespace geometry = terreate::geometry;
+
+const rendering::ProjectionOptions options{.depth = geometry::DepthRange::zero_to_one,
+                                           .reversed_z = true,
+                                           .infinite_far = true};
+auto look = terreate::unwrap(rendering::lookAt({0, 2, 8}, {0, 0, 0}, {0, 1, 0}));
+auto proj = terreate::unwrap(rendering::perspectiveTan({0.5F, 16.0F / 9.0F, 0.1F, 0.0F}, options));
+auto view = terreate::unwrap(rendering::makeView(look, proj, options));
+
+auto frustum = terreate::unwrap(geometry::extractFrustum(rendering::viewProjection(view),
+                                                        rendering::frustumOptions(options, true)));
+auto inverse = terreate::unwrap(rendering::inverseViewProjection(view));
+auto ray = geometry::screenToRay({0, 0, 1280, 720}, {640, 360}, inverse,
+                                 rendering::unprojectOptions(options));
+```
+
+The far distance is not read when `infinite_far` is true.
+
+## Numerics
+
+- Public values are `float`; internal sums, products, determinants and the depth coefficients are binary64, rounded to
+  `float` once at the end.
+- `toMatrix`, `compose`, `normalMatrix`, `lookAt`, `lookTo`, `perspectiveTan`, `orthographic` use only `+ - * /` and
+  `sqrt` (a correctly rounded IEEE operation): bit-reproducible on every conforming implementation. Their golden hashes
+  are pinned by `rendering.transform` and `rendering.view`.
+- `perspectiveFov` calls `std::tan` in binary64. A libm may differ in the last bit of that value, so the matrix can differ
+  in its last bit across libm implementations; its tests compare with a tolerance and say so. The result of
+  `perspectiveFov` is not equal to `perspectiveTan(tan(fov/2) rounded to float)`: the tangent is not rounded to `float`
+  in between. Use `perspectiveTan` for reproducible results.
+- The library is compiled with `-ffp-contract=off` and never `-ffast-math`. Unlike Geometry's header-only helpers, the Rendering functions live in the library, whose build flags fix the contraction. Checked by hand once (not by a CTest variant): the golden hashes are unchanged when the library and tests are built with `-ffp-contract=on` and `=fast` without FMA hardware flags, but a library built with `-mfma -ffp-contract=fast` gives different last bits (observed for `rendering.view`), which is why the target sets the flag.
+- No offset is a negative zero by accident: the orthographic offsets are computed as `0 - x`.
+
+## Errors and diagnostics
+
+`RenderingError : std::uint8_t`, category name `terreate.rendering` (`rendering_error_category()`,
+`make_error_code(RenderingError)`). Values start at 1 and are APPENDED only.
+
+| Value | Number | Reported when |
+| --- | --- | --- |
+| `non_finite_input` | 1 | A component of an input is NaN or infinite (`validate`, `normalMatrix`, `lookAt`, `lookTo`, `makeView`). |
+| `invalid_rotation` | 2 | `validate(Transform)`: the quaternion length is not within 1e-3 of 1 (including the zero quaternion). |
+| `singular_matrix` | 3 | `normalMatrix`: the 3x3 is singular under the rule, or an element does not fit in a `float`. |
+| `degenerate_view` | 4 | `lookAt`, `lookTo`: zero forward direction (`eye == target`), zero up, up parallel to forward within `view_parallel_tolerance` (1e-6 sine), or an element beyond the `float` range. |
+| `invalid_projection` | 5 | A projection parameter is out of its range, or an element does not fit in a `float`. |
+| `invalid_option` | 6 | An unnamed `DepthRange` (including a zero-initialised `ProjectionOptions`), or an infinite far plane requested for an orthographic projection. |
+| `invalid_matrix` | 7 | `makeView`: the view matrix is not affine. |
+
+`inverseViewProjection` returns Geometry's errors unchanged (`GeometryError::non_finite_input`,
+`GeometryError::singular_matrix`): Rendering does not translate another module's error. A `Result` error carries the
+operation name and a short detail text. Failures are values; there is no exception and no assertion.
+
+## Ownership, execution and configuration
+
+Every type is an owning, copyable plain value with no pointer; nothing borrows. Every function is pure, with no global
+state and no thread of its own, so independent calls may run concurrently (not tested concurrently: there is no shared
+state to race on). There is no device or backend: nothing is requested or negotiated. Required dependencies: Geometry and
+Core; optional: none. There is no native escape hatch: the types are plain data and every member is readable.
+
+## Relations to other work
+
+| Work | Relation |
+| --- | --- |
+| #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and, later, `Light`. |
+| #287 (mesh rendering), #289 (PBR) | Future consumers and co-residents of this module. |
+| Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
+| Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3. |
+
+## Plan of #286
+
+| Part | Content | State |
+| --- | --- | --- |
+| 1 | Module skeleton, `Transform`, `View`, view and projection builders, the integration with Geometry's frustum and picking | this page |
+| 2 | Lights | later PR |
+| 3 | The Asset bridge (a separate Integration: `asset::TrsTransform` / `ModelData` nodes to `Transform`) | later PR |
+
+## What is not covered
+
+Lights; the Asset bridge; GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
+frustum); a camera or controller type; transform hierarchies; the inverse or interpolation of a `Transform`
+(use `geometry::invertAffine` on `toMatrix`); concurrency tests.
+
+## Tests
+
+`rendering.transform` (hand-computed matrices, the textbook rotation formula, orthonormality, `compose`, validation,
+`normalMatrix` perpendicularity, error paths, golden hash), `rendering.view` (hand-computed look and projection matrices
+for all eight depth combinations, depth mapping of near and far, error paths, `View`, golden hash), `rendering.integration`
+(for every depth range x reversed Z x finite / infinite far: Geometry's `extractFrustum` classifies known points, and
+`screenToRay` gives rays through known pixels, with the y flip and handedness checked end to end; an orthographic case; a
+model-space `P * V * M` frustum). Each test links Rendering only.

@@ -3,12 +3,13 @@
 set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
-set(_Terreate_supported_components Core Asset Geometry Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
+set(_Terreate_supported_components Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
   AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect
   AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
 set(_Terreate_asset_built "@TERREATE_BUILD_ASSET@")
 set(_Terreate_geometry_built "@TERREATE_BUILD_GEOMETRY@")
+set(_Terreate_rendering_built "@TERREATE_BUILD_RENDERING@")
 set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
 set(_Terreate_graphics_built "@TERREATE_BUILD_GRAPHICS@")
 set(_Terreate_integration_asset_graphics_built
@@ -1072,6 +1073,7 @@ endif()
 set(_Terreate_import_Core FALSE)
 set(_Terreate_import_Asset FALSE)
 set(_Terreate_import_Geometry FALSE)
+set(_Terreate_import_Rendering FALSE)
 set(_Terreate_import_Platform FALSE)
 set(_Terreate_import_Graphics FALSE)
 set(_Terreate_import_IntegrationPlatformGraphics FALSE)
@@ -1097,6 +1099,12 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   # Geometry is CPU-only with no external dependency either, and independent of Asset.
   if(_Terreate_geometry_built)
+    set(_Terreate_import_Geometry TRUE)
+    set(_Terreate_import_Core TRUE)
+  endif()
+  # Rendering is CPU-only too; it needs Geometry and Core.
+  if(_Terreate_rendering_built AND _Terreate_geometry_built)
+    set(_Terreate_import_Rendering TRUE)
     set(_Terreate_import_Geometry TRUE)
     set(_Terreate_import_Core TRUE)
   endif()
@@ -1159,6 +1167,12 @@ else()
     elseif(_Terreate_requested_component STREQUAL "Geometry" AND
            _Terreate_geometry_built)
       # CPU-only: no external dependency to search for; it needs Core's target.
+      set(_Terreate_import_Geometry TRUE)
+      set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "Rendering" AND
+           _Terreate_rendering_built AND _Terreate_geometry_built)
+      # CPU-only: it needs Geometry and Core, so their targets come with it.
+      set(_Terreate_import_Rendering TRUE)
       set(_Terreate_import_Geometry TRUE)
       set(_Terreate_import_Core TRUE)
     elseif(_Terreate_requested_component STREQUAL "Platform" AND
@@ -1254,7 +1268,7 @@ endif()
 # The Integrations and the Adapter are last: their exported targets name
 # Terreate::Platform, Terreate::Asset and Terreate::Graphics, which the earlier
 # iterations have just imported.
-foreach(_Terreate_component IN ITEMS Core Asset Geometry Platform Graphics IntegrationPlatformGraphics
+foreach(_Terreate_component IN ITEMS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
                                   IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                   AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                   AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
@@ -1316,7 +1330,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         string(CONCAT Terreate_NOT_FOUND_MESSAGE
           "Terreate does not provide requested component '${_Terreate_component}'; "
-          "supported components are Core, Asset, Geometry, Platform, Graphics, "
+          "supported components are Core, Asset, Geometry, Rendering, Platform, Graphics, "
           "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
           "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, AdapterGraphicsSpirvReflect, AdapterGraphicsShaderc, AdapterAssetFreetype, and AdapterAssetHarfbuzz")
       endif()

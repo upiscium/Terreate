@@ -8,7 +8,7 @@
 #
 # A component id is the path that follows `terreate/` in its public include directory:
 #   core                         core/                              (Terreate::Core)
-#   asset, geometry, platform, graphics  modules/<id>/                (Modules)
+#   asset, geometry, rendering, platform, graphics  modules/<id>/     (Modules)
 #   adapter/<name>               adapters/<name with - for _>/      (Adapters)
 #   integration/<name>           integrations/<name with - for _>/  (Integrations)
 # A `/` in an id becomes `_` in the variable names below.
@@ -17,6 +17,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   core
   asset
   geometry
+  rendering
   platform
   graphics
   adapter/asset_image_stb
@@ -40,6 +41,9 @@ set(TERREATE_BOUNDARY_ALLOW_asset core)
 # Geometry (CPU-only, #326) depends on Core only: it never sees Asset (Asset data reaches it as spans of
 # floats), Graphics, Platform, Vulkan or GLFW, and it includes no third-party header.
 set(TERREATE_BOUNDARY_ALLOW_geometry core)
+# Rendering (CPU-only) depends on Geometry and Core only: it never sees Asset, Graphics, Platform, Vulkan or GLFW,
+# and it includes no third-party header.
+set(TERREATE_BOUNDARY_ALLOW_rendering geometry core)
 set(TERREATE_BOUNDARY_ALLOW_platform core)
 set(TERREATE_BOUNDARY_ALLOW_graphics core)
 # An Adapter depends on the Module contract it connects (Core comes through it) and nothing else:

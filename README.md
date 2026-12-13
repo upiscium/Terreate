@@ -331,6 +331,14 @@ adds the plain value types (`Aabb`, `Sphere`, `Obb`, `Plane`, a column-major `Ma
 the conventions and numerics policy; the bounds, culling and picking algorithms follow (see
 [Geometry](docs/architecture/geometry.md)).
 
+Rendering (#286) is the CPU-only module for the data that rendering, culling and picking share: `TERREATE_BUILD_RENDERING` (default follows Geometry)
+builds `Terreate::Rendering`, which depends on Core and Geometry only (never on Asset, Graphics or Platform), needs neither Vulkan nor GLFW,
+and is requested with `find_package(Terreate REQUIRED COMPONENTS Rendering)` (Geometry and Core are imported with it). It requires Geometry
+and Core and never enables them implicitly. The first part adds `Transform` (translation-rotation-scale, as in glTF and Asset), the view
+matrix (`lookAt`), the perspective and orthographic projections with explicit depth range, reversed Z and infinite far options, and a `View`
+that hands the same options to Geometry's frustum extraction and screen picking; lights and the Asset bridge follow (see
+[Rendering](docs/architecture/rendering.md)).
+
 `cmake.package_smoke` checks this from outside the build tree (#285). It
 installs four packages (all components, Core only, Platform only, Graphics
 only), then configures separate consumer projects that use only

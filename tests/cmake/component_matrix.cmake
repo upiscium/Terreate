@@ -62,6 +62,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # `ARGV25` overrides whether Geometry (#326) is built and expected (default: when Core is, since Geometry
 # defaults to ON). It is independent of Asset.
 # `ARGV26` and `ARGV27` do the same for the HarfBuzz Adapter (#301).
+# `ARGV28` overrides whether Rendering is built and expected (default: when Geometry is, since Rendering
+# defaults to ON and requires Geometry). It is independent of Asset.
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -79,6 +81,15 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV25}" STREQUAL "")
     set(_geometry "${ARGV25}")
+  endif()
+  # Rendering is CPU-only and requires Geometry: it defaults to ON whenever Geometry is, and OFF otherwise.
+  if("${_geometry}" STREQUAL "ON")
+    set(_rendering ON)
+  else()
+    set(_rendering OFF)
+  endif()
+  if(NOT "${ARGV28}" STREQUAL "")
+    set(_rendering "${ARGV28}")
   endif()
   if("${platform}" STREQUAL "ON" AND "${graphics}" STREQUAL "ON")
     set(_expect_integration ON)
@@ -178,6 +189,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_CORE=${core}"
     "-DTERREATE_EXPECT_ASSET=${_asset}"
     "-DTERREATE_EXPECT_GEOMETRY=${_geometry}"
+    "-DTERREATE_EXPECT_RENDERING=${_rendering}"
     "-DTERREATE_EXPECT_PLATFORM=${platform}"
     "-DTERREATE_EXPECT_GRAPHICS=${graphics}"
     "-DTERREATE_EXPECT_INTEGRATION_PLATFORM_GRAPHICS=${_expect_integration}"
@@ -194,6 +206,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_BUILD_CORE=${core}"
     "-DTERREATE_BUILD_ASSET=${_asset}"
     "-DTERREATE_BUILD_GEOMETRY=${_geometry}"
+    "-DTERREATE_BUILD_RENDERING=${_rendering}"
     "-DTERREATE_BUILD_PLATFORM=${platform}"
     "-DTERREATE_BUILD_GRAPHICS=${graphics}")
   if(NOT "${ARGV10}" STREQUAL "DEFAULT_OPTION")
@@ -276,6 +289,7 @@ list(APPEND _direct_configure_command
   -DTERREATE_BUILD_CORE=ON
   -DTERREATE_BUILD_ASSET=OFF
   -DTERREATE_BUILD_GEOMETRY=OFF
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_PLATFORM=OFF
   -DTERREATE_BUILD_GRAPHICS=OFF
   -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=TRUE)
@@ -309,8 +323,10 @@ endif()
 # ON) builds both, each without the other.
 terreate_matrix_case(core_only Core ON OFF OFF "" "" OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
 terreate_matrix_case(asset_only Asset ON OFF OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
-terreate_matrix_case(geometry_only Geometry ON OFF OFF "" "" OFF)
+terreate_matrix_case(geometry_only Geometry ON OFF OFF "" "" OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
 terreate_matrix_case(geometry_with_asset Geometry ON OFF OFF)
+# Rendering is CPU-only and needs only Core and Geometry (Asset OFF).
+terreate_matrix_case(rendering_only Rendering ON OFF OFF "" "" OFF)
 terreate_matrix_case(platform_only Platform ON ON OFF)
 terreate_matrix_case(graphics_only Graphics ON OFF ON)
 # The Integration (#363): on by default when both dependencies are, and an
@@ -394,6 +410,7 @@ list(APPEND _direct_asset_configure_command
   -DTERREATE_BUILD_CORE=ON
   -DTERREATE_BUILD_ASSET=ON
   -DTERREATE_BUILD_GEOMETRY=OFF
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_PLATFORM=OFF
   -DTERREATE_BUILD_GRAPHICS=OFF
   -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=TRUE
@@ -439,6 +456,7 @@ list(APPEND _direct_geometry_configure_command
   -DTERREATE_BUILD_CORE=ON
   -DTERREATE_BUILD_ASSET=OFF
   -DTERREATE_BUILD_GEOMETRY=ON
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_PLATFORM=OFF
   -DTERREATE_BUILD_GRAPHICS=OFF
   -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=TRUE
@@ -462,6 +480,52 @@ if(NOT _direct_geometry_build_result EQUAL 0)
   message(FATAL_ERROR
     "direct Geometry-only source build failed (${_direct_geometry_build_result})\n"
     "${_direct_geometry_build_output}\n${_direct_geometry_build_error}")
+endif()
+
+# Top-level Core + Geometry + Rendering (no Asset) with neither Vulkan nor GLFW discoverable:
+# Rendering is CPU-only and needs only Geometry and Core.
+set(_direct_rendering_binary_dir "${_terreate_matrix_root}/direct_rendering_only")
+set(_direct_rendering_configure_command
+  "${CMAKE_COMMAND}"
+  -S "${_terreate_source_dir}"
+  -B "${_direct_rendering_binary_dir}")
+if(DEFINED TERREATE_CMAKE_GENERATOR AND
+   NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+  list(APPEND _direct_rendering_configure_command -G "${TERREATE_CMAKE_GENERATOR}")
+endif()
+if(DEFINED TERREATE_CXX_COMPILER AND
+   NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+  list(APPEND _direct_rendering_configure_command
+    "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+endif()
+list(APPEND _direct_rendering_configure_command
+  -DTERREATE_BUILD_CORE=ON
+  -DTERREATE_BUILD_ASSET=OFF
+  -DTERREATE_BUILD_GEOMETRY=ON
+  -DTERREATE_BUILD_RENDERING=ON
+  -DTERREATE_BUILD_PLATFORM=OFF
+  -DTERREATE_BUILD_GRAPHICS=OFF
+  -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=TRUE
+  -DCMAKE_DISABLE_FIND_PACKAGE_glfw3=TRUE)
+execute_process(
+  COMMAND ${_direct_rendering_configure_command}
+  RESULT_VARIABLE _direct_rendering_configure_result
+  OUTPUT_VARIABLE _direct_rendering_configure_output
+  ERROR_VARIABLE _direct_rendering_configure_error)
+if(NOT _direct_rendering_configure_result EQUAL 0)
+  message(FATAL_ERROR
+    "direct Rendering-only source configuration failed (${_direct_rendering_configure_result})\n"
+    "${_direct_rendering_configure_output}\n${_direct_rendering_configure_error}")
+endif()
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" --build "${_direct_rendering_binary_dir}"
+  RESULT_VARIABLE _direct_rendering_build_result
+  OUTPUT_VARIABLE _direct_rendering_build_output
+  ERROR_VARIABLE _direct_rendering_build_error)
+if(NOT _direct_rendering_build_result EQUAL 0)
+  message(FATAL_ERROR
+    "direct Rendering-only source build failed (${_direct_rendering_build_result})\n"
+    "${_direct_rendering_build_output}\n${_direct_rendering_build_error}")
 endif()
 
 # Source-subdirectory consumers must validate the effective Vulkan include
@@ -613,6 +677,7 @@ list(APPEND _contradictory_command
   "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
   -DTERREATE_MATRIX_COMPONENT=Core
   -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_PLATFORM=ON
   -DTERREATE_BUILD_GRAPHICS=OFF)
 execute_process(
@@ -699,6 +764,7 @@ list(APPEND _asset_no_core_command
   "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
   -DTERREATE_MATRIX_COMPONENT=Core
   -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_ASSET=ON
   -DTERREATE_BUILD_PLATFORM=OFF
   -DTERREATE_BUILD_GRAPHICS=OFF)
@@ -737,6 +803,7 @@ list(APPEND _geometry_no_core_command
   "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
   -DTERREATE_MATRIX_COMPONENT=Core
   -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_ASSET=OFF
   -DTERREATE_BUILD_GEOMETRY=ON
   -DTERREATE_BUILD_PLATFORM=OFF
@@ -755,6 +822,88 @@ if(NOT _geometry_no_core_diagnostics MATCHES "Geometry.*require Terreate Core")
   message(FATAL_ERROR
     "Geometry without Core did not report the Core dependency:\n"
     "${_geometry_no_core_diagnostics}")
+endif()
+
+# Rendering without Core is the same configure error: it never turns Core on implicitly. Geometry is
+# left ON so that only the Core requirement is violated.
+set(_rendering_no_core_binary "${_terreate_matrix_root}/rendering_without_core")
+set(_rendering_no_core_command
+  "${CMAKE_COMMAND}"
+  -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+  -B "${_rendering_no_core_binary}")
+if(DEFINED TERREATE_CMAKE_GENERATOR AND
+   NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+  list(APPEND _rendering_no_core_command -G "${TERREATE_CMAKE_GENERATOR}")
+endif()
+if(DEFINED TERREATE_CXX_COMPILER AND
+   NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+  list(APPEND _rendering_no_core_command
+    "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+endif()
+list(APPEND _rendering_no_core_command
+  "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+  -DTERREATE_MATRIX_COMPONENT=Core
+  -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_ASSET=OFF
+  -DTERREATE_BUILD_GEOMETRY=ON
+  -DTERREATE_BUILD_RENDERING=ON
+  -DTERREATE_BUILD_PLATFORM=OFF
+  -DTERREATE_BUILD_GRAPHICS=OFF)
+execute_process(
+  COMMAND ${_rendering_no_core_command}
+  RESULT_VARIABLE _rendering_no_core_result
+  OUTPUT_VARIABLE _rendering_no_core_output
+  ERROR_VARIABLE _rendering_no_core_error)
+if(_rendering_no_core_result EQUAL 0)
+  message(FATAL_ERROR "Rendering without Core unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \n]+" " " _rendering_no_core_diagnostics
+  "${_rendering_no_core_output} ${_rendering_no_core_error}")
+if(NOT _rendering_no_core_diagnostics MATCHES "Terreate Rendering requires Terreate Core")
+  message(FATAL_ERROR
+    "Rendering without Core did not report the Core dependency:\n"
+    "${_rendering_no_core_diagnostics}")
+endif()
+
+# Rendering needs Geometry: asking for it with Geometry OFF is a configure error that names the
+# missing option, never a silent correction.
+set(_rendering_no_geometry_binary "${_terreate_matrix_root}/rendering_without_geometry")
+set(_rendering_no_geometry_command
+  "${CMAKE_COMMAND}"
+  -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+  -B "${_rendering_no_geometry_binary}")
+if(DEFINED TERREATE_CMAKE_GENERATOR AND
+   NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+  list(APPEND _rendering_no_geometry_command -G "${TERREATE_CMAKE_GENERATOR}")
+endif()
+if(DEFINED TERREATE_CXX_COMPILER AND
+   NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+  list(APPEND _rendering_no_geometry_command
+    "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+endif()
+list(APPEND _rendering_no_geometry_command
+  "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+  -DTERREATE_MATRIX_COMPONENT=Core
+  -DTERREATE_BUILD_CORE=ON
+  -DTERREATE_BUILD_ASSET=OFF
+  -DTERREATE_BUILD_GEOMETRY=OFF
+  -DTERREATE_BUILD_RENDERING=ON
+  -DTERREATE_BUILD_PLATFORM=OFF
+  -DTERREATE_BUILD_GRAPHICS=OFF)
+execute_process(
+  COMMAND ${_rendering_no_geometry_command}
+  RESULT_VARIABLE _rendering_no_geometry_result
+  OUTPUT_VARIABLE _rendering_no_geometry_output
+  ERROR_VARIABLE _rendering_no_geometry_error)
+if(_rendering_no_geometry_result EQUAL 0)
+  message(FATAL_ERROR "Rendering without Geometry unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \n]+" " " _rendering_no_geometry_diagnostics
+  "${_rendering_no_geometry_output} ${_rendering_no_geometry_error}")
+if(NOT _rendering_no_geometry_diagnostics MATCHES "Terreate Rendering requires Terreate Geometry")
+  message(FATAL_ERROR
+    "Rendering without Geometry did not report the Geometry dependency:\n"
+    "${_rendering_no_geometry_diagnostics}")
 endif()
 
 terreate_matrix_expect_integration_error(integration_without_platform PLATFORM)
@@ -1400,6 +1549,7 @@ function(terreate_matrix_expect_spirv_reflect_adapter_error name graphics expect
     -DTERREATE_BUILD_CORE=ON
     -DTERREATE_BUILD_ASSET=OFF
     -DTERREATE_BUILD_GEOMETRY=OFF
+    -DTERREATE_BUILD_RENDERING=OFF
     -DTERREATE_BUILD_PLATFORM=OFF
     -DTERREATE_BUILD_GRAPHICS=${graphics}
     -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
@@ -1561,6 +1711,7 @@ function(terreate_matrix_expect_shaderc_adapter_error name graphics expected_mes
     -DTERREATE_BUILD_CORE=ON
     -DTERREATE_BUILD_ASSET=OFF
     -DTERREATE_BUILD_GEOMETRY=OFF
+    -DTERREATE_BUILD_RENDERING=OFF
     -DTERREATE_BUILD_PLATFORM=OFF
     -DTERREATE_BUILD_GRAPHICS=${graphics}
     -DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=OFF
