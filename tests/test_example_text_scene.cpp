@@ -47,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -100,6 +101,11 @@ struct Rig {
   std::unique_ptr<graphics::Image> target{};
   std::unique_ptr<graphics::ImageView> view{};
   std::unique_ptr<te::Scene> scene{};
+  /// Where the per-draw data lives for this rig (every case runs once per placement).
+  te::ag::GlyphDataPlacement placement{};
+  /// The name of the running case and every frame it read back, to compare the placements.
+  std::string case_name;
+  std::map<std::string, Image> images;
   std::uint64_t serial = 0;
   int identity = 0;
 };
@@ -130,6 +136,14 @@ bool initRig(Rig &rig) {
     return false;
   rig.view = std::make_unique<graphics::ImageView>(std::move(*view));
   return true;
+}
+
+te::SceneOptions sceneOptions(const Rig &rig) {
+  te::SceneOptions options;
+  options.placement = rig.placement;
+  options.uniform_offset_alignment = static_cast<std::uint32_t>(
+      rig.gpu.candidate.capabilities().properties.limits.minUniformBufferOffsetAlignment);
+  return options;
 }
 
 const vk::ImageSubresourceRange color_range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
@@ -166,9 +180,12 @@ bool recordFrame(Rig &rig, const graphics::CommandBuffer &command, const te::Dyn
       context.succeeded(
           graphics::recordSetScissor(device, command, vk::Rect2D{{0, 0}, {width, height}}),
           "scissor");
-  const bool drawn = set && context.succeeded(rig.scene->recordDraws(device, command, *scope,
-                                                                     viewport_px, dynamic),
-                                              "Scene::recordDraws");
+  // `uniform`: the per-draw numbers of this frame (the previous frame was waited for).
+  const bool updated =
+      set && context.succeeded(rig.scene->updateFrame(viewport_px), "Scene::updateFrame");
+  const bool drawn = updated && context.succeeded(rig.scene->recordDraws(device, command, *scope,
+                                                                         viewport_px, dynamic),
+                                                  "Scene::recordDraws");
   if (!context.succeeded(graphics::recordEndRendering(device, command, std::move(*scope)),
                          "recordEndRendering") ||
       !drawn)
@@ -246,6 +263,7 @@ std::optional<Image> renderFrame(Rig &rig, std::uint64_t frame) {
                   4);
     }
   }
+  rig.images[rig.case_name + "#" + std::to_string(frame)] = image;
   return image;
 }
 
@@ -418,11 +436,12 @@ void checkInk(const Image &image, const te::TextRow &row, const std::string &dev
 // ---- The device -------------------------------------------------------------------------------
 
 void handBuiltCase(Rig &rig) {
+  rig.case_name = "hand-built";
   auto content = te::handBuiltContent();
   if (!context.succeeded(content, "handBuiltContent"))
     return;
   auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
-                                 std::move(*content), target_format);
+                                 std::move(*content), target_format, sceneOptions(rig));
   if (!context.succeeded(scene, "Scene::create"))
     return;
   rig.scene = std::make_unique<te::Scene>(std::move(*scene));
@@ -450,6 +469,7 @@ void handBuiltCase(Rig &rig) {
 // The optional font path of the example: the test font of the FreeType Adapter tests, with the
 // glyphs A to E, goes through fontContent and the same Scene.
 void fontCase(Rig &rig) {
+  rig.case_name = "font";
   namespace fx = terreate::tests::fontfixture;
   const fx::Bytes font = fx::build();
   auto content = te::fontContent(fx::view(font), "fixture.ttf", "ABCDE");
@@ -459,7 +479,7 @@ void fontCase(Rig &rig) {
                     content->coverage.kind == terreate::asset::GlyphRasterKind::coverage,
                 "the font path makes an msdf atlas and a coverage atlas");
   auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
-                                 std::move(*content), target_format);
+                                 std::move(*content), target_format, sceneOptions(rig));
   if (!context.succeeded(scene, "Scene::create (font)"))
     return;
   rig.scene = std::make_unique<te::Scene>(std::move(*scene));
@@ -519,6 +539,7 @@ void checkFirstQuad(const Image &image, const te::TextRow &row,
 // quad whose pixel columns and rows are where placeShaped says: the pen x plus the 'A' bearing
 // (4 px at 32 px per em) for the width of the bitmap (16 px), 24 px tall above the baseline.
 void shapedCase(Rig &rig) {
+  rig.case_name = "shaped";
   namespace fx = terreate::tests::fontfixture;
   namespace ag = terreate::integration::asset_graphics;
   const fx::Bytes truetype = fx::build();
@@ -564,7 +585,7 @@ void shapedCase(Rig &rig) {
                 "F is drawn from the fallback font, A from the requested one");
   const te::SceneContent saved = *content;
   auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
-                                 std::move(*content), target_format);
+                                 std::move(*content), target_format, sceneOptions(rig));
   if (!context.succeeded(scene, "Scene::create (shaped)"))
     return;
   rig.scene = std::make_unique<te::Scene>(std::move(*scene));
@@ -579,6 +600,19 @@ void shapedCase(Rig &rig) {
 
 #endif
 
+/// Every case with the per-draw data in `placement`; the frames read back are left in `rig.images`.
+bool runPlacement(te::ag::GlyphDataPlacement placement, Rig &rig) {
+  rig.placement = placement;
+  if (!initRig(rig))
+    return false;
+  handBuiltCase(rig);
+#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
+  fontCase(rig);
+  shapedCase(rig);
+#endif
+  return true;
+}
+
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   const auto *plan = run.device.plan();
   if (plan == nullptr || !plan->enabledFeatures13().dynamicRendering) {
@@ -587,14 +621,39 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
     return gpu_loop::DeviceOutcome::skipped;
   }
   const int failures_before = context.failures;
-  Rig rig{run};
-  if (!initRig(rig))
+  // The standard placement (`uniform`, which examples/text uses) and the push-constant one: every
+  // case is checked against its expectations in both, and the frames of the two must be the same
+  // image, pixel for pixel (the shaders do the same arithmetic on the same numbers).
+  Rig uniform_rig{run};
+  Rig push_rig{run};
+  if (!runPlacement(te::ag::GlyphDataPlacement::uniform, uniform_rig) ||
+      !runPlacement(te::ag::GlyphDataPlacement::push, push_rig))
     return gpu_loop::DeviceOutcome::failed;
-  handBuiltCase(rig);
-#if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
-  fontCase(rig);
-  shapedCase(rig);
-#endif
+  context.check(!uniform_rig.images.empty() && uniform_rig.images.size() == push_rig.images.size(),
+                run.device_name + ": both placements read back the same frames");
+  for (const auto &[name, uniform_image] : uniform_rig.images) {
+    const auto push_image = push_rig.images.find(name);
+    if (!context.check(push_image != push_rig.images.end(),
+                       run.device_name + ": " + name + ": the push placement has this frame"))
+      continue;
+    std::size_t differing = 0;
+    int worst = 0;
+    for (std::size_t i = 0; i < uniform_image.pixels.size(); ++i) {
+      for (std::size_t c = 0; c < 4; ++c) {
+        const int d = std::abs(static_cast<int>(uniform_image.pixels[i][c]) -
+                               static_cast<int>(push_image->second.pixels[i][c]));
+        if (d != 0)
+          ++differing;
+        worst = std::max(worst, d);
+      }
+    }
+    std::printf("%s: measure device=%s case=push-vs-uniform-%s differing-samples=%zu max=%d/255\n",
+                test_name, run.device_name.c_str(), name.c_str(), differing, worst);
+    context.check(differing == 0, run.device_name + ": " + name +
+                                      ": push and uniform give identical pixels (" +
+                                      std::to_string(differing) + " samples differ, max " +
+                                      std::to_string(worst) + "/255)");
+  }
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }

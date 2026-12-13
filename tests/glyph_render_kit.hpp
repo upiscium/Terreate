@@ -436,9 +436,15 @@ struct AtlasResources {
   asset::GlyphRasterKind kind = asset::GlyphRasterKind::sdf;
 };
 
-/// Everything per device: shader modules, set and pipeline layout, descriptor pool, the offscreen
-/// target and the pipelines per fragment shader.
+/// Everything per device FOR ONE PLACEMENT of the per-draw data (`push` or `uniform`): shader
+/// modules, set and pipeline layout, descriptor pool, the per-draw uniform buffer (`uniform`), the
+/// offscreen target and the pipelines per fragment shader.
 struct Kit {
+  /// The placement every helper of this kit is used with (REQUIRED, set by initKit).
+  ag::GlyphDataPlacement placement{};
+  /// `uniform`: the per-draw slots (one per draw of a frame; a frame is waited before the next).
+  std::unique_ptr<graphics::Buffer> draw_buffer;
+  std::uint32_t slot_bytes = 0;
   gpu_loop::DeviceRun *gpu = nullptr;
   Context *context = nullptr;
   std::unique_ptr<graphics::DescriptorSetLayout> set_layout;
@@ -476,6 +482,7 @@ inline graphics::GraphicsPipeline *pipelineFor(Kit &kit, ag::GlyphShader shader)
     kit.fragments.emplace(shader, std::move(*module));
   }
   ag::GlyphPipelineRequest request;
+  request.placement = kit.placement;
   request.color_format = target_format;
   const auto description = ag::glyphPipelineDescription(request);
   if (!kit.context->succeeded(description, "glyphPipelineDescription"))
@@ -488,28 +495,56 @@ inline graphics::GraphicsPipeline *pipelineFor(Kit &kit, ag::GlyphShader shader)
 }
 
 /// False (and a recorded failure) when anything could not be made.
-inline bool initKit(Kit &kit, gpu_loop::DeviceRun &gpu, Context &context) {
+/// The most draws one frame of a kit may record (the slots of the per-draw buffer).
+constexpr std::uint32_t max_draws_per_frame = 16;
+
+inline bool initKit(Kit &kit, gpu_loop::DeviceRun &gpu, Context &context,
+                    ag::GlyphDataPlacement placement) {
   kit.gpu = &gpu;
   kit.context = &context;
-  auto set_layout =
-      graphics::createDescriptorSetLayout(gpu.device, ag::glyphDescriptorSetLayoutDescription());
+  kit.placement = placement;
+  const auto &limits = gpu.candidate.capabilities().properties.limits;
+  const auto set_description = ag::glyphDescriptorSetLayoutDescription(placement);
+  if (!context.succeeded(set_description, "glyphDescriptorSetLayoutDescription"))
+    return false;
+  auto set_layout = graphics::createDescriptorSetLayout(gpu.device, *set_description);
   if (!context.succeeded(set_layout, "DescriptorSetLayout"))
     return false;
   kit.set_layout = std::make_unique<graphics::DescriptorSetLayout>(std::move(*set_layout));
   const std::array<const graphics::DescriptorSetLayout *, 1> layouts{&*kit.set_layout};
-  auto pipeline_layout =
-      graphics::createPipelineLayout(gpu.device, layouts, ag::glyphPipelineLayoutDescription());
+  const auto layout_description =
+      ag::glyphPipelineLayoutDescription(placement, {}, limits.maxPushConstantsSize);
+  if (!context.succeeded(layout_description, "glyphPipelineLayoutDescription"))
+    return false;
+  auto pipeline_layout = graphics::createPipelineLayout(gpu.device, layouts, *layout_description);
   if (!context.succeeded(pipeline_layout, "PipelineLayout"))
     return false;
   kit.pipeline_layout = std::make_unique<graphics::PipelineLayout>(std::move(*pipeline_layout));
   graphics::DescriptorPoolDescription pool_description;
   pool_description.max_sets = 16;
   pool_description.sizes = {{vk::DescriptorType::eCombinedImageSampler, 16}};
+  if (placement == ag::GlyphDataPlacement::uniform)
+    pool_description.sizes.push_back({vk::DescriptorType::eUniformBufferDynamic, 16});
   auto pool = graphics::createDescriptorPool(gpu.device, pool_description);
   if (!context.succeeded(pool, "DescriptorPool"))
     return false;
   kit.pool = std::make_unique<graphics::DescriptorPool>(std::move(*pool));
-  auto vertex = makeModule(kit, ag::GlyphShader::vertex);
+  if (placement == ag::GlyphDataPlacement::uniform) {
+    const auto slot_bytes = ag::glyphDrawUniformSlotBytes(
+        static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment));
+    if (!context.succeeded(slot_bytes, "glyphDrawUniformSlotBytes"))
+      return false;
+    kit.slot_bytes = *slot_bytes;
+    const auto description =
+        ag::glyphDrawUniformBufferDescription(max_draws_per_frame, kit.slot_bytes);
+    if (!context.succeeded(description, "glyphDrawUniformBufferDescription"))
+      return false;
+    auto draw_buffer = graphics::createBuffer(gpu.allocator, *description);
+    if (!context.succeeded(draw_buffer, "per-draw uniform Buffer"))
+      return false;
+    kit.draw_buffer = std::make_unique<graphics::Buffer>(std::move(*draw_buffer));
+  }
+  auto vertex = makeModule(kit, ag::glyphVertexShaderFor(placement));
   if (!vertex)
     return false;
   kit.vertex = std::make_unique<graphics::ShaderModule>(std::move(*vertex));
@@ -564,6 +599,11 @@ inline std::unique_ptr<AtlasResources> makeResources(Kit &kit, asset::GlyphAtlas
                                                              resources->set, resources->gpu->atlas),
                               "updateGlyphAtlasDescriptor"))
     return nullptr;
+  if (kit.placement == ag::GlyphDataPlacement::uniform &&
+      !kit.context->succeeded(ag::updateGlyphDrawDescriptor(kit.gpu->device, *kit.set_layout,
+                                                            resources->set, *kit.draw_buffer),
+                              "updateGlyphDrawDescriptor"))
+    return nullptr;
   resources->reference = makeReference(resources->cpu, resources->gpu->atlas.params);
   return resources;
 }
@@ -588,6 +628,10 @@ struct DrawItem {
   /// Draws that must be REFUSED before anything is recorded (negative tests): each edits a copy of
   /// the valid parameters of this draw and names the error `recordGlyphDraw` must return.
   std::vector<Rejected> rejected;
+  /// A pipeline and a layout other than the kit's (a layout with an application push-constant
+  /// range, for example), or null for the kit's own.
+  const graphics::GraphicsPipeline *pipeline = nullptr;
+  const graphics::PipelineLayout *layout = nullptr;
 };
 
 struct FrameDescription {
@@ -640,8 +684,17 @@ inline bool recordDraws(Kit &kit, const graphics::CommandBuffer &command,
                         const graphics::RenderingScope &scope, const FrameDescription &frame,
                         std::vector<graphics::Buffer> &temporaries) {
   auto &context = *kit.context;
+  if (frame.draws.size() > max_draws_per_frame) {
+    context.check(false, "a frame has more draws than the per-draw buffer has slots");
+    return false;
+  }
+  const std::array<float, 2> viewport{static_cast<float>(target_size),
+                                      static_cast<float>(target_size)};
+  std::uint32_t slot = 0;
   for (const DrawItem &draw : frame.draws) {
-    auto *pipeline = pipelineFor(kit, ag::glyphFragmentShaderFor(draw.atlas->kind));
+    const graphics::GraphicsPipeline *pipeline = draw.pipeline;
+    if (pipeline == nullptr)
+      pipeline = pipelineFor(kit, ag::glyphFragmentShaderFor(draw.atlas->kind, kit.placement));
     if (pipeline == nullptr)
       return false;
     const graphics::Buffer *buffer = draw.buffer;
@@ -653,13 +706,25 @@ inline bool recordDraws(Kit &kit, const graphics::CommandBuffer &command,
     }
     ag::GlyphDrawParams params;
     params.pipeline = pipeline;
-    params.layout = &*kit.pipeline_layout;
+    params.layout = draw.layout != nullptr ? draw.layout : &*kit.pipeline_layout;
     params.descriptor_set = &draw.atlas->set;
     params.instance_buffer = buffer;
     params.instance_offset = draw.offset;
     params.instance_count = static_cast<std::uint32_t>(draw.instances.size());
-    params.atlas = draw.atlas->gpu->atlas.params;
-    params.viewport_px = {static_cast<float>(target_size), static_cast<float>(target_size)};
+    params.placement = kit.placement;
+    if (kit.placement == ag::GlyphDataPlacement::uniform) {
+      // The numbers of this draw in its own slot (the previous frame was waited for).
+      if (!context.succeeded(ag::writeGlyphDrawUniforms(*kit.draw_buffer, slot, kit.slot_bytes,
+                                                        draw.atlas->gpu->atlas.params, viewport),
+                             "writeGlyphDrawUniforms"))
+        return false;
+      params.draw_uniform_buffer = &*kit.draw_buffer;
+      params.draw_uniform_offset = slot * kit.slot_bytes;
+      ++slot;
+    } else {
+      params.atlas = draw.atlas->gpu->atlas.params;
+      params.viewport_px = viewport;
+    }
     for (const Rejected &rejected : draw.rejected) {
       auto bad = params;
       rejected.edit(bad);

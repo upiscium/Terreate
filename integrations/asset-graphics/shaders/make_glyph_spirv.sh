@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Regenerates integrations/asset-graphics/src/glyph_spirv.cpp: the SPIR-V of glyph.vert and of the
-# five variants of glyph.frag (#344, part 3). The SPIR-V is made OFFLINE, here, and stored in the
+# five variants of glyph.frag (#344, part 3), each for two placements of the per-draw data: push
+# constants and a uniform buffer (macro GLYPH_UNIFORM). The SPIR-V is made OFFLINE, here, and stored in the
 # source file: neither the library nor the tests compile shaders.
 #
 # Needs glslangValidator and spirv-val (both are in the Nix devShell):
@@ -18,19 +19,19 @@ out="$here/../src/glyph_spirv.cpp"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# name stage macro
+# name stage source [macro ...]
 compile() {
   name=$1
   stage=$2
   src=$3
-  macro=$4
-  if [ -n "$macro" ]; then
-    glslangValidator -V -g0 --target-env vulkan1.3 -S "$stage" "-D$macro" -o "$work/$name.spv" \
-      "$here/$src" > "$work/glslang.log" || { cat "$work/glslang.log" >&2; exit 1; }
-  else
-    glslangValidator -V -g0 --target-env vulkan1.3 -S "$stage" -o "$work/$name.spv" \
-      "$here/$src" > "$work/glslang.log" || { cat "$work/glslang.log" >&2; exit 1; }
-  fi
+  shift 3
+  defines=""
+  for macro in "$@"; do
+    defines="$defines -D$macro"
+  done
+  # shellcheck disable=SC2086
+  glslangValidator -V -g0 --target-env vulkan1.3 -S "$stage" $defines -o "$work/$name.spv" \
+    "$here/$src" > "$work/glslang.log" || { cat "$work/glslang.log" >&2; exit 1; }
   spirv-val --target-env vulkan1.3 "$work/$name.spv"
 }
 
@@ -47,12 +48,18 @@ emit() {
   echo
 }
 
-compile vertex vert glyph.vert ""
+compile vertex vert glyph.vert
 compile fragment_coverage frag glyph.frag GLYPH_COVERAGE
 compile fragment_sdf frag glyph.frag GLYPH_SDF
 compile fragment_msdf frag glyph.frag GLYPH_MSDF
 compile fragment_mtsdf frag glyph.frag GLYPH_MTSDF
 compile fragment_color_bgra frag glyph.frag GLYPH_COLOR_BGRA
+compile vertex_uniform vert glyph.vert GLYPH_UNIFORM
+compile fragment_coverage_uniform frag glyph.frag GLYPH_COVERAGE GLYPH_UNIFORM
+compile fragment_sdf_uniform frag glyph.frag GLYPH_SDF GLYPH_UNIFORM
+compile fragment_msdf_uniform frag glyph.frag GLYPH_MSDF GLYPH_UNIFORM
+compile fragment_mtsdf_uniform frag glyph.frag GLYPH_MTSDF GLYPH_UNIFORM
+compile fragment_color_bgra_uniform frag glyph.frag GLYPH_COLOR_BGRA GLYPH_UNIFORM
 
 glslang_version=$(glslangValidator --version | sed -n 's/^Glslang Version: //p')
 spirv_val_version=$(spirv-val --version | sed -n '1p')
@@ -69,6 +76,9 @@ frag_sum=$(sha256sum "$here/glyph.frag" | cut -d' ' -f1)
 //
 //   glslangValidator -V -g0 --target-env vulkan1.3 -S vert -o vertex.spv glyph.vert
 //   glslangValidator -V -g0 --target-env vulkan1.3 -S frag -DGLYPH_<KIND> -o <kind>.spv glyph.frag
+//   glslangValidator -V -g0 --target-env vulkan1.3 -S vert -DGLYPH_UNIFORM -o vertex_uniform.spv
+//     glyph.vert (the _uniform blobs: the same with -DGLYPH_UNIFORM, the per-draw data in a
+//     uniform buffer at set 0, binding 1 instead of push constants)
 //   spirv-val --target-env vulkan1.3 <blob>.spv
 //   glslangValidator: $glslang_version
 //   $spirv_val_version
@@ -93,6 +103,12 @@ HEADER
   emit fragment_msdf
   emit fragment_mtsdf
   emit fragment_color_bgra
+  emit vertex_uniform
+  emit fragment_coverage_uniform
+  emit fragment_sdf_uniform
+  emit fragment_msdf_uniform
+  emit fragment_mtsdf_uniform
+  emit fragment_color_bgra_uniform
   cat <<'FOOTER'
 } // namespace
 
@@ -110,6 +126,18 @@ auto glyphShaderSpirv(GlyphShader shader) noexcept -> std::span<const std::uint3
     return fragment_mtsdf_words;
   case GlyphShader::fragment_color_bgra:
     return fragment_color_bgra_words;
+  case GlyphShader::vertex_uniform:
+    return vertex_uniform_words;
+  case GlyphShader::fragment_coverage_uniform:
+    return fragment_coverage_uniform_words;
+  case GlyphShader::fragment_sdf_uniform:
+    return fragment_sdf_uniform_words;
+  case GlyphShader::fragment_msdf_uniform:
+    return fragment_msdf_uniform_words;
+  case GlyphShader::fragment_mtsdf_uniform:
+    return fragment_mtsdf_uniform_words;
+  case GlyphShader::fragment_color_bgra_uniform:
+    return fragment_color_bgra_uniform_words;
   }
   return {};
 }

@@ -407,6 +407,31 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   that a value a backend cannot parse for an option it knows is reported `ignored` with a note, as its checklist requires, instead of
   `invalid_request` (the two statements contradicted each other). Source compatible: the default behavior and the old call
   forms are unchanged; the function's type gained a parameter and `ShaderCompileError` a value.
+- **BREAKING (source), glyph draw helper: a uniform-buffer placement and a REQUIRED `GlyphDataPlacement` (refs #344)**: the project rule
+  "helpers pass shader data through uniform buffers by default, and a helper that uses push constants must offer a uniform-buffer
+  alternative" now applies to `<terreate/integration/asset_graphics/glyph_render.hpp>`. The per-draw data of the baseline glyph shaders (the
+  viewport size and the atlas numbers `px_range`, `edge_value`, `page_w`, `page_h`, `premultiplied`: 28 bytes, `GlyphPushConstants`, read by
+  both stages) can now live in a dynamic uniform buffer. The choice is the application's and has no default: the new
+  `GlyphDataPlacement` (`push` = 1, `uniform` = 2; 0 is invalid) is a REQUIRED field of `GlyphPipelineRequest` and `GlyphDrawParams` and a
+  required argument of the layout and shader helpers. `uniform` (the standard; `examples/text` uses it) binds a 32-byte std140 block
+  (`GlyphDrawUniforms`: the same members, plus a `reserved` word) at set 0, binding 1 as a DYNAMIC uniform buffer with one aligned slot per
+  draw (`glyphDrawUniformSlotBytes`, `glyphDrawUniformBufferDescription`, `glyphDrawDescriptorWrite`, `updateGlyphDrawDescriptor`,
+  `writeGlyphDrawUniforms`, `packGlyphDrawUniformSlot`) and uses NO push constants; `push` is the earlier behaviour (28 bytes, vertex and
+  fragment, offset 0). Each placement has its own offline SPIR-V (`GlyphShader::vertex_uniform`, `fragment_*_uniform`; the `push` blobs are
+  byte for byte the ones of before), chosen by `glyphVertexShaderFor(placement)` and `glyphFragmentShaderFor(kind, placement)`.
+  `glyphFreePushConstantSpace` and `glyphPipelineLayoutDescription(placement, application_ranges, max_push_constants_size)` let the
+  application add its own push-constant ranges next to `uniform` (all of the budget), checked for one range per stage; `push` takes none (its
+  range has both graphics stages). `recordGlyphDraw` checks the placement against the layout (`GlyphRenderError::layout_mismatch`) and the
+  per-draw slot; `GlyphRenderError` gains `layout_mismatch`, `invalid_push_range`, `draw_uniform_buffer_usage` and
+  `draw_uniform_out_of_bounds` (appended). **What breaks in a caller**: `glyphDescriptorSetLayoutDescription`, `glyphPushConstantRanges` and
+  `glyphPipelineLayoutDescription` take the placement and now return `terreate::Result<...>`; `glyphFragmentShaderFor(kind)` becomes
+  `glyphFragmentShaderFor(kind, placement)` and `GlyphShader::vertex` is replaced by `glyphVertexShaderFor(placement)`; a
+  `GlyphPipelineRequest` or `GlyphDrawParams` without a placement is refused with `invalid_request`. `GlyphPushConstants`,
+  `glyphPushConstants` and the shader maths are unchanged. To keep the old behaviour set `placement = GlyphDataPlacement::push` everywhere.
+  `examples/text` (`SceneOptions`, `Scene::updateFrame`), the glyph tests (the draw tests run both placements and compare the readbacks, which
+  are identical) and the package consumer are updated. Not covered: no shader reads an application push-constant range (the tests check the
+  layout, the pipeline and the draw with one, not a read).
+
 ### Documentation
 
 - **Thread-affinity and synchronization statements per component** (#514; documentation and header comments only, no behavior
