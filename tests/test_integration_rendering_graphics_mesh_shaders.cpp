@@ -147,69 +147,75 @@ std::uint64_t fnv1a(std::span<const std::uint32_t> words) {
   return hash;
 }
 
+enum class Draw { none, block128, block80 };
+
 struct Blob {
   rg::MeshShader shader;
-  const char *name;
+  std::string name;
   std::uint32_t model;
   std::set<std::uint32_t> inputs; // the vertex input locations (vertex shaders)
   bool has_frame;                 // reads the frame uniform block
-  bool has_push;                  // reads the push-constant block
-  std::size_t words;
-  std::uint64_t golden;
+  Draw draw;                      // the per-draw block it reads (push constants or uniform buffer)
 };
 
+// The expected structure of the 14 blobs: the vertex shaders (four attribute sets times the three
+// placements, chosen with meshVertexShaderFor) declare the frame block and a per-draw block (128
+// bytes for push_full and uniform, 80 for push_compact); the unlit fragment shader has none; the
+// lambert fragment shader has the frame block only.
+std::vector<Blob> expectedBlobs() {
+  std::vector<Blob> out;
+  using rg::MeshDataPlacement;
+  using rg::MeshShading;
+  const std::array<std::pair<MeshDataPlacement, const char *>, 3> placements{
+      {{MeshDataPlacement::push_full, ""},
+       {MeshDataPlacement::push_compact, "_compact"},
+       {MeshDataPlacement::uniform, "_uniform"}}};
+  for (const auto &[placement, suffix] : placements) {
+    for (const MeshShading shading : {MeshShading::unlit, MeshShading::lambert}) {
+      for (const bool color : {false, true}) {
+        std::set<std::uint32_t> inputs{0};
+        if (shading == MeshShading::lambert)
+          inputs.insert(1);
+        if (color)
+          inputs.insert(3);
+        out.push_back(
+            {rg::meshVertexShaderFor(shading, color, placement),
+             std::string("vertex_") + (shading == MeshShading::lambert ? "lambert" : "unlit") +
+                 (color ? "_color" : "") + suffix,
+             model_vertex, inputs, true,
+             placement == MeshDataPlacement::push_compact ? Draw::block80 : Draw::block128});
+      }
+    }
+  }
+  out.push_back(
+      {rg::MeshShader::fragment_unlit, "fragment_unlit", model_fragment, {}, false, Draw::none});
+  out.push_back(
+      {rg::MeshShader::fragment_lambert, "fragment_lambert", model_fragment, {}, true, Draw::none});
+  return out;
+}
+
 // The golden word counts and FNV-1a hashes of the blobs made by glslang 16.3.0 (see the header of
-// src/mesh_spirv.cpp). The vertex shaders declare both blocks; the unlit fragment shader has none;
-// the lambert fragment shader has the frame block only.
-const std::array<Blob, 6> blobs{{
-    {rg::MeshShader::vertex_unlit,
-     "vertex_unlit",
-     model_vertex,
-     {0},
-     true,
-     true,
-     351,
-     0x6dcc7f950fefc4ffULL},
-    {rg::MeshShader::vertex_unlit_color,
-     "vertex_unlit_color",
-     model_vertex,
-     {0, 3},
-     true,
-     true,
-     380,
-     0x0f57d4808836f7e7ULL},
-    {rg::MeshShader::vertex_lambert,
-     "vertex_lambert",
-     model_vertex,
-     {0, 1},
-     true,
-     true,
-     525,
-     0x3ca96e28cd70fa25ULL},
-    {rg::MeshShader::vertex_lambert_color,
-     "vertex_lambert_color",
-     model_vertex,
-     {0, 1, 3},
-     true,
-     true,
-     554,
-     0xc0ddece2cf032d07ULL},
-    {rg::MeshShader::fragment_unlit,
-     "fragment_unlit",
-     model_fragment,
-     {},
-     false,
-     false,
-     78,
-     0x1e881d59256b9532ULL},
-    {rg::MeshShader::fragment_lambert,
-     "fragment_lambert",
-     model_fragment,
-     {},
-     true,
-     false,
-     381,
-     0xb179171eb6aa9b3fULL},
+// src/mesh_spirv.cpp), by blob name.
+struct Golden {
+  const char *name;
+  std::size_t words;
+  std::uint64_t hash;
+};
+const std::array<Golden, 14> goldens{{
+    {"vertex_unlit", 351, 0x6dcc7f950fefc4ffULL},
+    {"vertex_unlit_color", 380, 0x0f57d4808836f7e7ULL},
+    {"vertex_lambert", 525, 0x3ca96e28cd70fa25ULL},
+    {"vertex_lambert_color", 554, 0xc0ddece2cf032d07ULL},
+    {"vertex_unlit_compact", 333, 0xec0b3d1d37a9a542ULL},
+    {"vertex_unlit_color_compact", 362, 0xdaa84cc075e4c9daULL},
+    {"vertex_lambert_compact", 435, 0x11b6eee4be52c4d3ULL},
+    {"vertex_lambert_color_compact", 464, 0x7ccefa4638c9a98eULL},
+    {"vertex_unlit_uniform", 355, 0x5ac4b81bfa4fae6fULL},
+    {"vertex_unlit_color_uniform", 384, 0xcaff7eb977578801ULL},
+    {"vertex_lambert_uniform", 529, 0x6f487f3c4807701dULL},
+    {"vertex_lambert_color_uniform", 558, 0x0e25ed010dce8aa9ULL},
+    {"fragment_unlit", 78, 0x1e881d59256b9532ULL},
+    {"fragment_lambert", 381, 0xb179171eb6aa9b3fULL},
 }};
 
 const Offsets frame_offsets{{0, offsetof(rg::MeshFrameUniforms, view_projection)},
@@ -228,17 +234,21 @@ bool hasStruct(const Module &module, const Offsets &wanted) {
                              [&](const auto &entry) { return entry.second == wanted; });
 }
 
+const Offsets compact_offsets{{0, offsetof(rg::MeshCompactPushConstants, model)},
+                              {1, offsetof(rg::MeshCompactPushConstants, base_color)}};
+
 void checkBlobs() {
   std::set<const std::uint32_t *> storage;
+  const std::vector<Blob> blobs = expectedBlobs();
   for (const Blob &blob : blobs) {
-    const std::string name = blob.name;
+    const std::string &name = blob.name;
     const auto words = rg::meshShaderSpirv(blob.shader);
     if (!check(!words.empty(), name + ": has words"))
       continue;
     storage.insert(words.data());
     check(words[0] == spirv_magic, name + ": magic number");
-    const auto binary = graphics::SpirvBinary::fromWords(words);
-    check(bool(binary), name + ": accepted by SpirvBinary::fromWords");
+    check(bool(graphics::SpirvBinary::fromWords(words)),
+          name + ": accepted by SpirvBinary::fromWords");
     const Module module = parse(words);
     check(module.well_formed, name + ": the instruction stream ends exactly at the end");
     check(module.capabilities == std::set<std::uint32_t>{capability_shader},
@@ -251,16 +261,21 @@ void checkBlobs() {
             name + ": reads exactly the documented vertex input locations");
     }
     check(hasStruct(module, frame_offsets) == blob.has_frame,
-          name + ": the frame uniform block " + (blob.has_frame ? "is" : "is not") +
-              " there with the offsets of MeshFrameUniforms");
-    check(hasStruct(module, push_offsets) == blob.has_push,
-          name + ": the push-constant block " + (blob.has_push ? "is" : "is not") +
-              " there with the offsets of MeshPushConstants");
+          name + ": the frame uniform block is there exactly when documented");
+    check(hasStruct(module, push_offsets) == (blob.draw == Draw::block128),
+          name + ": the 128-byte per-draw block (MeshPushConstants / MeshDrawUniforms) is there "
+                 "exactly when documented");
+    check(hasStruct(module, compact_offsets) == (blob.draw == Draw::block80),
+          name +
+              ": the 80-byte block of MeshCompactPushConstants is there exactly when documented");
     const std::uint64_t hash = fnv1a(words);
-    check(words.size() == blob.words, name + ": word count " + std::to_string(words.size()));
-    if (!check(hash == blob.golden, name + ": golden hash")) {
-      std::fprintf(stderr, "%s: %s hash is 0x%016llxULL\n", test_name, blob.name,
-                   static_cast<unsigned long long>(hash));
+    const auto golden =
+        std::ranges::find_if(goldens, [&](const Golden &g) { return name == g.name; });
+    if (!check(golden != goldens.end(), name + ": has a golden entry"))
+      continue;
+    if (!check(hash == golden->hash, name + ": golden hash")) {
+      std::fprintf(stderr, "%s: %s hash is 0x%016llxULL words=%zu\n", test_name, name.c_str(),
+                   static_cast<unsigned long long>(hash), words.size());
     }
   }
   check(storage.size() == blobs.size(), "each blob has its own storage");
@@ -269,16 +284,31 @@ void checkBlobs() {
 }
 
 void checkShaderSelection() {
+  using rg::MeshDataPlacement;
   using rg::MeshShader;
   using rg::MeshShading;
-  check(rg::meshVertexShaderFor(MeshShading::unlit, false) == MeshShader::vertex_unlit,
+  const auto full = MeshDataPlacement::push_full;
+  check(rg::meshVertexShaderFor(MeshShading::unlit, false, full) == MeshShader::vertex_unlit,
         "unlit selects the position-only vertex shader");
-  check(rg::meshVertexShaderFor(MeshShading::unlit, true) == MeshShader::vertex_unlit_color,
+  check(rg::meshVertexShaderFor(MeshShading::unlit, true, full) == MeshShader::vertex_unlit_color,
         "unlit with vertex colour selects the colour variant");
-  check(rg::meshVertexShaderFor(MeshShading::lambert, false) == MeshShader::vertex_lambert,
+  check(rg::meshVertexShaderFor(MeshShading::lambert, false, full) == MeshShader::vertex_lambert,
         "lambert selects the normal variant");
-  check(rg::meshVertexShaderFor(MeshShading::lambert, true) == MeshShader::vertex_lambert_color,
+  check(rg::meshVertexShaderFor(MeshShading::lambert, true, full) ==
+            MeshShader::vertex_lambert_color,
         "lambert with vertex colour selects the colour variant");
+  const auto compact = MeshDataPlacement::push_compact;
+  check(rg::meshVertexShaderFor(MeshShading::unlit, false, compact) ==
+                MeshShader::vertex_unlit_compact &&
+            rg::meshVertexShaderFor(MeshShading::lambert, true, compact) ==
+                MeshShader::vertex_lambert_color_compact,
+        "push_compact selects the compact variants");
+  const auto uniform = MeshDataPlacement::uniform;
+  check(rg::meshVertexShaderFor(MeshShading::unlit, true, uniform) ==
+                MeshShader::vertex_unlit_color_uniform &&
+            rg::meshVertexShaderFor(MeshShading::lambert, false, uniform) ==
+                MeshShader::vertex_lambert_uniform,
+        "uniform selects the uniform variants");
   check(rg::meshFragmentShaderFor(MeshShading::unlit) == MeshShader::fragment_unlit,
         "unlit fragment");
   check(rg::meshFragmentShaderFor(MeshShading::lambert) == MeshShader::fragment_lambert,
@@ -459,20 +489,131 @@ graphics::MeshDrawInfo coloredInfo() {
 }
 
 void checkDescriptions() {
-  const auto layout = rg::meshFrameDescriptorSetLayoutDescription();
-  check(layout.bindings.size() == 1 && layout.bindings[0].binding == 0 &&
-            layout.bindings[0].descriptor_type == vk::DescriptorType::eUniformBuffer &&
-            layout.bindings[0].descriptor_count == 1 &&
-            layout.bindings[0].stage_flags ==
-                (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
-        "the set layout is one uniform buffer at binding 0 for the vertex and fragment stages");
-  const auto ranges = rg::meshPushConstantRanges();
-  check(ranges.size() == 1 && ranges[0].offset == 0 && ranges[0].size == 128 &&
-            ranges[0].stageFlags ==
-                (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
-        "one push-constant range of 128 bytes for the vertex and fragment stages");
-  check(rg::meshPipelineLayoutDescription().push_constant_ranges == ranges,
-        "the pipeline layout description holds the range");
+  using rg::MeshDataPlacement;
+  using rg::MeshDrawError;
+  const std::array<MeshDataPlacement, 3> all{
+      MeshDataPlacement::push_full, MeshDataPlacement::push_compact, MeshDataPlacement::uniform};
+  constexpr auto vf = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
+  for (const MeshDataPlacement placement : all) {
+    const auto layout = rg::meshFrameDescriptorSetLayoutDescription(placement);
+    if (!check(bool(layout), "a set layout description"))
+      continue;
+    const bool uniform = placement == MeshDataPlacement::uniform;
+    check(layout->bindings.size() == (uniform ? 2U : 1U) && layout->bindings[0].binding == 0 &&
+              layout->bindings[0].descriptor_type == vk::DescriptorType::eUniformBuffer &&
+              layout->bindings[0].descriptor_count == 1 && layout->bindings[0].stage_flags == vf,
+          "binding 0 is the frame uniform buffer for the vertex and fragment stages");
+    if (uniform) {
+      check(layout->bindings[1].binding == 1 &&
+                layout->bindings[1].descriptor_type == vk::DescriptorType::eUniformBufferDynamic &&
+                layout->bindings[1].descriptor_count == 1 &&
+                layout->bindings[1].stage_flags == vk::ShaderStageFlagBits::eVertex,
+            "uniform: binding 1 is a dynamic uniform buffer for the vertex stage");
+    }
+  }
+  const auto full_ranges = rg::meshPushConstantRanges(MeshDataPlacement::push_full);
+  check(full_ranges && full_ranges->size() == 1 && (*full_ranges)[0].offset == 0 &&
+            (*full_ranges)[0].size == 128 && (*full_ranges)[0].stageFlags == vf,
+        "push_full: one range of 128 bytes for the vertex and fragment stages");
+  const auto compact_ranges = rg::meshPushConstantRanges(MeshDataPlacement::push_compact);
+  check(compact_ranges && compact_ranges->size() == 1 && (*compact_ranges)[0].offset == 0 &&
+            (*compact_ranges)[0].size == 80 &&
+            (*compact_ranges)[0].stageFlags == vk::ShaderStageFlagBits::eVertex,
+        "push_compact: one range of 80 bytes for the vertex stage");
+  const auto uniform_ranges = rg::meshPushConstantRanges(MeshDataPlacement::uniform);
+  check(uniform_ranges && uniform_ranges->empty(), "uniform: no push-constant range");
+  const MeshDataPlacement none{};
+  check(hasError(rg::meshPushConstantRanges(none), MeshDrawError::invalid_request) &&
+            hasError(rg::meshFrameDescriptorSetLayoutDescription(none),
+                     MeshDrawError::invalid_request) &&
+            hasError(rg::meshPipelineLayoutDescription(none), MeshDrawError::invalid_request) &&
+            hasError(rg::meshFreePushConstantSpace(none), MeshDrawError::invalid_request),
+        "the placement 0 is invalid everywhere");
+
+  // The space left for the application.
+  const auto space_full = rg::meshFreePushConstantSpace(MeshDataPlacement::push_full);
+  const auto space_compact = rg::meshFreePushConstantSpace(MeshDataPlacement::push_compact);
+  const auto space_uniform = rg::meshFreePushConstantSpace(MeshDataPlacement::uniform);
+  const auto space_big = rg::meshFreePushConstantSpace(MeshDataPlacement::push_compact, 256);
+  check(space_full && space_full->offset == 128 && space_full->size == 0 && space_compact &&
+            space_compact->offset == 80 && space_compact->size == 48 && space_uniform &&
+            space_uniform->offset == 0 && space_uniform->size == 128 && space_big &&
+            space_big->size == 176 &&
+            rg::meshFreePushConstantSpace(MeshDataPlacement::push_full, 256)->size == 0,
+        "the free push-constant space of each placement");
+
+  // The pipeline layout takes the application's ranges, validated.
+  const vk::PushConstantRange app_ok{vk::ShaderStageFlagBits::eFragment, 80, 16};
+  const std::array<vk::PushConstantRange, 1> app_ranges{app_ok};
+  const auto with_app =
+      rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact, app_ranges);
+  check(with_app && with_app->push_constant_ranges.size() == 2 &&
+            with_app->push_constant_ranges[0] == (*compact_ranges)[0] &&
+            with_app->push_constant_ranges[1] == app_ok,
+        "push_compact: the helper's range, then the application's, in the layout description");
+  check(rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact) &&
+            rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact)
+                    ->push_constant_ranges == *compact_ranges,
+        "without application ranges the layout holds the helper's range only");
+  const std::array<vk::PushConstantRange, 1> app_low{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 0, 128}};
+  check(rg::meshPipelineLayoutDescription(MeshDataPlacement::uniform, app_low) &&
+            rg::meshPipelineLayoutDescription(MeshDataPlacement::uniform, app_low)
+                    ->push_constant_ranges.size() == 1,
+        "uniform: the whole 128 bytes are the application's");
+  const auto bad = [&](MeshDataPlacement placement, const vk::PushConstantRange &range,
+                       std::uint32_t limit, const std::string &what) {
+    const std::array<vk::PushConstantRange, 1> one{range};
+    check(hasError(rg::meshPipelineLayoutDescription(placement, one, limit),
+                   MeshDrawError::invalid_push_range),
+          what);
+  };
+  bad(MeshDataPlacement::push_full, {vk::ShaderStageFlagBits::eFragment, 128, 4}, 128,
+      "push_full has no free space (beyond the 128-byte limit)");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eFragment, 76, 8}, 128,
+      "a range that overlaps the helper's bytes (whatever the stages)");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eFragment, 80, 52}, 128,
+      "a range beyond the limit");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlags{}, 80, 4}, 128,
+      "a range without stages");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eFragment, 80, 0}, 128,
+      "an empty range");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eFragment, 82, 4}, 128,
+      "a misaligned offset");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eFragment, 80, 6}, 128,
+      "a size that is not a multiple of 4");
+  check(bool(rg::meshPipelineLayoutDescription(
+            MeshDataPlacement::push_compact,
+            std::array<vk::PushConstantRange, 1>{
+                vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 52}},
+            256)),
+        "the same range fits when the caller passes a larger device limit");
+  const std::array<vk::PushConstantRange, 2> same_stage{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 88, 16}};
+  check(hasError(rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact, same_stage),
+                 MeshDrawError::invalid_push_range),
+        "two application ranges that share bytes and a stage");
+  const std::array<vk::PushConstantRange, 2> other_stage{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eCompute, 88, 16}};
+  check(bool(rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact, other_stage)),
+        "overlapping application ranges of disjoint stages are legal");
+  const std::array<vk::PushConstantRange, 2> disjoint_bytes_same_stage{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 96, 16}};
+  check(hasError(rg::meshPipelineLayoutDescription(MeshDataPlacement::push_compact,
+                                                   disjoint_bytes_same_stage),
+                 MeshDrawError::invalid_push_range),
+        "two application ranges of the same stage are refused even when their bytes differ");
+  bad(MeshDataPlacement::push_compact, {vk::ShaderStageFlagBits::eVertex, 80, 16}, 128,
+      "an application range with the vertex stage next to the vertex range of push_compact");
+  bad(MeshDataPlacement::push_full, {vk::ShaderStageFlagBits::eCompute, 128, 16}, 256,
+      "push_full takes no application range");
+  check(hasError(rg::meshPipelineLayoutDescription(MeshDataPlacement::push_full, {}, 64),
+                 MeshDrawError::invalid_push_range),
+        "the helper's own range must fit the limit");
+
   const auto buffer = rg::meshFrameBufferDescription();
   check(buffer.size == 112 && buffer.usage == vk::BufferUsageFlagBits::eUniformBuffer &&
             buffer.allocation.required_flags & vk::MemoryPropertyFlagBits::eHostVisible,
@@ -499,6 +640,7 @@ void checkPipelineDescription() {
   using rg::MeshDrawError;
   using rg::MeshShading;
   rg::MeshPipelineRequest request;
+  request.placement = rg::MeshDataPlacement::push_full;
   request.color_format = vk::Format::eB8G8R8A8Srgb;
   request.depth_format = vk::Format::eD32Sfloat;
 
@@ -547,6 +689,7 @@ void checkPipelineDescription() {
 
   // The presets and the vertex colour are explicit.
   request = {};
+  request.placement = rg::MeshDataPlacement::push_full;
   request.color_format = vk::Format::eR8G8B8A8Unorm;
   request.shading = MeshShading::lambert;
   check(bool(rg::meshPipelineDescription(shape, request)), "lambert with position and normal");
@@ -577,9 +720,14 @@ void checkPipelineDescription() {
 
   // Requests and mesh infos that are not usable.
   rg::MeshPipelineRequest undefined;
+  rg::MeshPipelineRequest no_placement;
+  no_placement.color_format = vk::Format::eR8G8B8A8Unorm;
+  check(hasError(rg::meshPipelineDescription(shape, no_placement), MeshDrawError::invalid_request),
+        "the placement is required: 0 is invalid");
   check(hasError(rg::meshPipelineDescription(shape, undefined), MeshDrawError::invalid_request),
         "an undefined colour format");
   rg::MeshPipelineRequest bad_shading;
+  bad_shading.placement = rg::MeshDataPlacement::push_full;
   bad_shading.color_format = vk::Format::eR8G8B8A8Unorm;
   bad_shading.shading = std::bit_cast<MeshShading>(std::uint8_t{9});
   check(hasError(rg::meshPipelineDescription(shape, bad_shading), MeshDrawError::invalid_request),
@@ -634,13 +782,82 @@ void checkPipelineDescription() {
   check(!not_indexed.indexed() && shape.indexed(), "MeshDrawInfo::indexed");
 }
 
+void checkPlacementData() {
+  using rendering::RenderingError;
+  using rg::MeshDrawError;
+  // push_compact: the model and the colour, no normal matrix, so a singular model is accepted.
+  static_assert(sizeof(rg::MeshCompactPushConstants) == 80 &&
+                rg::mesh_compact_push_constant_bytes == 80);
+  geometry::Mat4 flat = geometry::identity();
+  flat[5] = 0.0F;
+  const auto compact = rg::meshCompactPushConstants(flat, {0.1F, 0.2F, 0.3F, 0.4F});
+  if (check(bool(compact), "a singular model has compact push constants")) {
+    check(compact->model == flat &&
+              (compact->base_color == std::array<float, 4>{0.1F, 0.2F, 0.3F, 0.4F}),
+          "the compact block is the model and the base colour");
+    const auto floats = floatsOf(&*compact, sizeof(*compact));
+    check(floats.size() == 20 && floats[16] == 0.1F && floats[19] == 0.4F,
+          "the base colour is at byte 64");
+  }
+  geometry::Mat4 nan = geometry::identity();
+  nan[3] = std::numeric_limits<float>::quiet_NaN();
+  check(hasError(rg::meshCompactPushConstants(nan, {1, 1, 1, 1}), RenderingError::non_finite_input),
+        "a NaN in the model (compact)");
+  rendering::Transform bad_rotation;
+  bad_rotation.rotation = {0.0F, 0.0F, 0.0F, 0.0F};
+  check(hasError(rg::meshCompactPushConstants(bad_rotation, {1, 1, 1, 1}),
+                 RenderingError::invalid_rotation),
+        "an invalid Transform (compact)");
+
+  // The slots of the per-draw uniform buffer.
+  static_assert(rg::mesh_draw_uniform_bytes == 128 && sizeof(rg::MeshDrawUniforms) == 128);
+  check(rg::meshDrawUniformSlotBytes(16) && *rg::meshDrawUniformSlotBytes(16) == 128 &&
+            *rg::meshDrawUniformSlotBytes(64) == 128 && *rg::meshDrawUniformSlotBytes(256) == 256 &&
+            *rg::meshDrawUniformSlotBytes(1) == 128 && *rg::meshDrawUniformSlotBytes(1024) == 1024,
+        "a slot is 128 bytes rounded up to the device's alignment");
+  check(hasError(rg::meshDrawUniformSlotBytes(0), MeshDrawError::invalid_request) &&
+            hasError(rg::meshDrawUniformSlotBytes(96), MeshDrawError::invalid_request),
+        "an alignment of 0 or one that is not a power of two");
+  check(rg::meshDrawUniformBufferBytes(5, 256) && *rg::meshDrawUniformBufferBytes(5, 256) == 1280 &&
+            hasError(rg::meshDrawUniformBufferBytes(0, 256), MeshDrawError::invalid_request) &&
+            hasError(rg::meshDrawUniformBufferBytes(2, 64), MeshDrawError::invalid_request),
+        "the bytes of a per-draw buffer");
+  const auto description = rg::meshDrawUniformBufferDescription(3, 256);
+  check(description && description->size == 768 &&
+            description->usage == vk::BufferUsageFlagBits::eUniformBuffer &&
+            (description->allocation.required_flags & vk::MemoryPropertyFlagBits::eHostVisible),
+        "the per-draw buffer is host-visible uniform storage of slot_count * slot_bytes");
+
+  std::vector<std::byte> storage(3 * 256, std::byte{0xAB});
+  rg::MeshDrawUniforms draw;
+  draw.model[0] = 2.0F;
+  draw.base_color = {0.25F, 0.5F, 0.75F, 1.0F};
+  if (check(bool(rg::packMeshDrawUniformSlot(storage, 2, 256, draw)), "pack slot 2")) {
+    rg::MeshDrawUniforms read;
+    std::memcpy(&read, storage.data() + 512, sizeof(read));
+    check(read.model == draw.model && read.base_color == draw.base_color,
+          "the block is at 2 * 256");
+    check(storage[511] == std::byte{0xAB} && storage[512 + 128] == std::byte{0xAB},
+          "nothing outside the block is written, the padding of a slot included");
+  }
+  check(hasError(rg::packMeshDrawUniformSlot(storage, 3, 256, draw),
+                 MeshDrawError::buffer_range_out_of_bounds) &&
+            hasError(rg::packMeshDrawUniformSlot(storage, 0, 64, draw),
+                     MeshDrawError::buffer_range_out_of_bounds),
+        "a slot outside the storage, or a slot smaller than a block");
+  // The uniform block is the layout the shaders read: the same bytes as the push-constant block.
+  const auto block = rg::meshPushConstants(geometry::identity(), {1, 1, 1, 1});
+  check(block && std::is_same_v<rg::MeshDrawUniforms, rg::MeshPushConstants>,
+        "MeshDrawUniforms is MeshPushConstants");
+}
+
 void checkDrawArguments() {
   check(hasError(rg::validateMeshDraw({}), rg::MeshDrawError::null_resource),
         "a default MeshDrawParams has a null pipeline");
   const auto code = rg::make_error_code(rg::MeshDrawError::layout_mismatch);
   check(std::string(code.category().name()) == "terreate.integration.rendering_graphics.mesh_draw",
         "the error category name");
-  for (int value = 1; value <= static_cast<int>(rg::MeshDrawError::layout_mismatch); ++value) {
+  for (int value = 1; value <= static_cast<int>(rg::MeshDrawError::invalid_push_range); ++value) {
     const std::string message =
         rg::make_error_code(static_cast<rg::MeshDrawError>(value)).message();
     check(!message.empty() && message != "unknown mesh draw error",
@@ -658,6 +875,7 @@ int main() {
   checkLambertMaths();
   checkDescriptions();
   checkPipelineDescription();
+  checkPlacementData();
   checkDrawArguments();
   if (failures != 0)
     return EXIT_FAILURE;

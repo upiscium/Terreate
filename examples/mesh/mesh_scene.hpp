@@ -33,6 +33,7 @@
 #include <terreate/graphics/device.hpp>
 #include <terreate/graphics/graphics_pipeline.hpp>
 #include <terreate/graphics/mesh_draw_info.hpp>
+#include <terreate/graphics/pipeline_commands.hpp>
 #include <terreate/graphics/pipeline_layout.hpp>
 #include <terreate/graphics/rendering_commands.hpp>
 #include <terreate/graphics/shader_module.hpp>
@@ -193,6 +194,26 @@ struct GpuMesh {
   std::optional<ag::MeshBuffers> buffers{};
 };
 
+/// What the application decides when it makes a Scene (nothing here has a default that hides a
+/// decision: the placement is required).
+struct SceneOptions {
+  /// Where the per-draw data lives (`MeshDataPlacement`): REQUIRED, 0 is invalid. `push_full` is
+  /// the simplest; `push_compact` leaves 48 push-constant bytes to the application (the vertex
+  /// shader computes the normal matrix); `uniform` leaves all of them (a dynamic uniform buffer
+  /// holds the per-draw data).
+  rg::MeshDataPlacement placement{};
+  /// `VkPhysicalDeviceLimits::minUniformBufferOffsetAlignment` of the device: the size of a slot of
+  /// the per-draw buffer is rounded up to it (read only for `uniform`).
+  std::uint32_t uniform_offset_alignment = 0;
+  /// `VkPhysicalDeviceLimits::maxPushConstantsSize` of the device (128 is guaranteed).
+  std::uint32_t max_push_constants_size = 128;
+  /// A push-constant range of the APPLICATION's own, added to the pipeline layout next to the
+  /// helper's (for `push_compact`, in a stage the helper's range does not have, and `uniform`;
+  /// `push_full` has no room). The scene writes zeros
+  /// to it before each draw only to show the two coexist; a custom shader would read it.
+  std::optional<vk::PushConstantRange> application_push_range{};
+};
+
 class Scene {
 public:
   Scene(const Scene &) = delete;
@@ -206,15 +227,16 @@ public:
   /// (one per frame in flight). The allocator, the device and the queue must outlive the scene.
   [[nodiscard]] static auto create(graphics::Device &device, const graphics::Allocator &allocator,
                                    graphics::Queue queue, vk::Format color_format,
-                                   vk::Format depth_format, std::uint32_t frame_slots)
-      -> terreate::Result<Scene>;
+                                   vk::Format depth_format, std::uint32_t frame_slots,
+                                   const SceneOptions &options) -> terreate::Result<Scene>;
 
   /// The pipelines depend on the attachment formats only: rebuild them when the format of the
   /// Swapchain (or of the depth image) changes. No frame that uses the old ones may be in flight.
   [[nodiscard]] auto rebuildPipelines(const graphics::Device &device, vk::Format color_format,
                                       vk::Format depth_format) -> terreate::Result<void>;
 
-  /// Sets the time of the animation (the box's turn); the draw order never changes.
+  /// Sets the time of the animation (the box's turn); the draw order never changes. Call it BEFORE
+  /// `updateFrame` of the frame: for the `uniform` placement the per-draw blocks are written there.
   void setTime(float seconds) { items_ = sceneItems(seconds); }
 
   /// The frame uniforms of `view`, the scene's light and its ambient colour.
@@ -248,7 +270,8 @@ private:
       -> terreate::Result<void>;
   [[nodiscard]] auto createPipelineState(graphics::Device &device,
                                          const graphics::Allocator &allocator,
-                                         std::uint32_t frame_slots) -> terreate::Result<void>;
+                                         std::uint32_t frame_slots, const SceneOptions &options)
+      -> terreate::Result<void>;
 
   std::vector<Item> items_{sceneItems(0.0F)};
   std::array<GpuMesh, shape_count> meshes_{};
@@ -264,6 +287,11 @@ private:
   std::optional<graphics::DescriptorPool> descriptor_pool_{};
   std::vector<graphics::Buffer> frame_buffers_{};
   std::vector<graphics::DescriptorSet> frame_sets_{};
+  // The `uniform` placement: one per-draw buffer per frame slot, a slot of `slot_bytes_` per item.
+  std::vector<graphics::Buffer> draw_buffers_{};
+  rg::MeshDataPlacement placement_{};
+  std::uint32_t slot_bytes_ = 0;
+  std::optional<vk::PushConstantRange> application_push_range_{};
   std::array<std::optional<graphics::GraphicsPipeline>, look_count> pipelines_{};
 };
 
@@ -327,11 +355,14 @@ inline auto Scene::uploadMeshes(const graphics::Device &device,
 
 inline auto Scene::createPipelineState(graphics::Device &device,
                                        const graphics::Allocator &allocator,
-                                       std::uint32_t frame_slots) -> terreate::Result<void> {
+                                       std::uint32_t frame_slots, const SceneOptions &options)
+    -> terreate::Result<void> {
+  placement_ = options.placement;
+  application_push_range_ = options.application_push_range;
   const std::array<std::pair<std::optional<graphics::ShaderModule> *, rg::MeshShader>, 5> modules{{
-      {&vertex_unlit_, rg::meshVertexShaderFor(rg::MeshShading::unlit, false)},
-      {&vertex_unlit_color_, rg::meshVertexShaderFor(rg::MeshShading::unlit, true)},
-      {&vertex_lambert_, rg::meshVertexShaderFor(rg::MeshShading::lambert, false)},
+      {&vertex_unlit_, rg::meshVertexShaderFor(rg::MeshShading::unlit, false, placement_)},
+      {&vertex_unlit_color_, rg::meshVertexShaderFor(rg::MeshShading::unlit, true, placement_)},
+      {&vertex_lambert_, rg::meshVertexShaderFor(rg::MeshShading::lambert, false, placement_)},
       {&fragment_unlit_, rg::meshFragmentShaderFor(rg::MeshShading::unlit)},
       {&fragment_lambert_, rg::meshFragmentShaderFor(rg::MeshShading::lambert)},
   }};
@@ -342,14 +373,22 @@ inline auto Scene::createPipelineState(graphics::Device &device,
     slot->emplace(std::move(*module));
   }
 
-  auto set_layout =
-      graphics::createDescriptorSetLayout(device, rg::meshFrameDescriptorSetLayoutDescription());
+  const auto set_layout_description = rg::meshFrameDescriptorSetLayoutDescription(placement_);
+  if (!set_layout_description)
+    return failed(set_layout_description, "describe the descriptor set layout");
+  auto set_layout = graphics::createDescriptorSetLayout(device, *set_layout_description);
   if (!set_layout)
     return failed(set_layout, "the descriptor set layout");
   set_layout_.emplace(std::move(*set_layout));
   const std::array<const graphics::DescriptorSetLayout *, 1> layouts{&*set_layout_};
-  auto pipeline_layout =
-      graphics::createPipelineLayout(device, layouts, rg::meshPipelineLayoutDescription());
+  std::vector<vk::PushConstantRange> application_ranges;
+  if (options.application_push_range)
+    application_ranges.push_back(*options.application_push_range);
+  const auto layout_description = rg::meshPipelineLayoutDescription(
+      placement_, application_ranges, options.max_push_constants_size);
+  if (!layout_description)
+    return failed(layout_description, "describe the pipeline layout");
+  auto pipeline_layout = graphics::createPipelineLayout(device, layouts, *layout_description);
   if (!pipeline_layout)
     return failed(pipeline_layout, "the pipeline layout");
   pipeline_layout_.emplace(std::move(*pipeline_layout));
@@ -362,11 +401,31 @@ inline auto Scene::createPipelineState(graphics::Device &device,
   if (!pool)
     return failed(pool, "the descriptor pool");
   descriptor_pool_.emplace(std::move(*pool));
+  // The `uniform` placement: one slot per item, the size of a slot rounded up to the device's
+  // minUniformBufferOffsetAlignment.
+  graphics::BufferDescription draw_description;
+  if (placement_ == rg::MeshDataPlacement::uniform) {
+    const auto slot_bytes = rg::meshDrawUniformSlotBytes(options.uniform_offset_alignment);
+    if (!slot_bytes)
+      return failed(slot_bytes, "the size of a per-draw slot");
+    slot_bytes_ = *slot_bytes;
+    const auto description = rg::meshDrawUniformBufferDescription(
+        static_cast<std::uint32_t>(items_.size()), slot_bytes_);
+    if (!description)
+      return failed(description, "describe the per-draw uniform buffer");
+    draw_description = *description;
+  }
   for (std::uint32_t slot = 0; slot < frame_slots; ++slot) {
     auto buffer = graphics::createBuffer(allocator, rg::meshFrameBufferDescription());
     if (!buffer)
       return failed(buffer, "a frame uniform buffer");
     frame_buffers_.push_back(std::move(*buffer));
+    if (placement_ == rg::MeshDataPlacement::uniform) {
+      auto draw_buffer = graphics::createBuffer(allocator, draw_description);
+      if (!draw_buffer)
+        return failed(draw_buffer, "a per-draw uniform buffer");
+      draw_buffers_.push_back(std::move(*draw_buffer));
+    }
     auto set = descriptor_pool_->allocate(*set_layout_);
     if (!set)
       return failed(set, "a frame descriptor set");
@@ -375,6 +434,12 @@ inline auto Scene::createPipelineState(graphics::Device &device,
                                                            frame_buffers_.back());
         !written)
       return failed(written, "write a frame descriptor set");
+    if (placement_ == rg::MeshDataPlacement::uniform) {
+      if (const auto written = rg::updateMeshDrawDescriptor(
+              device, *set_layout_, frame_sets_.back(), draw_buffers_.back());
+          !written)
+        return failed(written, "write a per-draw descriptor");
+    }
   }
   return {};
 }
@@ -406,6 +471,7 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
   std::array<std::optional<graphics::GraphicsPipeline>, look_count> made{};
   for (const Wanted &entry : wanted) {
     rg::MeshPipelineRequest request;
+    request.placement = placement_;
     request.shading = entry.shading;
     request.vertex_color = entry.vertex_color;
     request.color_format = color_format;
@@ -429,14 +495,15 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
 
 inline auto Scene::create(graphics::Device &device, const graphics::Allocator &allocator,
                           graphics::Queue queue, vk::Format color_format, vk::Format depth_format,
-                          std::uint32_t frame_slots) -> terreate::Result<Scene> {
+                          std::uint32_t frame_slots, const SceneOptions &options)
+    -> terreate::Result<Scene> {
   if (frame_slots == 0)
     return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
                                            "Scene::create", "frame_slots is 0"));
   Scene scene;
   if (auto uploaded = scene.uploadMeshes(device, allocator, queue); !uploaded)
     return std::unexpected(uploaded.error());
-  if (auto state = scene.createPipelineState(device, allocator, frame_slots); !state)
+  if (auto state = scene.createPipelineState(device, allocator, frame_slots, options); !state)
     return std::unexpected(state.error());
   if (auto pipelines = scene.rebuildPipelines(device, color_format, depth_format); !pipelines)
     return std::unexpected(pipelines.error());
@@ -451,7 +518,21 @@ inline auto Scene::updateFrame(std::uint32_t slot, const rendering::View &view)
   const auto uniforms = frameUniforms(view);
   if (!uniforms)
     return std::unexpected(uniforms.error());
-  return rg::writeMeshFrameUniforms(frame_buffers_[slot], *uniforms);
+  if (const auto written = rg::writeMeshFrameUniforms(frame_buffers_[slot], *uniforms); !written)
+    return written;
+  if (placement_ != rg::MeshDataPlacement::uniform)
+    return {};
+  // The `uniform` placement: every item's block into its own slot of this frame slot's buffer.
+  for (std::size_t i = 0; i < items_.size(); ++i) {
+    const auto block = rg::meshPushConstants(items_[i].transform, items_[i].base_color);
+    if (!block)
+      return failed(block, "the draw block of an item");
+    if (const auto written = rg::writeMeshDrawUniforms(
+            draw_buffers_[slot], static_cast<std::uint32_t>(i), slot_bytes_, *block);
+        !written)
+      return written;
+  }
+  return {};
 }
 
 inline auto Scene::recordDraws(const graphics::Device &device,
@@ -461,19 +542,40 @@ inline auto Scene::recordDraws(const graphics::Device &device,
   if (slot >= frame_sets_.size())
     return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
                                            "Scene::recordDraws", "no such frame slot"));
-  for (const Item &item : items_) {
+  for (std::size_t index = 0; index < items_.size(); ++index) {
+    const Item &item = items_[index];
     const GpuMesh &mesh = meshes_[static_cast<std::size_t>(item.shape)];
-    const auto constants = rg::meshPushConstants(item.transform, item.base_color);
-    if (!constants)
-      return failed(constants, "the push constants of an item");
     rg::MeshDrawParams params;
+    params.placement = placement_;
+    if (placement_ == rg::MeshDataPlacement::push_full) {
+      const auto constants = rg::meshPushConstants(item.transform, item.base_color);
+      if (!constants)
+        return failed(constants, "the push constants of an item");
+      params.constants = *constants;
+    } else if (placement_ == rg::MeshDataPlacement::push_compact) {
+      const auto constants = rg::meshCompactPushConstants(item.transform, item.base_color);
+      if (!constants)
+        return failed(constants, "the compact push constants of an item");
+      params.compact_constants = *constants;
+    } else {
+      params.draw_uniform_buffer = &draw_buffers_[slot];
+      params.draw_uniform_offset = static_cast<std::uint32_t>(index * slot_bytes_);
+    }
+    if (application_push_range_) {
+      // The application's own push constants, next to the helper's range: here zeros.
+      const std::vector<std::byte> own(application_push_range_->size);
+      if (const auto pushed = graphics::recordPushConstants(device, command, *pipeline_layout_,
+                                                            application_push_range_->stageFlags,
+                                                            application_push_range_->offset, own);
+          !pushed)
+        return failed(pushed, "the application's push constants");
+    }
     params.pipeline = &*pipelines_[static_cast<std::size_t>(item.look)];
     params.layout = &*pipeline_layout_;
     params.frame_set = &frame_sets_[slot];
     params.mesh = &mesh.info;
     params.vertex_buffer = &mesh.buffers->vertex;
     params.index_buffer = mesh.buffers->index ? &*mesh.buffers->index : nullptr;
-    params.constants = *constants;
     if (const auto drawn = rg::recordMeshDraw(device, command, scope, params); !drawn)
       return failed(drawn, "recordMeshDraw");
   }

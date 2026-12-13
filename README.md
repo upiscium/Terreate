@@ -348,7 +348,7 @@ the application owns the hierarchy. Its option, `TERREATE_BUILD_INTEGRATION_ASSE
 `find_package(Terreate REQUIRED COMPONENTS IntegrationAssetRendering)`, which imports Asset, Rendering, Geometry and Core.
 
 The Rendering-Graphics Integration (#287 part 1), `Terreate::IntegrationRenderingGraphics`, draws meshes with Rendering's values through
-Graphics: the unlit and Lambert mesh shader presets (offline SPIR-V with a drift check), the per-draw push constants (128 bytes) and the
+Graphics: the unlit and Lambert mesh shader presets (offline SPIR-V with a drift check), the per-draw data in push constants (128 or, compact, 80 bytes) or a dynamic-offset uniform buffer, as the application chooses, and the
 per-frame uniform (112 bytes), pipeline and descriptor descriptions that fit them, and one validated draw recorder (see
 [Rendering-Graphics Integration](docs/architecture/rendering_graphics.md)). It links exactly Rendering and Graphics (Geometry, Core and
 Vulkan come through them) and needs no Asset. Its option, `TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS`, is on by default only when both

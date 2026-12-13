@@ -39,10 +39,38 @@
 /// false` location 3 is not declared in the shader and is ignored even if the mesh has it.
 namespace terreate::integration::rendering_graphics {
 
-/// The SPIR-V blobs: four vertex shaders (one source, the normal and the colour attribute each
-/// switched by a macro) and one fragment shader per preset. A separate blob per variant (not
-/// specialization constants) keeps every shader free of branches and every pipeline a plain
-/// `graphics::createGraphicsPipeline` of two modules.
+/// Where the per-draw data (the model matrix, the normal matrix and the base colour) lives. The
+/// application chooses: there is NO default and the value 0 is invalid. The choice selects the
+/// vertex shader variant, the descriptor set layout and the push-constant range, and
+/// `recordMeshDraw` checks that the layout matches. The fragment shaders do not depend on it.
+///
+/// | placement | per-draw data | push constants used | free for the application |
+/// | --- | --- | --- | --- |
+/// | `push_full` | model, normal matrix, base colour (128 bytes) | bytes 0 to 128 | none |
+/// | `push_compact` | model, base colour (80 bytes); the vertex shader derives the normal matrix |
+/// bytes 0 to 80 | bytes 80 to the device limit (48 of the guaranteed 128) | | `uniform` | the 128
+/// bytes of `push_full` in a uniform buffer with a DYNAMIC offset | none | the whole range |
+enum class MeshDataPlacement : std::uint8_t {
+  /// All per-draw data in push constants: `MeshPushConstants`, 128 bytes, stages vertex and
+  /// fragment. The cheapest per draw, and it leaves no push-constant space.
+  push_full = 1,
+  /// Model matrix and base colour in push constants (`MeshCompactPushConstants`, 80 bytes, vertex
+  /// stage); the vertex shader computes the normal matrix as the inverse transpose of the model's
+  /// upper 3x3 for EVERY VERTEX of a lambert draw (a 3x3 inverse per vertex: a measurable cost on
+  /// meshes with many vertices; the unlit presets do not compute it). The result can differ from
+  /// the CPU `rendering::normalMatrix` in the last bits, and a singular model gives a non-finite
+  /// normal instead of an error.
+  push_compact,
+  /// All per-draw data in a uniform buffer (`MeshDrawUniforms`) bound with a dynamic offset, one
+  /// aligned slot per draw (`meshDrawUniformSlotBytes`); no push constants are used.
+  uniform,
+};
+
+/// The SPIR-V blobs: twelve vertex shaders (one source; the normal and the colour attribute and the
+/// placement of the per-draw data each switched by a macro) and one fragment shader per preset.
+/// A separate blob per variant (not specialization constants) keeps every shader free of branches
+/// and every pipeline a plain `graphics::createGraphicsPipeline` of two modules. The names without
+/// a suffix are the `push_full` placement.
 enum class MeshShader : std::uint8_t {
   /// position only; outputs the base colour.
   vertex_unlit,
@@ -56,6 +84,16 @@ enum class MeshShader : std::uint8_t {
   fragment_unlit,
   /// the colour lit by the directional light and the ambient term (reads the frame uniforms).
   fragment_lambert,
+  /// The four vertex shaders above for `MeshDataPlacement::push_compact`.
+  vertex_unlit_compact,
+  vertex_unlit_color_compact,
+  vertex_lambert_compact,
+  vertex_lambert_color_compact,
+  /// The four vertex shaders above for `MeshDataPlacement::uniform`.
+  vertex_unlit_uniform,
+  vertex_unlit_color_uniform,
+  vertex_lambert_uniform,
+  vertex_lambert_color_uniform,
 };
 
 /// The two presets.
@@ -83,9 +121,28 @@ inline constexpr const char *mesh_shader_entry_point = "main";
 
 /// The vertex shader of a preset: `unlit` reads position (and colour with `vertex_color`),
 /// `lambert` reads position and normal (and colour with `vertex_color`).
-[[nodiscard]] constexpr auto meshVertexShaderFor(MeshShading shading, bool vertex_color) noexcept
+/// `placement` selects the variant that reads the per-draw data from where the application put it;
+/// a value that is not an enumerator gives the `push_full` shader (the pipeline and layout
+/// descriptions refuse it, so a draw never gets that far).
+[[nodiscard]] constexpr auto meshVertexShaderFor(MeshShading shading, bool vertex_color,
+                                                 MeshDataPlacement placement) noexcept
     -> MeshShader {
-  if (shading == MeshShading::lambert)
+  const bool lambert = shading == MeshShading::lambert;
+  switch (placement) {
+  case MeshDataPlacement::push_compact:
+    if (lambert)
+      return vertex_color ? MeshShader::vertex_lambert_color_compact
+                          : MeshShader::vertex_lambert_compact;
+    return vertex_color ? MeshShader::vertex_unlit_color_compact : MeshShader::vertex_unlit_compact;
+  case MeshDataPlacement::uniform:
+    if (lambert)
+      return vertex_color ? MeshShader::vertex_lambert_color_uniform
+                          : MeshShader::vertex_lambert_uniform;
+    return vertex_color ? MeshShader::vertex_unlit_color_uniform : MeshShader::vertex_unlit_uniform;
+  case MeshDataPlacement::push_full:
+    break;
+  }
+  if (lambert)
     return vertex_color ? MeshShader::vertex_lambert_color : MeshShader::vertex_lambert;
   return vertex_color ? MeshShader::vertex_unlit_color : MeshShader::vertex_unlit;
 }
@@ -110,9 +167,10 @@ inline constexpr const char *mesh_shader_entry_point = "main";
 /// All members are 16-byte multiples at 16-byte offsets, so the std430-like push-constant layout
 /// has no padding other than the explicit `w` of each normal column: 0, 64, 80, 96, 112, total
 /// 128 bytes, which is EXACTLY the 128 bytes every device guarantees as `maxPushConstantsSize`
-/// (model 64 + normal matrix 48 + base colour 16): a pipeline layout built from
-/// `meshPushConstantRanges` leaves no push-constant space for the application's own ranges (see
-/// docs/architecture/rendering_graphics.md: instance data belongs in a later vertex binding).
+/// (model 64 + normal matrix 48 + base colour 16): in the `push_full` placement a pipeline layout
+/// leaves no push-constant space for the application's own ranges; choose `push_compact` (48 bytes
+/// free) or `uniform` (all free) when the application needs push constants of its own (see
+/// `MeshDataPlacement`).
 /// Build it with `meshPushConstants`.
 struct MeshPushConstants {
   /// The model matrix, column-major (`geometry::Mat4`): world = model * local.
@@ -155,6 +213,75 @@ inline constexpr std::uint32_t mesh_push_constant_bytes = sizeof(MeshPushConstan
 [[nodiscard]] auto meshPushConstants(const rendering::Transform &model,
                                      const std::array<float, 4> &base_color)
     -> terreate::Result<MeshPushConstants>;
+
+// ---- The other placements of the per-draw data ------------------------------------------------
+
+/// The push-constant block of `MeshDataPlacement::push_compact` (stage vertex, offset 0), the
+/// layout of the GLSL block `{ mat4 model; vec4 base_color; }`: the model matrix at 0 and the base
+/// colour at 64, 80 bytes. The bytes from 80 to the device's `maxPushConstantsSize` (48 of the
+/// guaranteed 128) are the application's. There is no normal matrix: the vertex shader computes it.
+/// Build it with `meshCompactPushConstants`.
+struct MeshCompactPushConstants {
+  /// The model matrix, column-major: world = model * local.
+  std::array<float, 16> model{};
+  /// The base colour: linear RGBA, straight alpha.
+  std::array<float, 4> base_color{1.0F, 1.0F, 1.0F, 1.0F};
+};
+
+static_assert(sizeof(MeshCompactPushConstants) == 80, "MeshCompactPushConstants is 80 bytes");
+static_assert(offsetof(MeshCompactPushConstants, model) == 0);
+static_assert(offsetof(MeshCompactPushConstants, base_color) == 64);
+static_assert(std::is_trivially_copyable_v<MeshCompactPushConstants>);
+static_assert(std::is_standard_layout_v<MeshCompactPushConstants>);
+
+/// The size of `MeshCompactPushConstants` in bytes.
+inline constexpr std::uint32_t mesh_compact_push_constant_bytes = sizeof(MeshCompactPushConstants);
+
+/// The compact push constants of one draw. Only finiteness is checked (`non_finite_input` for a NaN
+/// or infinity in `model` or `base_color`): the normal matrix is computed on the GPU, so a singular
+/// model is not an error here.
+[[nodiscard]] auto meshCompactPushConstants(const geometry::Mat4 &model,
+                                            const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshCompactPushConstants>;
+
+/// The same for a `rendering::Transform` (`rendering::validate` first, error unchanged).
+[[nodiscard]] auto meshCompactPushConstants(const rendering::Transform &model,
+                                            const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshCompactPushConstants>;
+
+/// The per-draw uniform block of `MeshDataPlacement::uniform` (set 0, binding 1, std140, stage
+/// vertex, bound with a dynamic offset), the layout of the GLSL block
+/// `{ mat4 model; vec4 normal_column0; vec4 normal_column1; vec4 normal_column2; vec4 base_color;
+/// }`. std140 gives the offsets 0, 64, 80, 96, 112 and the size 128, the same bytes as
+/// `MeshPushConstants`, so one builder (`meshPushConstants`) fills both.
+using MeshDrawUniforms = MeshPushConstants;
+
+/// The size of `MeshDrawUniforms` in bytes (the range of the descriptor of binding 1).
+inline constexpr std::uint32_t mesh_draw_uniform_bytes = sizeof(MeshDrawUniforms);
+
+/// The distance in bytes between two slots of the per-draw uniform buffer:
+/// `mesh_draw_uniform_bytes` rounded up to `min_uniform_buffer_offset_alignment`, the device limit
+/// `VkPhysicalDeviceLimits::minUniformBufferOffsetAlignment` (the dynamic offset of every draw must
+/// be a multiple of it, so a slot may not start anywhere else). `invalid_request`-like input is
+/// refused with `MeshDrawError::invalid_request`: an alignment of 0 or one that is not a power of
+/// two. The slot of draw `i` starts at the offset `i * slot_bytes`.
+[[nodiscard]] auto meshDrawUniformSlotBytes(std::uint32_t min_uniform_buffer_offset_alignment)
+    -> terreate::Result<std::uint32_t>;
+
+/// The bytes of the per-draw uniform buffer for `slot_count` slots (`slot_count * slot_bytes`,
+/// the last slot needs only `mesh_draw_uniform_bytes` but the whole slot is counted); an error for
+/// a zero count, a zero slot size or an overflow (`MeshDrawError::invalid_request`).
+[[nodiscard]] auto meshDrawUniformBufferBytes(std::uint32_t slot_count, std::uint32_t slot_bytes)
+    -> terreate::Result<std::uint64_t>;
+
+/// Copies `draw` into the slot `slot_index` of `storage` (the mapped memory of the per-draw buffer,
+/// or any byte range of `slot_count * slot_bytes`): at the offset `slot_index * slot_bytes`, the
+/// `mesh_draw_uniform_bytes` bytes of the block; the padding up to the next slot is not written.
+/// `MeshDrawError::buffer_range_out_of_bounds` when the slot does not lie inside `storage`, or
+/// `slot_bytes` is smaller than a block.
+[[nodiscard]] auto packMeshDrawUniformSlot(std::span<std::byte> storage, std::uint32_t slot_index,
+                                           std::uint32_t slot_bytes, const MeshDrawUniforms &draw)
+    -> terreate::Result<void>;
 
 // ---- The uniform block of one frame ---------------------------------------------------------
 

@@ -30,7 +30,9 @@
 //   - glfwSetWindowSize on Window::nativeHandle (scripted resize only).
 // The image layout transitions use imageBarrier and recordBarriers. The mesh draws themselves need
 // none of them: the meshes are uploaded before the frame loop, and the frame uniforms are written
-// by the host before the submission.
+// by the host before the submission. The per-draw data lives in push constants (`push_compact`,
+// 80 bytes, leaving 48 bytes free); the other two placements, `push_full` and `uniform`, are
+// selected in SceneOptions and drawn by the CTest example.mesh_scene.
 //
 // Modes: no arguments runs until the window is closed. For tests:
 //   --frames N            present N frames, then exit
@@ -89,6 +91,7 @@ namespace graphics = terreate::graphics;
 namespace platform = terreate::platform;
 namespace integration = terreate::integration::platform_graphics;
 namespace me = mesh_example;
+namespace rg = terreate::integration::rendering_graphics;
 
 struct Options {
   bool require_validation = false;
@@ -427,8 +430,19 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
 
   // ---- The mesh scene: meshes uploaded, pipelines for the formats, one uniform buffer per slot
   // ----
-  auto scene =
-      me::Scene::create(*device, *allocator, queue, pipeline_format, depth_format, frame_slots);
+  // The application chooses where the per-draw data lives. This example uses `push_compact`: the
+  // model matrix and the base colour in 80 bytes of push constants, so that 48 bytes of the
+  // guaranteed 128 stay free for the application (the vertex shader derives the normal matrix).
+  // `push_full` (all 128 bytes, no per-vertex normal matrix) and `uniform` (a dynamic uniform
+  // buffer, no push constants at all) are the other two; see MeshDataPlacement.
+  me::SceneOptions scene_options;
+  scene_options.placement = rg::MeshDataPlacement::push_compact;
+  const auto &limits = chosen->capabilities().properties.limits;
+  scene_options.max_push_constants_size = limits.maxPushConstantsSize;
+  scene_options.uniform_offset_alignment =
+      static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment);
+  auto scene = me::Scene::create(*device, *allocator, queue, pipeline_format, depth_format,
+                                 frame_slots, scene_options);
   if (!scene)
     return fail("create the mesh scene", scene);
   std::printf("example.mesh: color-format=%s depth-format=%s items=%zu\n",

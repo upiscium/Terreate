@@ -2,6 +2,7 @@
 #define TERREATE_INTEGRATION_RENDERING_GRAPHICS_MESH_DRAW_HPP
 
 #include <cstdint>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -31,7 +32,8 @@
 /// 1. The mesh as buffers and a `graphics::MeshDrawInfo` (for the CPU `asset::MeshData` that is
 ///    `asset_graphics::uploadMeshBlocking` or `submitMeshUpload`, then `meshDrawInfo(plan)`; any
 ///    other source of a vertex buffer works as well).
-/// 2. `createMeshShaderModule` for `meshVertexShaderFor(...)` and `meshFragmentShaderFor(...)`.
+/// 2. Choose where the per-draw data lives (`MeshDataPlacement`, no default), then
+///    `createMeshShaderModule` for `meshVertexShaderFor(...)` and `meshFragmentShaderFor(...)`.
 /// 3. `meshFrameDescriptorSetLayoutDescription` -> `graphics::createDescriptorSetLayout`, and
 ///    `meshPipelineLayoutDescription` -> `graphics::createPipelineLayout` with that set layout.
 /// 4. `meshPipelineDescription(info, request)` (edit it if needed) ->
@@ -81,6 +83,9 @@ enum class MeshDrawError : std::uint8_t {
   /// The pipeline layout is not the one of `meshPipelineLayoutDescription` with the set layout of
   /// `meshFrameDescriptorSetLayoutDescription` as set 0.
   layout_mismatch,
+  /// An application push-constant range is empty, misaligned, beyond the device limit, or overlaps
+  /// the helper's range or another range of the same stages.
+  invalid_push_range,
 };
 
 [[nodiscard]] auto mesh_draw_error_category() noexcept -> const std::error_category &;
@@ -98,20 +103,60 @@ enum class MeshDrawError : std::uint8_t {
 
 /// The binding of the frame uniforms in the descriptor set: set 0, binding 0.
 inline constexpr std::uint32_t mesh_frame_descriptor_binding = 0;
+/// The binding of the per-draw uniform block (`MeshDataPlacement::uniform` only): set 0, binding 1,
+/// a DYNAMIC uniform buffer.
+inline constexpr std::uint32_t mesh_draw_descriptor_binding = 1;
 
-/// The descriptor set layout of the mesh shaders: ONE binding (`mesh_frame_descriptor_binding`), a
-/// uniform buffer, count 1, stages vertex and fragment. Plain data: edit it before
-/// `graphics::createDescriptorSetLayout` if needed.
-[[nodiscard]] auto meshFrameDescriptorSetLayoutDescription()
-    -> graphics::DescriptorSetLayoutDescription;
+/// The descriptor set layout of the mesh shaders for `placement`: binding 0
+/// (`mesh_frame_descriptor_binding`), a uniform buffer, count 1, stages vertex and fragment; for
+/// `uniform` also binding 1 (`mesh_draw_descriptor_binding`), a dynamic uniform buffer, count 1,
+/// vertex stage. Plain data: edit it before `graphics::createDescriptorSetLayout` if needed.
+/// `invalid_request` for a `placement` that is not an enumerator (the value 0 is invalid).
+[[nodiscard]] auto meshFrameDescriptorSetLayoutDescription(MeshDataPlacement placement)
+    -> terreate::Result<graphics::DescriptorSetLayoutDescription>;
 
-/// The push-constant ranges of the mesh shaders: ONE range, stages vertex and fragment, offset 0,
-/// `mesh_push_constant_bytes` (128) bytes: the `MeshPushConstants` struct.
-[[nodiscard]] auto meshPushConstantRanges() -> std::vector<vk::PushConstantRange>;
+/// The push-constant range the mesh shaders of `placement` read: `push_full` ONE range, stages
+/// vertex and fragment, offset 0, `mesh_push_constant_bytes` (128) bytes; `push_compact` ONE range,
+/// stage vertex, offset 0, `mesh_compact_push_constant_bytes` (80) bytes; `uniform` none (an empty
+/// vector). `invalid_request` for a `placement` that is not an enumerator.
+[[nodiscard]] auto meshPushConstantRanges(MeshDataPlacement placement)
+    -> terreate::Result<std::vector<vk::PushConstantRange>>;
 
-/// `graphics::PipelineLayoutDescription` holding `meshPushConstantRanges()`. The set layout is
-/// passed to `graphics::createPipelineLayout` separately, as for every pipeline layout.
-[[nodiscard]] auto meshPipelineLayoutDescription() -> graphics::PipelineLayoutDescription;
+/// The bytes of the push-constant range that the helper does not use and the application may:
+/// `[offset, offset + size)`.
+struct MeshPushConstantSpace {
+  std::uint32_t offset = 0;
+  std::uint32_t size = 0;
+};
+
+/// What is left of the device's push-constant budget for `placement`: `push_full` nothing (offset
+/// 128, size 0), `push_compact` the bytes from 80 to `max_push_constants_size`, `uniform` all of
+/// it. `max_push_constants_size` is `VkPhysicalDeviceLimits::maxPushConstantsSize` (at least 128 on
+/// every device; pass 128 when in doubt). `invalid_request` for a `placement` that is not an
+/// enumerator.
+[[nodiscard]] auto meshFreePushConstantSpace(MeshDataPlacement placement,
+                                             std::uint32_t max_push_constants_size = 128)
+    -> terreate::Result<MeshPushConstantSpace>;
+
+/// `graphics::PipelineLayoutDescription` holding `meshPushConstantRanges(placement)` followed by
+/// the application's own ranges `application_ranges`. The set layout is passed to
+/// `graphics::createPipelineLayout` separately, as for every pipeline layout.
+///
+/// The application's ranges are checked: a non-empty stage mask, a size above 0 and a multiple of
+/// 4, an offset that is a multiple of 4, `offset + size <= max_push_constants_size`, no byte shared
+/// with the helper's range (whatever the stages), and no stage in common with the helper's range
+/// or with another application range (Vulkan allows ONE push-constant range per stage, so for
+/// `push_compact`, whose range has the vertex stage, an application range may name the fragment
+/// stage but not the vertex stage). `push_full` takes no application range at all (it uses both
+/// stages and all 128 bytes), and the helper's own range must fit the limit.
+/// `MeshDrawError::invalid_push_range` otherwise; `invalid_request` for a `placement` that is not
+/// an enumerator. `max_push_constants_size` is the device limit (128 when in doubt, which every
+/// device guarantees).
+[[nodiscard]] auto
+meshPipelineLayoutDescription(MeshDataPlacement placement,
+                              std::span<const vk::PushConstantRange> application_ranges = {},
+                              std::uint32_t max_push_constants_size = 128)
+    -> terreate::Result<graphics::PipelineLayoutDescription>;
 
 /// How a pipeline writes colour and depth.
 enum class MeshBlend : std::uint8_t {
@@ -134,6 +179,10 @@ enum class MeshBlend : std::uint8_t {
 /// What `meshPipelineDescription` needs from the application. The colour format has no default: a
 /// request with an undefined one is refused.
 struct MeshPipelineRequest {
+  /// Where the per-draw data lives: selects nothing in the description itself, but is required and
+  /// checked so that the application states it once for the shaders, the layouts and the recorder
+  /// (`meshVertexShaderFor(shading, vertex_color, placement)`). No default: 0 is invalid.
+  MeshDataPlacement placement{};
   /// The preset. `lambert` needs the mesh's normal (location 1).
   MeshShading shading = MeshShading::unlit;
   /// Whether the shader reads the mesh's colour (location 3) and multiplies it into the base
@@ -214,6 +263,40 @@ struct MeshPipelineRequest {
                                           const MeshFrameUniforms &uniforms)
     -> terreate::Result<void>;
 
+// ---- The per-draw uniform buffer (MeshDataPlacement::uniform) -------------------------------
+
+/// The description of the buffer for `slot_count` per-draw slots of `slot_bytes` each
+/// (`meshDrawUniformSlotBytes`): size `slot_count * slot_bytes`, usage `eUniformBuffer`,
+/// host-writable memory. One buffer per frame in flight, like the frame buffer. Errors:
+/// `invalid_request` (see `meshDrawUniformBufferBytes`).
+[[nodiscard]] auto meshDrawUniformBufferDescription(std::uint32_t slot_count,
+                                                    std::uint32_t slot_bytes)
+    -> terreate::Result<graphics::BufferDescription>;
+
+/// The descriptor write of the per-draw uniform buffer: a DYNAMIC uniform buffer at binding
+/// `mesh_draw_descriptor_binding`, offset 0, range `mesh_draw_uniform_bytes` (one block; the
+/// dynamic offset of each draw moves it by whole slots). The buffer is borrowed and must outlive
+/// `graphics::updateDescriptorSet`.
+[[nodiscard]] auto meshDrawDescriptorWrite(const graphics::Buffer &buffer)
+    -> graphics::DescriptorWriteDescription;
+
+/// Writes binding 1 of `set` (made from the `uniform` layout) for `buffer`: one
+/// `graphics::updateDescriptorSet` with `meshDrawDescriptorWrite(buffer)`. Like
+/// `updateMeshFrameDescriptor`, which writes binding 0 of the same set.
+[[nodiscard]] auto updateMeshDrawDescriptor(const graphics::Device &device,
+                                            const graphics::DescriptorSetLayout &layout,
+                                            const graphics::DescriptorSet &set,
+                                            const graphics::Buffer &buffer)
+    -> terreate::Result<void>;
+
+/// Copies `draw` into slot `slot_index` of `buffer` (offset `slot_index * slot_bytes`) through its
+/// host mapping and flushes that range, with the mapping rules of `writeMeshFrameUniforms`. The GPU
+/// must not be reading the buffer. Errors: `buffer_range_out_of_bounds`, `null_resource` and the
+/// `graphics::BufferError` values of `map` and `flush` unchanged.
+[[nodiscard]] auto writeMeshDrawUniforms(graphics::Buffer &buffer, std::uint32_t slot_index,
+                                         std::uint32_t slot_bytes, const MeshDrawUniforms &draw)
+    -> terreate::Result<void>;
+
 // ---- The draw
 // -------------------------------------------------------------------------------------
 
@@ -224,8 +307,9 @@ struct MeshDrawParams {
   /// A pipeline made from `meshPipelineDescription(*mesh, ...)` (its vertex input and topology
   /// must be the mesh's).
   const graphics::GraphicsPipeline *pipeline = nullptr;
-  /// The pipeline layout the pipeline was created with: set 0 = the frame set layout, the push
-  /// constant range of `meshPushConstantRanges`.
+  /// The pipeline layout the pipeline was created with (`meshPipelineLayoutDescription(placement,
+  /// ...)`): set 0 = the set layout of the placement, and the helper's push-constant range (none
+  /// for `uniform`); the application's own ranges may be added.
   const graphics::PipelineLayout *layout = nullptr;
   /// The set written by `updateMeshFrameDescriptor` for this frame's uniform buffer.
   const graphics::DescriptorSet *frame_set = nullptr;
@@ -240,16 +324,31 @@ struct MeshDrawParams {
   const graphics::Buffer *index_buffer = nullptr;
   /// Byte offset of the first index in `index_buffer`; a multiple of the index size.
   vk::DeviceSize index_offset = 0;
-  /// The push constants of this draw (`meshPushConstants`).
+  /// Where the per-draw data lives: the placement the shaders, the layouts and the request were
+  /// made for. REQUIRED: 0 is invalid (`invalid_request`). `validateMeshDraw` checks that the
+  /// layout fits it (`layout_mismatch`); it cannot see which shaders a pipeline has.
+  MeshDataPlacement placement{};
+  /// `push_full`: the push constants of this draw (`meshPushConstants`).
   MeshPushConstants constants{};
+  /// `push_compact`: the push constants of this draw (`meshCompactPushConstants`).
+  MeshCompactPushConstants compact_constants{};
+  /// `uniform`: the per-draw uniform buffer the set's binding 1 was written for
+  /// (`updateMeshDrawDescriptor`), borrowed to check the range (`eUniformBuffer` usage).
+  const graphics::Buffer *draw_uniform_buffer = nullptr;
+  /// `uniform`: the dynamic offset of this draw's slot (`slot_index * slot_bytes`): a multiple of
+  /// the device's `minUniformBufferOffsetAlignment` (Graphics checks that) and of 16, with
+  /// `mesh_draw_uniform_bytes` bytes inside `draw_uniform_buffer`.
+  std::uint32_t draw_uniform_offset = 0;
 };
 
 /// Pure CPU validation of `params`, with no device: every pointer non-null and valid
 /// (`null_resource`), the mesh info consistent (`invalid_mesh_info`, `unsupported_topology`), the
 /// buffers (`buffer_usage`, `buffer_range_out_of_bounds`, `index_buffer_mismatch`), the pipeline's
 /// effective vertex input and topology equal to the mesh's (`pipeline_vertex_input_mismatch`) and
-/// the layout (`layout_mismatch`). The push constants are not inspected (any 128 bytes are
-/// legal). `recordMeshDraw` runs it first.
+/// the layout for the placement (`layout_mismatch`: the helper's range among the push-constant
+/// ranges, and for `uniform` binding 1 a dynamic uniform buffer), and for `uniform` the per-draw
+/// buffer and offset (`buffer_usage`, `buffer_range_out_of_bounds`). The push-constant values are
+/// not inspected (any bytes are legal). `recordMeshDraw` runs it first.
 [[nodiscard]] auto validateMeshDraw(const MeshDrawParams &params) -> terreate::Result<void>;
 
 /// Records the draw of ONE instance of the mesh into `command`, inside `scope` (the application's
@@ -258,8 +357,13 @@ struct MeshDrawParams {
 /// order, and nothing else:
 ///
 /// 1. `graphics::recordBindPipeline` (graphics bind point),
-/// 2. `graphics::recordBindDescriptorSets` (set 0 = the frame set),
-/// 3. `graphics::recordPushConstants` (`MeshPushConstants`, stages vertex and fragment, offset 0),
+/// 2. `graphics::recordBindDescriptorSets` (set 0 = the frame set; for `uniform` with the one
+/// dynamic
+///    offset `draw_uniform_offset`),
+/// 3. `graphics::recordPushConstants` (`push_full`: `MeshPushConstants`, stages vertex and
+/// fragment,
+///    offset 0; `push_compact`: `MeshCompactPushConstants`, stage vertex, offset 0; `uniform`:
+///    none),
 /// 4. `graphics::recordBindVertexBuffers` (the mesh's binding, `vertex_offset`),
 /// 5. for an indexed mesh `graphics::recordBindIndexBuffer` (`index_offset`, `mesh->index_type`)
 ///    and `graphics::recordDrawIndexed` (`index_count`, 1 instance, first index 0, vertex offset 0,

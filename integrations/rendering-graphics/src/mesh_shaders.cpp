@@ -1,6 +1,9 @@
 #include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
 
+#include <terreate/integration/rendering_graphics/mesh_draw.hpp>
+
 #include <cmath>
+#include <cstring>
 #include <new>
 #include <string>
 #include <utility>
@@ -16,6 +19,14 @@ terreate::Error fail(rendering::RenderingError error, const char *operation,
     return terreate::Error{rendering::make_error_code(error), operation, detail};
   } catch (const std::bad_alloc &) {
     return terreate::Error{rendering::make_error_code(error)};
+  }
+}
+
+terreate::Error fail(MeshDrawError error, const char *operation, const std::string &detail) {
+  try {
+    return terreate::Error{make_error_code(error), operation, detail};
+  } catch (const std::bad_alloc &) {
+    return terreate::Error{make_error_code(error)};
   }
 }
 
@@ -51,6 +62,62 @@ auto meshPushConstants(const rendering::Transform &model, const std::array<float
   if (const auto valid = rendering::validate(model); !valid)
     return std::unexpected(valid.error());
   return meshPushConstants(rendering::toMatrix(model), base_color);
+}
+
+auto meshCompactPushConstants(const geometry::Mat4 &model, const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshCompactPushConstants> {
+  constexpr const char *operation = "meshCompactPushConstants";
+  if (!geometry::isFinite(model))
+    return std::unexpected(fail(rendering::RenderingError::non_finite_input, operation,
+                                "model has a NaN or infinity"));
+  for (const float component : base_color) {
+    if (!std::isfinite(component))
+      return std::unexpected(fail(rendering::RenderingError::non_finite_input, operation,
+                                  "base_color has a NaN or infinity"));
+  }
+  MeshCompactPushConstants constants;
+  constants.model = model;
+  constants.base_color = base_color;
+  return constants;
+}
+
+auto meshCompactPushConstants(const rendering::Transform &model,
+                              const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshCompactPushConstants> {
+  if (const auto valid = rendering::validate(model); !valid)
+    return std::unexpected(valid.error());
+  return meshCompactPushConstants(rendering::toMatrix(model), base_color);
+}
+
+auto meshDrawUniformSlotBytes(std::uint32_t min_uniform_buffer_offset_alignment)
+    -> terreate::Result<std::uint32_t> {
+  const std::uint32_t alignment = min_uniform_buffer_offset_alignment;
+  if (alignment == 0 || (alignment & (alignment - 1U)) != 0)
+    return std::unexpected(fail(MeshDrawError::invalid_request, "meshDrawUniformSlotBytes",
+                                "the alignment must be a power of two above 0"));
+  const std::uint64_t rounded =
+      (std::uint64_t{mesh_draw_uniform_bytes} + alignment - 1U) / alignment * alignment;
+  return static_cast<std::uint32_t>(rounded);
+}
+
+auto meshDrawUniformBufferBytes(std::uint32_t slot_count, std::uint32_t slot_bytes)
+    -> terreate::Result<std::uint64_t> {
+  if (slot_count == 0 || slot_bytes < mesh_draw_uniform_bytes)
+    return std::unexpected(fail(MeshDrawError::invalid_request, "meshDrawUniformBufferBytes",
+                                "needs at least one slot of at least one block"));
+  return std::uint64_t{slot_count} * slot_bytes;
+}
+
+auto packMeshDrawUniformSlot(std::span<std::byte> storage, std::uint32_t slot_index,
+                             std::uint32_t slot_bytes, const MeshDrawUniforms &draw)
+    -> terreate::Result<void> {
+  const std::uint64_t offset = std::uint64_t{slot_index} * slot_bytes;
+  if (slot_bytes < mesh_draw_uniform_bytes || offset + mesh_draw_uniform_bytes > storage.size())
+    return std::unexpected(fail(MeshDrawError::buffer_range_out_of_bounds,
+                                "packMeshDrawUniformSlot",
+                                "the slot does not lie inside the storage"));
+  std::memcpy(storage.data() + offset, &draw, sizeof(MeshDrawUniforms));
+  return {};
 }
 
 auto meshFrameUniforms(const rendering::View &view, const rendering::DirectionalLight &light,

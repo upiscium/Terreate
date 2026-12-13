@@ -42,6 +42,8 @@ public:
       return "the index buffer does not match the mesh being indexed or not";
     case MeshDrawError::pipeline_vertex_input_mismatch:
       return "the pipeline's vertex input or topology is not the mesh's";
+    case MeshDrawError::invalid_push_range:
+      return "an application push-constant range is not usable";
     case MeshDrawError::layout_mismatch:
       return "the pipeline layout is not the one of the mesh descriptions";
     }
@@ -158,22 +160,120 @@ auto createMeshShaderModule(const graphics::Device &device, MeshShader shader)
   return graphics::createShaderModule(device, *binary);
 }
 
-auto meshFrameDescriptorSetLayoutDescription() -> graphics::DescriptorSetLayoutDescription {
+namespace {
+
+bool validPlacement(MeshDataPlacement placement) noexcept {
+  return placement == MeshDataPlacement::push_full ||
+         placement == MeshDataPlacement::push_compact || placement == MeshDataPlacement::uniform;
+}
+
+terreate::Error badPlacement(const char *operation) {
+  return fail(MeshDrawError::invalid_request, operation,
+              "placement is not an enumerator: say where the per-draw data lives");
+}
+
+constexpr vk::ShaderStageFlags vertex_and_fragment =
+    vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
+
+} // namespace
+
+auto meshFrameDescriptorSetLayoutDescription(MeshDataPlacement placement)
+    -> terreate::Result<graphics::DescriptorSetLayoutDescription> {
+  if (!validPlacement(placement))
+    return std::unexpected(badPlacement("meshFrameDescriptorSetLayoutDescription"));
   graphics::DescriptorSetLayoutDescription description;
-  description.bindings = {{mesh_frame_descriptor_binding, vk::DescriptorType::eUniformBuffer, 1,
-                           vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment}};
+  description.bindings = {
+      {mesh_frame_descriptor_binding, vk::DescriptorType::eUniformBuffer, 1, vertex_and_fragment}};
+  if (placement == MeshDataPlacement::uniform)
+    description.bindings.push_back({mesh_draw_descriptor_binding,
+                                    vk::DescriptorType::eUniformBufferDynamic, 1,
+                                    vk::ShaderStageFlagBits::eVertex});
   return description;
 }
 
-auto meshPushConstantRanges() -> std::vector<vk::PushConstantRange> {
-  return {
-      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
-                            0, mesh_push_constant_bytes}};
+auto meshPushConstantRanges(MeshDataPlacement placement)
+    -> terreate::Result<std::vector<vk::PushConstantRange>> {
+  switch (placement) {
+  case MeshDataPlacement::push_full:
+    return std::vector<vk::PushConstantRange>{
+        vk::PushConstantRange{vertex_and_fragment, 0, mesh_push_constant_bytes}};
+  case MeshDataPlacement::push_compact:
+    return std::vector<vk::PushConstantRange>{vk::PushConstantRange{
+        vk::ShaderStageFlagBits::eVertex, 0, mesh_compact_push_constant_bytes}};
+  case MeshDataPlacement::uniform:
+    return std::vector<vk::PushConstantRange>{};
+  }
+  return std::unexpected(badPlacement("meshPushConstantRanges"));
 }
 
-auto meshPipelineLayoutDescription() -> graphics::PipelineLayoutDescription {
+auto meshFreePushConstantSpace(MeshDataPlacement placement, std::uint32_t max_push_constants_size)
+    -> terreate::Result<MeshPushConstantSpace> {
+  std::uint32_t used = 0;
+  switch (placement) {
+  case MeshDataPlacement::push_full:
+    used = mesh_push_constant_bytes;
+    break;
+  case MeshDataPlacement::push_compact:
+    used = mesh_compact_push_constant_bytes;
+    break;
+  case MeshDataPlacement::uniform:
+    break;
+  default:
+    return std::unexpected(badPlacement("meshFreePushConstantSpace"));
+  }
+  if (placement == MeshDataPlacement::push_full || used >= max_push_constants_size)
+    return MeshPushConstantSpace{used, 0};
+  return MeshPushConstantSpace{used, max_push_constants_size - used};
+}
+
+auto meshPipelineLayoutDescription(MeshDataPlacement placement,
+                                   std::span<const vk::PushConstantRange> application_ranges,
+                                   std::uint32_t max_push_constants_size)
+    -> terreate::Result<graphics::PipelineLayoutDescription> {
+  constexpr const char *operation = "meshPipelineLayoutDescription";
+  auto helper = meshPushConstantRanges(placement);
+  if (!helper)
+    return std::unexpected(helper.error());
+  const auto bad = [&](const std::string &detail) {
+    return std::unexpected(fail(MeshDrawError::invalid_push_range, operation, detail));
+  };
+  for (const auto &used : *helper) {
+    if (std::uint64_t{used.offset} + used.size > max_push_constants_size)
+      return bad("the helper's own push-constant range does not fit the limit of " +
+                 std::to_string(max_push_constants_size) + " bytes");
+  }
+  if (placement == MeshDataPlacement::push_full && !application_ranges.empty())
+    return bad("push_full uses all 128 bytes and both shader stages of the push constants: no room "
+               "for application ranges");
+  const auto overlaps = [](const vk::PushConstantRange &a, const vk::PushConstantRange &b) {
+    return a.offset < b.offset + b.size && b.offset < a.offset + a.size;
+  };
+  for (std::size_t i = 0; i < application_ranges.size(); ++i) {
+    const vk::PushConstantRange &range = application_ranges[i];
+    const std::string name = "application range " + std::to_string(i);
+    if (!range.stageFlags || range.size == 0 || range.size % 4 != 0 || range.offset % 4 != 0)
+      return bad(name +
+                 " needs stages, a size above 0 and a size and offset that are multiples of 4");
+    if (std::uint64_t{range.offset} + range.size > max_push_constants_size)
+      return bad(name + " is beyond the push-constant limit of " +
+                 std::to_string(max_push_constants_size) + " bytes");
+    for (const auto &used : *helper) {
+      if (overlaps(range, used))
+        return bad(name + " shares bytes with the helper's push-constant range");
+      if (range.stageFlags & used.stageFlags)
+        return bad(name + " names a stage that the helper's range already has (Vulkan allows one "
+                          "push-constant range per stage)");
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (range.stageFlags & application_ranges[j].stageFlags)
+        return bad(name + " shares a stage with range " + std::to_string(j) +
+                   " (Vulkan allows one push-constant range per stage)");
+    }
+  }
   graphics::PipelineLayoutDescription description;
-  description.push_constant_ranges = meshPushConstantRanges();
+  description.push_constant_ranges = std::move(*helper);
+  description.push_constant_ranges.insert(description.push_constant_ranges.end(),
+                                          application_ranges.begin(), application_ranges.end());
   return description;
 }
 
@@ -242,6 +342,8 @@ auto meshPipelineDescription(const graphics::MeshDrawInfo &mesh, const MeshPipel
   if (request.color_format == vk::Format::eUndefined)
     return std::unexpected(fail(MeshDrawError::invalid_request, operation,
                                 "color_format is undefined: say what the colour attachment is"));
+  if (!validPlacement(request.placement))
+    return std::unexpected(badPlacement(operation));
   if (request.shading != MeshShading::unlit && request.shading != MeshShading::lambert)
     return std::unexpected(
         fail(MeshDrawError::invalid_request, operation, "shading is not an enumerator"));
@@ -324,6 +426,68 @@ auto writeMeshFrameUniforms(graphics::Buffer &buffer, const MeshFrameUniforms &u
   return flushed;
 }
 
+auto meshDrawUniformBufferDescription(std::uint32_t slot_count, std::uint32_t slot_bytes)
+    -> terreate::Result<graphics::BufferDescription> {
+  const auto bytes = meshDrawUniformBufferBytes(slot_count, slot_bytes);
+  if (!bytes)
+    return std::unexpected(bytes.error());
+  graphics::BufferDescription description;
+  description.size = *bytes;
+  description.usage = vk::BufferUsageFlagBits::eUniformBuffer;
+  description.allocation =
+      graphics::bufferAllocationFor(graphics::BufferMemoryIntent::host_sequential_write);
+  return description;
+}
+
+auto meshDrawDescriptorWrite(const graphics::Buffer &buffer)
+    -> graphics::DescriptorWriteDescription {
+  return graphics::bufferWrite(mesh_draw_descriptor_binding,
+                               vk::DescriptorType::eUniformBufferDynamic, buffer, 0,
+                               mesh_draw_uniform_bytes);
+}
+
+auto updateMeshDrawDescriptor(const graphics::Device &device,
+                              const graphics::DescriptorSetLayout &layout,
+                              const graphics::DescriptorSet &set, const graphics::Buffer &buffer)
+    -> terreate::Result<void> {
+  const std::array<graphics::DescriptorWriteDescription, 1> writes{meshDrawDescriptorWrite(buffer)};
+  return graphics::updateDescriptorSet(device, layout, set, writes);
+}
+
+auto writeMeshDrawUniforms(graphics::Buffer &buffer, std::uint32_t slot_index,
+                           std::uint32_t slot_bytes, const MeshDrawUniforms &draw)
+    -> terreate::Result<void> {
+  constexpr const char *operation = "writeMeshDrawUniforms";
+  const auto *configuration = buffer.valid() ? buffer.configuration() : nullptr;
+  if (configuration == nullptr)
+    return std::unexpected(
+        fail(MeshDrawError::null_resource, operation, "the uniform buffer is null or moved-from"));
+  const std::uint64_t offset = std::uint64_t{slot_index} * slot_bytes;
+  if (slot_bytes < mesh_draw_uniform_bytes ||
+      offset + mesh_draw_uniform_bytes > configuration->size)
+    return std::unexpected(fail(MeshDrawError::buffer_range_out_of_bounds, operation,
+                                "the slot does not lie inside the buffer"));
+  const bool was_mapped = buffer.mapped();
+  void *target = buffer.mappedData();
+  if (!was_mapped) {
+    const auto mapped = buffer.map();
+    if (!mapped)
+      return std::unexpected(mapped.error());
+    target = *mapped;
+  }
+  const auto packed =
+      packMeshDrawUniformSlot(std::span<std::byte>{static_cast<std::byte *>(target),
+                                                   static_cast<std::size_t>(configuration->size)},
+                              slot_index, slot_bytes, draw);
+  const auto flushed = packed ? buffer.flush(offset, mesh_draw_uniform_bytes) : packed;
+  if (!was_mapped) {
+    const auto unmapped = buffer.unmap();
+    if (flushed && !unmapped)
+      return unmapped;
+  }
+  return flushed;
+}
+
 auto validateMeshDraw(const MeshDrawParams &params) -> terreate::Result<void> {
   constexpr const char *operation = "validateMeshDraw";
   if (params.pipeline == nullptr || !params.pipeline->valid() || params.layout == nullptr ||
@@ -332,6 +496,8 @@ auto validateMeshDraw(const MeshDrawParams &params) -> terreate::Result<void> {
     return std::unexpected(fail(MeshDrawError::null_resource, operation,
                                 "pipeline, layout, frame_set, mesh and vertex_buffer must all be "
                                 "non-null and valid"));
+  if (!validPlacement(params.placement))
+    return std::unexpected(badPlacement(operation));
   const graphics::MeshDrawInfo &mesh = *params.mesh;
   if (const auto info = validateInfo(mesh, operation); !info)
     return info;
@@ -400,31 +566,68 @@ auto validateMeshDraw(const MeshDrawParams &params) -> terreate::Result<void> {
                                 "the pipeline's vertex input or topology is not the mesh's: build "
                                 "the pipeline from meshPipelineDescription(mesh, ...)"));
 
-  // The layout: the push-constant range of the mesh shaders and a uniform buffer at set 0 binding
-  // 0.
+  // The layout: the helper's push-constant range among the ranges (the application may add its
+  // own), and set 0 with the frame uniform buffer at binding 0 (and, for `uniform`, the dynamic
+  // per-draw buffer at binding 1).
   const auto *layout_configuration = params.layout->configuration();
   if (layout_configuration == nullptr)
     return std::unexpected(
         fail(MeshDrawError::null_resource, operation, "the pipeline layout has no configuration"));
   const auto &ranges = layout_configuration->effective.push_constant_ranges;
-  const auto wanted_ranges = meshPushConstantRanges();
+  const auto wanted_ranges = meshPushConstantRanges(params.placement);
+  if (!wanted_ranges)
+    return std::unexpected(wanted_ranges.error());
+  const bool ranges_ok =
+      std::ranges::all_of(*wanted_ranges, [&](const vk::PushConstantRange &want) {
+        return std::ranges::find(ranges, want) != ranges.end();
+      });
   bool frame_binding_ok = false;
-  if (layout_configuration->set_layout_descriptions.size() >= 1) {
+  bool draw_binding_ok = false;
+  bool draw_binding_present = false;
+  if (!layout_configuration->set_layout_descriptions.empty()) {
     for (const auto &binding : layout_configuration->set_layout_descriptions[0].bindings) {
       if (binding.binding == mesh_frame_descriptor_binding &&
           binding.descriptor_type == vk::DescriptorType::eUniformBuffer &&
           binding.descriptor_count == 1 &&
-          (binding.stage_flags &
-           (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)) ==
-              (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment))
+          (binding.stage_flags & vertex_and_fragment) == vertex_and_fragment)
         frame_binding_ok = true;
+      if (binding.binding == mesh_draw_descriptor_binding) {
+        draw_binding_present = true;
+        draw_binding_ok = binding.descriptor_type == vk::DescriptorType::eUniformBufferDynamic &&
+                          binding.descriptor_count == 1 &&
+                          (binding.stage_flags & vk::ShaderStageFlagBits::eVertex);
+      }
     }
   }
-  if (!std::ranges::equal(ranges, wanted_ranges) || !frame_binding_ok)
-    return std::unexpected(fail(MeshDrawError::layout_mismatch, operation,
-                                "the pipeline layout needs set 0 with the frame uniform buffer at "
-                                "binding 0 and the 128-byte push-constant range of "
-                                "meshPushConstantRanges"));
+  const bool uniform = params.placement == MeshDataPlacement::uniform;
+  if (!ranges_ok || !frame_binding_ok || (uniform ? !draw_binding_ok : draw_binding_present))
+    return std::unexpected(fail(
+        MeshDrawError::layout_mismatch, operation,
+        "the pipeline layout is not the one of meshPipelineLayoutDescription(placement): set 0 "
+        "with the frame uniform buffer at binding 0 (and for `uniform` the dynamic buffer at "
+        "binding 1, for the push placements no binding 1) and the push-constant range of "
+        "meshPushConstantRanges(placement)"));
+
+  // The per-draw uniform buffer of the `uniform` placement.
+  if (uniform) {
+    if (params.draw_uniform_buffer == nullptr || !params.draw_uniform_buffer->valid())
+      return std::unexpected(fail(MeshDrawError::null_resource, operation,
+                                  "the `uniform` placement needs draw_uniform_buffer"));
+    const auto *draw_configuration = params.draw_uniform_buffer->configuration();
+    if (draw_configuration == nullptr)
+      return std::unexpected(fail(MeshDrawError::null_resource, operation,
+                                  "the per-draw uniform buffer has no configuration"));
+    if (!(draw_configuration->usage & vk::BufferUsageFlagBits::eUniformBuffer))
+      return std::unexpected(fail(MeshDrawError::buffer_usage, operation,
+                                  "the per-draw buffer was not created with eUniformBuffer"));
+    if (params.draw_uniform_offset % 16 != 0 ||
+        !rangeFits(draw_configuration->size, params.draw_uniform_offset, 1,
+                   mesh_draw_uniform_bytes))
+      return std::unexpected(fail(MeshDrawError::buffer_range_out_of_bounds, operation,
+                                  "the draw slot at offset " +
+                                      std::to_string(params.draw_uniform_offset) +
+                                      " is misaligned or does not fit the per-draw buffer"));
+  }
   return {};
 }
 
@@ -441,17 +644,28 @@ auto recordMeshDraw(const graphics::Device &device, const graphics::CommandBuffe
     return bound;
 
   const std::array<const graphics::DescriptorSet *, 1> sets{params.frame_set};
+  const std::array<std::uint32_t, 1> dynamic_offsets{params.draw_uniform_offset};
+  const bool uniform = params.placement == MeshDataPlacement::uniform;
   if (const auto bound = graphics::recordBindDescriptorSets(
-          device, command, vk::PipelineBindPoint::eGraphics, *params.layout, 0, sets, {});
+          device, command, vk::PipelineBindPoint::eGraphics, *params.layout, 0, sets,
+          uniform ? std::span<const std::uint32_t>{dynamic_offsets}
+                  : std::span<const std::uint32_t>{});
       !bound)
     return bound;
 
-  if (const auto pushed = graphics::recordPushConstants(
-          device, command, *params.layout,
-          vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
-          std::as_bytes(std::span{&params.constants, 1}));
-      !pushed)
-    return pushed;
+  if (params.placement == MeshDataPlacement::push_full) {
+    if (const auto pushed =
+            graphics::recordPushConstants(device, command, *params.layout, vertex_and_fragment, 0,
+                                          std::as_bytes(std::span{&params.constants, 1}));
+        !pushed)
+      return pushed;
+  } else if (params.placement == MeshDataPlacement::push_compact) {
+    if (const auto pushed = graphics::recordPushConstants(
+            device, command, *params.layout, vk::ShaderStageFlagBits::eVertex, 0,
+            std::as_bytes(std::span{&params.compact_constants, 1}));
+        !pushed)
+      return pushed;
+  }
 
   const std::array<graphics::VertexBufferBinding, 1> vertex_buffers{
       graphics::VertexBufferBinding{params.vertex_buffer, params.vertex_offset}};

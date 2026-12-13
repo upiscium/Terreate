@@ -484,25 +484,101 @@ void checkPicture(const Image &image, const me::Scene &scene, const rendering::V
 
 // ---- The device -----------------------------------------------------------------------------
 
-void sceneCase(Rig &rig) {
+/// The scene drawn with `options` at t = 0 and t = 2, each checked against the numbers computed on
+/// the CPU; returns the image of t = 0 so that the placements can be compared with each other.
+std::optional<Image> sceneCase(Rig &rig, const me::SceneOptions &options,
+                               const std::string &label) {
   auto scene = me::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue, target_format,
-                                 rig.depth_format, 1);
-  if (!context.succeeded(scene, "Scene::create"))
-    return;
+                                 rig.depth_format, 1, options);
+  if (!context.succeeded(scene, "Scene::create " + label))
+    return std::nullopt;
   rig.scene = std::make_unique<me::Scene>(std::move(*scene));
   rig.scene->setTime(0.0F);
   const auto view = me::sceneView(static_cast<float>(width) / static_cast<float>(height));
   if (!context.succeeded(view, "sceneView"))
-    return;
-  const auto image = renderFrame(rig, *view);
+    return std::nullopt;
+  const std::string device = rig.gpu.device_name + " [" + label + "]";
+  auto image = renderFrame(rig, *view);
   if (image)
-    checkPicture(*image, *rig.scene, *view, rig.gpu.device_name);
+    checkPicture(*image, *rig.scene, *view, device);
   // A later time turns the box: the same flow, the faces change shade, and the checks hold again.
   rig.scene->setTime(2.0F);
   const auto later = renderFrame(rig, *view);
   if (later)
-    checkPicture(*later, *rig.scene, *view, rig.gpu.device_name + " (t=2)");
+    checkPicture(*later, *rig.scene, *view, device + " (t=2)");
   rig.scene.reset();
+  return image;
+}
+
+/// The largest difference of one channel of one pixel between two images.
+int maxDifference(const Image &a, const Image &b) {
+  int largest = 0;
+  for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+    for (std::size_t c = 0; c < 4; ++c)
+      largest = std::max(
+          largest, std::abs(static_cast<int>(a.pixels[i][c]) - static_cast<int>(b.pixels[i][c])));
+  }
+  return largest;
+}
+
+/// The same scene in the three placements of the per-draw data: every one is correct on its own,
+/// push_full and uniform (the same arithmetic, the same shader code) give identical pixels, and
+/// push_compact (the normal matrix computed per vertex on the GPU) agrees within a small tolerance.
+/// With the application's own push-constant range next to the helper's (push_compact: 16 bytes of
+/// the fragment stage after the 80; uniform: 32 bytes from 0) the scene still draws the same
+/// picture. No shader reads the application's range here: it shows that the layout, the pipeline
+/// and the recorder accept it with the validation layer on, not that a shader can read it.
+void sceneCases(Rig &rig) {
+  const auto &limits = rig.gpu.candidate.capabilities().properties.limits;
+  me::SceneOptions base;
+  base.uniform_offset_alignment =
+      static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment);
+  base.max_push_constants_size = limits.maxPushConstantsSize;
+
+  me::SceneOptions full = base;
+  full.placement = terreate::integration::rendering_graphics::MeshDataPlacement::push_full;
+  me::SceneOptions compact = base;
+  compact.placement = terreate::integration::rendering_graphics::MeshDataPlacement::push_compact;
+  me::SceneOptions uniform = base;
+  uniform.placement = terreate::integration::rendering_graphics::MeshDataPlacement::uniform;
+
+  const auto full_image = sceneCase(rig, full, "push_full");
+  const auto compact_image = sceneCase(rig, compact, "push_compact");
+  const auto uniform_image = sceneCase(rig, uniform, "uniform");
+  if (full_image && uniform_image) {
+    const int difference = maxDifference(*full_image, *uniform_image);
+    context.check(difference == 0, rig.gpu.device_name +
+                                       ": push_full and uniform give identical "
+                                       "pixels, the largest difference is " +
+                                       std::to_string(difference));
+  }
+  if (full_image && compact_image) {
+    const int difference = maxDifference(*full_image, *compact_image);
+    std::printf("%s: measure device=%s push_compact-vs-push_full max-difference=%d/255\n",
+                test_name, rig.gpu.device_name.c_str(), difference);
+    context.check(difference <= 3, rig.gpu.device_name +
+                                       ": push_compact agrees with push_full "
+                                       "within 3/255, the largest difference is " +
+                                       std::to_string(difference));
+  }
+
+  // The application's own push-constant range next to the helper's.
+  me::SceneOptions compact_own = compact;
+  compact_own.application_push_range =
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 16};
+  const auto compact_own_image = sceneCase(rig, compact_own, "push_compact + application range");
+  me::SceneOptions uniform_own = uniform;
+  uniform_own.application_push_range = vk::PushConstantRange{
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 32};
+  const auto uniform_own_image = sceneCase(rig, uniform_own, "uniform + application range");
+  if (compact_image && compact_own_image)
+    context.check(maxDifference(*compact_image, *compact_own_image) == 0,
+                  rig.gpu.device_name +
+                      ": an application range does not change the picture (compact)");
+  if (uniform_image && uniform_own_image)
+    context.check(maxDifference(*uniform_image, *uniform_own_image) == 0,
+                  rig.gpu.device_name +
+                      ": an application range does not change the picture (uniform)");
 }
 
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
@@ -516,7 +592,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   Rig rig{run};
   if (!initRig(rig))
     return gpu_loop::DeviceOutcome::failed;
-  sceneCase(rig);
+  sceneCases(rig);
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }

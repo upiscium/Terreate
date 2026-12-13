@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -191,13 +192,13 @@ void drawValidation(gpu_loop::DeviceRun &gpu) {
       !context.succeeded(lambert_vertex, "lambert vertex module") ||
       !context.succeeded(lambert_fragment, "lambert fragment module"))
     return;
-  auto set_layout =
-      graphics::createDescriptorSetLayout(device, rg::meshFrameDescriptorSetLayoutDescription());
+  auto set_layout = graphics::createDescriptorSetLayout(
+      device, *rg::meshFrameDescriptorSetLayoutDescription(rg::MeshDataPlacement::push_full));
   if (!context.succeeded(set_layout, "set layout"))
     return;
   const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
-  auto layout =
-      graphics::createPipelineLayout(device, set_layouts, rg::meshPipelineLayoutDescription());
+  auto layout = graphics::createPipelineLayout(
+      device, set_layouts, *rg::meshPipelineLayoutDescription(rg::MeshDataPlacement::push_full));
   if (!context.succeeded(layout, "pipeline layout"))
     return;
   auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
@@ -219,6 +220,7 @@ void drawValidation(gpu_loop::DeviceRun &gpu) {
 
   rg::MeshPipelineRequest request;
   request.color_format = vk::Format::eR8G8B8A8Unorm;
+  request.placement = rg::MeshDataPlacement::push_full;
   auto description = rg::meshPipelineDescription(info, request);
   if (!context.succeeded(description, "meshPipelineDescription"))
     return;
@@ -254,6 +256,7 @@ void drawValidation(gpu_loop::DeviceRun &gpu) {
     return;
 
   rg::MeshDrawParams params;
+  params.placement = rg::MeshDataPlacement::push_full;
   params.pipeline = &*pipeline;
   params.layout = &*layout;
   params.frame_set = &*set;
@@ -339,15 +342,15 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
   const graphics::MeshDrawInfo info = quadInfo();
   auto vertex_module = rg::createMeshShaderModule(device, rg::MeshShader::vertex_unlit);
   auto fragment_module = rg::createMeshShaderModule(device, rg::MeshShader::fragment_unlit);
-  auto set_layout =
-      graphics::createDescriptorSetLayout(device, rg::meshFrameDescriptorSetLayoutDescription());
+  auto set_layout = graphics::createDescriptorSetLayout(
+      device, *rg::meshFrameDescriptorSetLayoutDescription(rg::MeshDataPlacement::push_full));
   if (!context.succeeded(vertex_module, "vertex module") ||
       !context.succeeded(fragment_module, "fragment module") ||
       !context.succeeded(set_layout, "set layout"))
     return;
   const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
-  auto layout =
-      graphics::createPipelineLayout(device, set_layouts, rg::meshPipelineLayoutDescription());
+  auto layout = graphics::createPipelineLayout(
+      device, set_layouts, *rg::meshPipelineLayoutDescription(rg::MeshDataPlacement::push_full));
   auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
   if (!context.succeeded(layout, "pipeline layout") ||
       !context.succeeded(pool_description, "pool description"))
@@ -365,6 +368,7 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
 
   rg::MeshPipelineRequest request;
   request.color_format = vk::Format::eR8G8B8A8Unorm;
+  request.placement = rg::MeshDataPlacement::push_full;
   const auto description = rg::meshPipelineDescription(info, request);
   if (!context.succeeded(description, "description"))
     return;
@@ -379,6 +383,7 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
                                                   *other_description);
     if (context.succeeded(other, "the position-only pipeline")) {
       rg::MeshDrawParams params;
+      params.placement = rg::MeshDataPlacement::push_full;
       params.pipeline = &*other;
       params.layout = &*layout;
       params.frame_set = &*set;
@@ -402,6 +407,7 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
                                                           *fragment_module, *line_description);
     if (context.succeeded(line_pipeline, "the line pipeline")) {
       rg::MeshDrawParams params;
+      params.placement = rg::MeshDataPlacement::push_full;
       params.pipeline = &*line_pipeline;
       params.layout = &*layout;
       params.frame_set = &*set;
@@ -425,6 +431,7 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
   auto small_layout = graphics::createPipelineLayout(device, set_layouts, half);
   if (context.succeeded(small_layout, "a pipeline layout with 64 bytes")) {
     rg::MeshDrawParams params;
+    params.placement = rg::MeshDataPlacement::push_full;
     params.pipeline = &*pipeline;
     params.layout = &*small_layout;
     params.frame_set = &*set;
@@ -440,10 +447,12 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
   auto storage_layout = graphics::createDescriptorSetLayout(device, storage);
   if (context.succeeded(storage_layout, "a storage-buffer set layout")) {
     const std::array<const graphics::DescriptorSetLayout *, 1> storage_layouts{&*storage_layout};
-    auto other_layout = graphics::createPipelineLayout(device, storage_layouts,
-                                                       rg::meshPipelineLayoutDescription());
+    auto other_layout = graphics::createPipelineLayout(
+        device, storage_layouts,
+        *rg::meshPipelineLayoutDescription(rg::MeshDataPlacement::push_full));
     if (context.succeeded(other_layout, "a pipeline layout with a storage buffer at set 0")) {
       rg::MeshDrawParams params;
+      params.placement = rg::MeshDataPlacement::push_full;
       params.pipeline = &*pipeline;
       params.layout = &*other_layout;
       params.frame_set = &*set;
@@ -456,12 +465,193 @@ void pipelineAndLayoutMismatch(gpu_loop::DeviceRun &gpu) {
   }
 }
 
+// The other two placements with real objects: layouts with and without the application's own
+// push-constant range are accepted by the device, validateMeshDraw accepts the matching params and
+// refuses params whose placement the layout does not fit, and the per-draw uniform buffer is
+// checked.
+void placementValidation(gpu_loop::DeviceRun &gpu) {
+  using rg::MeshDataPlacement;
+  using rg::MeshDrawError;
+  auto &device = gpu.device;
+  const graphics::MeshDrawInfo info = quadInfo();
+  const auto &limits = gpu.candidate.capabilities().properties.limits;
+  auto vertex = makeBuffer(gpu, 128, vk::BufferUsageFlagBits::eVertexBuffer,
+                           graphics::BufferMemoryIntent::device_local);
+  auto index = makeBuffer(gpu, 12, vk::BufferUsageFlagBits::eIndexBuffer,
+                          graphics::BufferMemoryIntent::device_local);
+  const auto slot_bytes = rg::meshDrawUniformSlotBytes(
+      static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment));
+  if (!vertex || !index || !context.succeeded(slot_bytes, "the slot size"))
+    return;
+  auto draw_buffer =
+      graphics::createBuffer(gpu.allocator, *rg::meshDrawUniformBufferDescription(4, *slot_bytes));
+  if (!context.succeeded(draw_buffer, "the per-draw buffer"))
+    return;
+
+  struct Rig {
+    std::optional<graphics::ShaderModule> vertex_module;
+    std::optional<graphics::ShaderModule> fragment_module;
+    std::optional<graphics::DescriptorSetLayout> set_layout;
+    std::optional<graphics::PipelineLayout> layout;
+    std::optional<graphics::DescriptorPool> pool;
+    std::optional<graphics::DescriptorSet> set;
+    std::optional<graphics::GraphicsPipeline> pipeline;
+    std::optional<graphics::Buffer> frame_buffer;
+  };
+  const auto build = [&](MeshDataPlacement placement,
+                         std::span<const vk::PushConstantRange> application,
+                         const std::string &what) -> std::optional<Rig> {
+    Rig rig;
+    auto vertex_module = rg::createMeshShaderModule(
+        device, rg::meshVertexShaderFor(rg::MeshShading::unlit, false, placement));
+    auto fragment_module = rg::createMeshShaderModule(device, rg::MeshShader::fragment_unlit);
+    const auto set_description = rg::meshFrameDescriptorSetLayoutDescription(placement);
+    const auto layout_description =
+        rg::meshPipelineLayoutDescription(placement, application, limits.maxPushConstantsSize);
+    if (!context.succeeded(vertex_module, what + ": vertex module") ||
+        !context.succeeded(fragment_module, what + ": fragment module") ||
+        !context.succeeded(set_description, what + ": set description") ||
+        !context.succeeded(layout_description, what + ": layout description"))
+      return std::nullopt;
+    rig.vertex_module.emplace(std::move(*vertex_module));
+    rig.fragment_module.emplace(std::move(*fragment_module));
+    auto set_layout = graphics::createDescriptorSetLayout(device, *set_description);
+    if (!context.succeeded(set_layout, what + ": set layout"))
+      return std::nullopt;
+    rig.set_layout.emplace(std::move(*set_layout));
+    const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*rig.set_layout};
+    auto layout = graphics::createPipelineLayout(device, set_layouts, *layout_description);
+    auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
+    if (!context.succeeded(layout, what + ": pipeline layout") ||
+        !context.succeeded(pool_description, what + ": pool description"))
+      return std::nullopt;
+    rig.layout.emplace(std::move(*layout));
+    auto pool = graphics::createDescriptorPool(device, *pool_description);
+    if (!context.succeeded(pool, what + ": pool"))
+      return std::nullopt;
+    rig.pool.emplace(std::move(*pool));
+    auto set = rig.pool->allocate(*rig.set_layout);
+    if (!context.succeeded(set, what + ": set"))
+      return std::nullopt;
+    rig.set.emplace(std::move(*set));
+    auto frame =
+        makeBuffer(gpu, rg::mesh_frame_uniform_bytes, vk::BufferUsageFlagBits::eUniformBuffer,
+                   graphics::BufferMemoryIntent::host_sequential_write);
+    if (!frame ||
+        !context.succeeded(rg::updateMeshFrameDescriptor(device, *rig.set_layout, *rig.set, *frame),
+                           what + ": frame descriptor"))
+      return std::nullopt;
+    rig.frame_buffer.emplace(std::move(*frame));
+    if (placement == MeshDataPlacement::uniform &&
+        !context.succeeded(
+            rg::updateMeshDrawDescriptor(device, *rig.set_layout, *rig.set, *draw_buffer),
+            what + ": draw descriptor"))
+      return std::nullopt;
+    rg::MeshPipelineRequest request;
+    request.color_format = vk::Format::eR8G8B8A8Unorm;
+    request.placement = placement;
+    const auto description = rg::meshPipelineDescription(info, request);
+    if (!context.succeeded(description, what + ": pipeline description"))
+      return std::nullopt;
+    auto pipeline = graphics::createGraphicsPipeline(device, *rig.layout, *rig.vertex_module,
+                                                     *rig.fragment_module, *description);
+    if (!context.succeeded(pipeline, what + ": pipeline"))
+      return std::nullopt;
+    rig.pipeline.emplace(std::move(*pipeline));
+    return rig;
+  };
+  const auto params_for = [&](const Rig &rig, MeshDataPlacement placement) {
+    rg::MeshDrawParams params;
+    params.placement = placement;
+    params.pipeline = &*rig.pipeline;
+    params.layout = &*rig.layout;
+    params.frame_set = &*rig.set;
+    params.mesh = &info;
+    params.vertex_buffer = &*vertex;
+    params.index_buffer = &*index;
+    params.draw_uniform_buffer = &*draw_buffer;
+    return params;
+  };
+
+  // The application's own range next to the helper's: 16 bytes of the fragment stage after the
+  // compact block, and anywhere for `uniform`.
+  const std::array<vk::PushConstantRange, 1> own_compact{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 80, 16}};
+  const std::array<vk::PushConstantRange, 1> own_uniform{vk::PushConstantRange{
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 32}};
+  auto compact = build(MeshDataPlacement::push_compact, own_compact, "push_compact with a range");
+  auto compact_plain = build(MeshDataPlacement::push_compact, {}, "push_compact");
+  auto uniform = build(MeshDataPlacement::uniform, own_uniform, "uniform with a range");
+  auto full = build(MeshDataPlacement::push_full, {}, "push_full");
+  if (!compact || !compact_plain || !uniform || !full)
+    return;
+  context.succeeded(rg::validateMeshDraw(params_for(*compact, MeshDataPlacement::push_compact)),
+                    "push_compact params with the application's range in the layout");
+  context.succeeded(
+      rg::validateMeshDraw(params_for(*compact_plain, MeshDataPlacement::push_compact)),
+      "push_compact params");
+  context.succeeded(rg::validateMeshDraw(params_for(*uniform, MeshDataPlacement::uniform)),
+                    "uniform params with the application's range in the layout");
+  context.succeeded(rg::validateMeshDraw(params_for(*full, MeshDataPlacement::push_full)),
+                    "push_full params");
+
+  // Params whose placement the layout does not fit.
+  context.failedWith(rg::validateMeshDraw(params_for(*full, MeshDataPlacement::push_compact)),
+                     MeshDrawError::layout_mismatch, "push_compact params on a push_full layout");
+  context.failedWith(rg::validateMeshDraw(params_for(*compact_plain, MeshDataPlacement::push_full)),
+                     MeshDrawError::layout_mismatch, "push_full params on a push_compact layout");
+  context.failedWith(rg::validateMeshDraw(params_for(*full, MeshDataPlacement::uniform)),
+                     MeshDrawError::layout_mismatch, "uniform params on a push layout");
+  context.failedWith(rg::validateMeshDraw(params_for(*uniform, MeshDataPlacement::push_full)),
+                     MeshDrawError::layout_mismatch, "push_full params on a uniform layout");
+  context.failedWith(rg::validateMeshDraw(params_for(*uniform, MeshDataPlacement{})),
+                     MeshDrawError::invalid_request, "the placement 0");
+
+  // The per-draw buffer of the uniform placement.
+  rg::MeshDrawParams params = params_for(*uniform, MeshDataPlacement::uniform);
+  params.draw_uniform_offset = *slot_bytes * 3;
+  context.succeeded(rg::validateMeshDraw(params), "the last slot");
+  params.draw_uniform_offset = *slot_bytes * 4;
+  context.failedWith(rg::validateMeshDraw(params), MeshDrawError::buffer_range_out_of_bounds,
+                     "a slot beyond the buffer");
+  params.draw_uniform_offset = 8;
+  context.failedWith(rg::validateMeshDraw(params), MeshDrawError::buffer_range_out_of_bounds,
+                     "an offset that is not a multiple of 16");
+  params = params_for(*uniform, MeshDataPlacement::uniform);
+  params.draw_uniform_buffer = nullptr;
+  context.failedWith(rg::validateMeshDraw(params), MeshDrawError::null_resource,
+                     "no per-draw buffer");
+  if (auto not_uniform = makeBuffer(gpu, 1024, vk::BufferUsageFlagBits::eVertexBuffer,
+                                    graphics::BufferMemoryIntent::device_local)) {
+    params.draw_uniform_buffer = &*not_uniform;
+    context.failedWith(rg::validateMeshDraw(params), MeshDrawError::buffer_usage,
+                       "a per-draw buffer without eUniformBuffer");
+  }
+
+  // writeMeshDrawUniforms: a slot at its offset, read back through the mapping.
+  rg::MeshDrawUniforms block;
+  block.base_color = {0.5F, 0.25F, 0.125F, 1.0F};
+  if (context.succeeded(rg::writeMeshDrawUniforms(*draw_buffer, 2, *slot_bytes, block),
+                        "writeMeshDrawUniforms")) {
+    const auto mapped = draw_buffer->map();
+    if (context.succeeded(mapped, "map the per-draw buffer")) {
+      rg::MeshDrawUniforms read{};
+      std::memcpy(&read, static_cast<const std::byte *>(*mapped) + (2 * *slot_bytes), sizeof(read));
+      context.check(read.base_color == block.base_color, "slot 2 holds the block");
+      context.succeeded(draw_buffer->unmap(), "unmap");
+    }
+  }
+  context.failedWith(rg::writeMeshDrawUniforms(*draw_buffer, 4, *slot_bytes, block),
+                     MeshDrawError::buffer_range_out_of_bounds, "a slot beyond the buffer");
+}
+
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   const int failures_before = context.failures;
   shaderModules(run);
   frameUniformBuffer(run);
   drawValidation(run);
   pipelineAndLayoutMismatch(run);
+  placementValidation(run);
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }
