@@ -17,6 +17,8 @@ Issues that produced them: the Issues track live work, these pages say what hold
 - There is no hidden global singleton, service locator or application scheduler.
 - The native/backend API stays reachable (native handles, escape hatches).
 - A consumer that does not use an optional capability does not receive its dependency.
+- Helpers pass per-draw and per-frame shader data through uniform buffers by default and leave the push
+  constants to the application; a helper that uses push constants must offer a uniform-buffer alternative.
 
 ## Components and categories
 

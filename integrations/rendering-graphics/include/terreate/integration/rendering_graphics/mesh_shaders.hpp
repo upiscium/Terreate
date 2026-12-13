@@ -43,6 +43,8 @@ namespace terreate::integration::rendering_graphics {
 /// application chooses: there is NO default and the value 0 is invalid. The choice selects the
 /// vertex shader variant, the descriptor set layout and the push-constant range, and
 /// `recordMeshDraw` checks that the layout matches. The fragment shaders do not depend on it.
+/// `uniform` is the standard choice (the push constants stay free); the push placements are for an
+/// application that prefers them.
 ///
 /// | placement | per-draw data | push constants used | free for the application |
 /// | --- | --- | --- | --- |

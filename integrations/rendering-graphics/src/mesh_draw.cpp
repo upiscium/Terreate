@@ -230,12 +230,12 @@ auto meshPipelineLayoutDescription(MeshDataPlacement placement,
                                    std::span<const vk::PushConstantRange> application_ranges,
                                    std::uint32_t max_push_constants_size)
     -> terreate::Result<graphics::PipelineLayoutDescription> {
-  constexpr const char *operation = "meshPipelineLayoutDescription";
   auto helper = meshPushConstantRanges(placement);
   if (!helper)
     return std::unexpected(helper.error());
   const auto bad = [&](const std::string &detail) {
-    return std::unexpected(fail(MeshDrawError::invalid_push_range, operation, detail));
+    return std::unexpected(
+        fail(MeshDrawError::invalid_push_range, "meshPipelineLayoutDescription", detail));
   };
   for (const auto &used : *helper) {
     if (std::uint64_t{used.offset} + used.size > max_push_constants_size)

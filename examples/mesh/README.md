@@ -62,9 +62,9 @@ transitions of the colour and depth attachments are the application's (`imageBar
 ## Where the per-draw data lives
 
 The helper offers three placements of the model matrix, the normal matrix and the base colour
-(`MeshDataPlacement`, chosen by the application, no default): `push_full` (128 bytes of push constants),
-`push_compact` (80 bytes; the vertex shader computes the normal matrix, 48 bytes stay free) and `uniform` (a
-dynamic-offset uniform buffer, no push constants). This example uses `push_compact`; `mesh_scene.hpp` implements all
-three through `SceneOptions`, and the offscreen CTest `example.mesh_scene` draws the scene in each of them and compares
-the pixels. See "Where the per-draw data lives" in
+(`MeshDataPlacement`, chosen by the application, no default): `uniform` (the standard: a dynamic-offset uniform buffer,
+one aligned slot per draw, no push constants used), `push_full` (128 bytes of push constants) and `push_compact` (80
+bytes; the vertex shader computes the normal matrix, 48 bytes stay free). This example uses `uniform`;
+`mesh_scene.hpp` implements all three through `SceneOptions`, and the offscreen CTest `example.mesh_scene` draws the
+scene in each of them and compares the pixels. See "Where the per-draw data lives" in
 [Rendering-Graphics Integration](../../docs/architecture/rendering_graphics.md).

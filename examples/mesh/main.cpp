@@ -30,9 +30,10 @@
 //   - glfwSetWindowSize on Window::nativeHandle (scripted resize only).
 // The image layout transitions use imageBarrier and recordBarriers. The mesh draws themselves need
 // none of them: the meshes are uploaded before the frame loop, and the frame uniforms are written
-// by the host before the submission. The per-draw data lives in push constants (`push_compact`,
-// 80 bytes, leaving 48 bytes free); the other two placements, `push_full` and `uniform`, are
-// selected in SceneOptions and drawn by the CTest example.mesh_scene.
+// by the host before the submission. The per-draw data lives in a uniform buffer bound with a
+// dynamic offset (`uniform`, the standard placement; the push constants stay free for the
+// application); `push_full` and `push_compact` are selected in SceneOptions and drawn by the CTest
+// example.mesh_scene.
 //
 // Modes: no arguments runs until the window is closed. For tests:
 //   --frames N            present N frames, then exit
@@ -430,13 +431,12 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
 
   // ---- The mesh scene: meshes uploaded, pipelines for the formats, one uniform buffer per slot
   // ----
-  // The application chooses where the per-draw data lives. This example uses `push_compact`: the
-  // model matrix and the base colour in 80 bytes of push constants, so that 48 bytes of the
-  // guaranteed 128 stay free for the application (the vertex shader derives the normal matrix).
-  // `push_full` (all 128 bytes, no per-vertex normal matrix) and `uniform` (a dynamic uniform
-  // buffer, no push constants at all) are the other two; see MeshDataPlacement.
-  me::SceneOptions scene_options;
-  scene_options.placement = rg::MeshDataPlacement::push_compact;
+  // The application chooses where the per-draw data lives. This example uses `uniform`, the
+  // standard placement: one aligned slot per draw in a uniform buffer bound with a dynamic offset,
+  // so the whole push-constant range stays free for the application. `push_full` (all 128 bytes
+  // of push constants) and `push_compact` (80 bytes, the vertex shader derives the normal matrix)
+  // are the alternatives; see MeshDataPlacement.
+  scene_options.placement = rg::MeshDataPlacement::uniform;
   const auto &limits = chosen->capabilities().properties.limits;
   scene_options.max_push_constants_size = limits.maxPushConstantsSize;
   scene_options.uniform_offset_alignment =

@@ -132,11 +132,15 @@ application chooses, with no default (the value 0 is invalid): `MeshPipelineRequ
 `meshPipelineLayoutDescription`. Each placement has its own vertex shader variants (the fragment shaders do not
 depend on it), its own descriptor set layout and its own push-constant range.
 
+**`uniform` is the standard choice.** Terreate's helpers pass per-draw data through a uniform buffer and leave the
+push constants to the application; `examples/mesh` uses it. `push_full` and `push_compact` are the alternatives
+for an application that prefers push constants (no per-draw buffer to write, no dynamic offset to bind).
+
 | `MeshDataPlacement` | Per-draw data | Push constants it uses | Free for the application | Cost |
 | --- | --- | --- | --- | --- |
+| `uniform` | `MeshDrawUniforms` (the same 128 bytes as `push_full`, std140: model 0, normal columns 64, base colour 112) in a uniform buffer at set 0, binding 1, bound with a DYNAMIC offset | none | the whole range | one aligned slot per draw in a host-written buffer, one descriptor bind with a dynamic offset per draw |
 | `push_full` | `MeshPushConstants`: model (offset 0), normal matrix as three `vec4` columns with `w = 0` (64), base colour (112): 128 bytes | bytes 0 to 128, vertex and fragment stages | nothing | the cheapest per draw; the normal matrix is computed on the CPU (`rendering::normalMatrix`), so a singular model is refused |
 | `push_compact` | `MeshCompactPushConstants`: model (0), base colour (64): 80 bytes | bytes 0 to 80, vertex stage | bytes 80 to `maxPushConstantsSize`: 48 of the guaranteed 128 | the vertex shader computes `transpose(inverse(mat3(model)))` for EVERY VERTEX of a lambert draw (the unlit presets do not compute it), a measurable cost on meshes with many vertices; the result can differ from the CPU normal matrix in the last bits, and a singular model gives a non-finite normal instead of an error (`meshCompactPushConstants` checks finiteness only) |
-| `uniform` | `MeshDrawUniforms` (the same 128 bytes as `push_full`, std140: model 0, normal columns 64, base colour 112) in a uniform buffer at set 0, binding 1, bound with a DYNAMIC offset | none | the whole range | one aligned slot per draw in a host-written buffer, one descriptor bind with a dynamic offset per draw |
 
 `push_full` is exactly the 128 bytes every device guarantees as `maxPushConstantsSize`: with it a pipeline layout
 leaves no push-constant space for the application's own ranges. Choose `push_compact` or `uniform` when the
