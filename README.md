@@ -336,8 +336,16 @@ builds `Terreate::Rendering`, which depends on Core and Geometry only (never on 
 and is requested with `find_package(Terreate REQUIRED COMPONENTS Rendering)` (Geometry and Core are imported with it). It requires Geometry
 and Core and never enables them implicitly. The first part adds `Transform` (translation-rotation-scale, as in glTF and Asset), the view
 matrix (`lookAt`), the perspective and orthographic projections with explicit depth range, reversed Z and infinite far options, and a `View`
-that hands the same options to Geometry's frustum extraction and screen picking; lights and the Asset bridge follow (see
+that hands the same options to Geometry's frustum extraction and screen picking; part 2 adds the punctual lights (see
 [Rendering](docs/architecture/rendering.md)).
+
+The Asset-Rendering Integration (#286 part 3), `Terreate::IntegrationAssetRendering`, converts Asset node transforms (`TrsTransform`,
+`MatrixTransform`, `NodeTransform`) into `Transform` and `Mat4` and an `asset::LightData` plus the world matrix of its node into a
+`rendering::Light`, on the CPU only (see [Asset-Rendering Integration](docs/architecture/asset_rendering.md)). It links exactly Asset and
+Rendering, so neither depends on the other, and needs neither Vulkan nor GLFW. It does not compute world matrices of a node hierarchy:
+the application owns the hierarchy. Its option, `TERREATE_BUILD_INTEGRATION_ASSET_RENDERING`, is on by default only when both
+`TERREATE_BUILD_ASSET` and `TERREATE_BUILD_RENDERING` are, and turning it on without one of them is a configure error. Request it with
+`find_package(Terreate REQUIRED COMPONENTS IntegrationAssetRendering)`, which imports Asset, Rendering, Geometry and Core.
 
 `cmake.package_smoke` checks this from outside the build tree (#285). It
 installs four packages (all components, Core only, Platform only, Graphics

@@ -3,7 +3,7 @@
 set(Terreate_FOUND TRUE)
 unset(Terreate_NOT_FOUND_MESSAGE)
 set(Terreate_VERSION "@PROJECT_VERSION@")
-set(_Terreate_supported_components Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics
+set(_Terreate_supported_components Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics IntegrationAssetGraphics IntegrationAssetRendering
   AdapterAssetImageStb AdapterAssetGltfCgltf AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu AdapterGraphicsSpirvReflect
   AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
 set(_Terreate_core_built "@TERREATE_BUILD_CORE@")
@@ -14,6 +14,8 @@ set(_Terreate_platform_built "@TERREATE_BUILD_PLATFORM@")
 set(_Terreate_graphics_built "@TERREATE_BUILD_GRAPHICS@")
 set(_Terreate_integration_asset_graphics_built
   "@TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS@")
+set(_Terreate_integration_asset_rendering_built
+  "@TERREATE_BUILD_INTEGRATION_ASSET_RENDERING@")
 set(_Terreate_integration_platform_graphics_built
   "@TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS@")
 set(_Terreate_adapter_asset_image_stb_built
@@ -617,6 +619,14 @@ if(_Terreate_integration_asset_graphics_built AND _Terreate_asset_built AND
   set(_Terreate_integration_asset_graphics_available TRUE)
 endif()
 
+# The Asset-Rendering Integration (#286) is CPU-only with no external dependency: it is available
+# whenever it was built (the build rule guarantees it was built with Asset and Rendering).
+set(_Terreate_integration_asset_rendering_available FALSE)
+if(_Terreate_integration_asset_rendering_built AND _Terreate_asset_built AND
+   _Terreate_rendering_built AND _Terreate_geometry_built)
+  set(_Terreate_integration_asset_rendering_available TRUE)
+endif()
+
 # The AdapterAssetImageStb component (#277) has no consume-time dependency: its backend is compiled into
 # its static library and is no part of its usage requirements, so it is available
 # whenever it was built (the build rule guarantees it was built with Asset).
@@ -1078,6 +1088,7 @@ set(_Terreate_import_Platform FALSE)
 set(_Terreate_import_Graphics FALSE)
 set(_Terreate_import_IntegrationPlatformGraphics FALSE)
 set(_Terreate_import_IntegrationAssetGraphics FALSE)
+set(_Terreate_import_IntegrationAssetRendering FALSE)
 set(_Terreate_import_AdapterAssetImageStb FALSE)
 set(_Terreate_import_AdapterAssetGltfCgltf FALSE)
 set(_Terreate_import_AdapterAssetDraco FALSE)
@@ -1118,6 +1129,9 @@ if(NOT Terreate_FIND_COMPONENTS)
   endif()
   if(_Terreate_integration_asset_graphics_available)
     set(_Terreate_import_IntegrationAssetGraphics TRUE)
+  endif()
+  if(_Terreate_integration_asset_rendering_available)
+    set(_Terreate_import_IntegrationAssetRendering TRUE)
   endif()
   if(_Terreate_adapter_asset_image_stb_available)
     set(_Terreate_import_AdapterAssetImageStb TRUE)
@@ -1197,6 +1211,14 @@ else()
       set(_Terreate_import_Asset TRUE)
       set(_Terreate_import_Graphics TRUE)
       set(_Terreate_import_Core TRUE)
+    elseif(_Terreate_requested_component STREQUAL "IntegrationAssetRendering" AND
+           _Terreate_integration_asset_rendering_available)
+      # It connects Asset and Rendering, so their targets (and Geometry and Core) come with it.
+      set(_Terreate_import_IntegrationAssetRendering TRUE)
+      set(_Terreate_import_Asset TRUE)
+      set(_Terreate_import_Rendering TRUE)
+      set(_Terreate_import_Geometry TRUE)
+      set(_Terreate_import_Core TRUE)
     elseif(_Terreate_requested_component STREQUAL "AdapterAssetImageStb" AND
            _Terreate_adapter_asset_image_stb_available)
       # It decodes into Asset's ImageData, so Asset and Core come with it. Nothing
@@ -1269,7 +1291,7 @@ endif()
 # Terreate::Platform, Terreate::Asset and Terreate::Graphics, which the earlier
 # iterations have just imported.
 foreach(_Terreate_component IN ITEMS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
-                                  IntegrationAssetGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
+                                  IntegrationAssetGraphics IntegrationAssetRendering AdapterAssetImageStb AdapterAssetGltfCgltf
                                   AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
                                   AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
   set(Terreate_${_Terreate_component}_FOUND FALSE)
@@ -1302,6 +1324,8 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
     set(_Terreate_component_upper INTEGRATION_PLATFORM_GRAPHICS)
   elseif(_Terreate_component STREQUAL "IntegrationAssetGraphics")
     set(_Terreate_component_upper INTEGRATION_ASSET_GRAPHICS)
+  elseif(_Terreate_component STREQUAL "IntegrationAssetRendering")
+    set(_Terreate_component_upper INTEGRATION_ASSET_RENDERING)
   elseif(_Terreate_component STREQUAL "AdapterAssetGltfCgltf")
     set(_Terreate_component_upper ADAPTER_ASSET_GLTF_CGLTF)
   elseif(_Terreate_component STREQUAL "AdapterAssetDraco")
@@ -1331,7 +1355,7 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
         string(CONCAT Terreate_NOT_FOUND_MESSAGE
           "Terreate does not provide requested component '${_Terreate_component}'; "
           "supported components are Core, Asset, Geometry, Rendering, Platform, Graphics, "
-          "IntegrationPlatformGraphics, IntegrationAssetGraphics, AdapterAssetImageStb, "
+          "IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, AdapterAssetImageStb, "
           "AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu, AdapterGraphicsSpirvReflect, AdapterGraphicsShaderc, AdapterAssetFreetype, and AdapterAssetHarfbuzz")
       endif()
   elseif(NOT Terreate_${_Terreate_component}_FOUND)
@@ -1381,6 +1405,13 @@ foreach(_Terreate_component IN LISTS Terreate_FIND_COMPONENTS)
       if(NOT Terreate_NOT_FOUND_MESSAGE)
         set(Terreate_NOT_FOUND_MESSAGE
           "Terreate IntegrationAssetGraphics is unavailable because Graphics is unavailable")
+      endif()
+    elseif(_Terreate_component STREQUAL "IntegrationAssetRendering" AND
+           _Terreate_integration_asset_rendering_built AND
+           NOT _Terreate_integration_asset_rendering_available)
+      if(NOT Terreate_NOT_FOUND_MESSAGE)
+        set(Terreate_NOT_FOUND_MESSAGE
+          "Terreate IntegrationAssetRendering is unavailable because Asset, Rendering or Geometry is not built")
       endif()
     elseif(_Terreate_component STREQUAL "AdapterGraphicsSpirvReflect" AND
            _Terreate_adapter_graphics_spirv_reflect_built AND

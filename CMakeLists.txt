@@ -60,6 +60,18 @@ endif()
 option(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS
   "Build the optional Terreate Asset-Graphics Integration component"
   ${_terreate_integration_asset_graphics_default})
+# The Asset-Rendering Integration (#286, part 3) converts Asset node transforms and lights into
+# Rendering values on the CPU. Same rule: on by default only when both of its dependencies are, and
+# a configure error when asked for without one of them. Asset and Rendering never depend on each
+# other or on it.
+if(TERREATE_BUILD_ASSET AND TERREATE_BUILD_RENDERING)
+  set(_terreate_integration_asset_rendering_default ON)
+else()
+  set(_terreate_integration_asset_rendering_default OFF)
+endif()
+option(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING
+  "Build the optional, CPU-only Terreate Asset-Rendering Integration component"
+  ${_terreate_integration_asset_rendering_default})
 # The stb_image Adapter (#277) decodes baseline image formats from memory into an
 # Asset ImageData. stb_image is a single header compiled into the Adapter's static
 # library only: it is a build-time input, never a package dependency. Where the
@@ -1267,6 +1279,18 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
   endforeach()
 endif()
 
+if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+  foreach(_terreate_integration_dependency IN ITEMS ASSET RENDERING)
+    if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
+      message(FATAL_ERROR
+        "TERREATE_BUILD_INTEGRATION_ASSET_RENDERING=ON requires "
+        "TERREATE_BUILD_${_terreate_integration_dependency}=ON; Terreate does "
+        "not enable a component implicitly. Enable it, or set "
+        "TERREATE_BUILD_INTEGRATION_ASSET_RENDERING=OFF")
+    endif()
+  endforeach()
+endif()
+
 if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
   if(NOT TERREATE_BUILD_ASSET)
     message(FATAL_ERROR
@@ -1650,6 +1674,9 @@ endif()
 if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
   add_subdirectory(integrations/asset-graphics)
 endif()
+if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+  add_subdirectory(integrations/asset-rendering)
+endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
   add_subdirectory(adapters/asset-image-stb)
 endif()
@@ -1998,6 +2025,36 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     add_library(terreate_rendering_header_check OBJECT ${_terreate_rendering_header_sources})
     target_link_libraries(terreate_rendering_header_check PRIVATE Terreate::Rendering)
     terreate_configure_target(terreate_rendering_header_check)
+  endif()
+
+  # #286 part 3: the CPU-only Asset-Rendering Integration. The test links the Integration (Asset,
+  # Rendering, Geometry, Core) and nothing else: no Graphics, Platform, Vulkan or GLFW.
+  if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+    add_executable(terreate_integration_asset_rendering_tests
+      tests/test_integration_asset_rendering.cpp)
+    target_link_libraries(terreate_integration_asset_rendering_tests PRIVATE
+      Terreate::IntegrationAssetRendering)
+    terreate_configure_target(terreate_integration_asset_rendering_tests)
+    add_test(NAME integration.asset_rendering
+      COMMAND terreate_integration_asset_rendering_tests)
+    set_tests_properties(integration.asset_rendering PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_rendering: asset_rendering=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_rendering: (assertion=FAIL|.*BLOCKED)")
+
+    set(_terreate_asset_rendering_header_sources "")
+    foreach(_terreate_asset_rendering_header IN ITEMS transform light)
+      set(_terreate_asset_rendering_header_source
+        "${CMAKE_CURRENT_BINARY_DIR}/asset_rendering_header_check/${_terreate_asset_rendering_header}.cpp")
+      file(GENERATE OUTPUT "${_terreate_asset_rendering_header_source}"
+        CONTENT "#include <terreate/integration/asset_rendering/${_terreate_asset_rendering_header}.hpp>\n")
+      list(APPEND _terreate_asset_rendering_header_sources
+        "${_terreate_asset_rendering_header_source}")
+    endforeach()
+    add_library(terreate_asset_rendering_header_check OBJECT
+      ${_terreate_asset_rendering_header_sources})
+    target_link_libraries(terreate_asset_rendering_header_check PRIVATE
+      Terreate::IntegrationAssetRendering)
+    terreate_configure_target(terreate_asset_rendering_header_check)
   endif()
 
   if(TERREATE_BUILD_GRAPHICS)
@@ -3608,6 +3665,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetGraphicsTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+    export(TARGETS terreate_integration_asset_rendering
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetRenderingTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
   if(TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
     export(TARGETS terreate_adapter_asset_image_stb
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetImageStbTargets.cmake"
@@ -3738,6 +3800,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
     install(EXPORT TerreateIntegrationAssetGraphicsTargets
       FILE TerreateIntegrationAssetGraphicsTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+    install(EXPORT TerreateIntegrationAssetRenderingTargets
+      FILE TerreateIntegrationAssetRenderingTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

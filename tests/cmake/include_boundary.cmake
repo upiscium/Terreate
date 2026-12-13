@@ -494,6 +494,29 @@ _terreate_case(integration_includes_other_integration
   "dependency-direction: integrations/asset-graphics/src/i\\.cc:1: component 'integration/asset_graphics' includes component 'integration/platform_graphics'"
   ${_fx_core}
   "integrations/asset-graphics/src/i.cc" "#include <terreate/integration/platform_graphics/surface.hpp>")
+# The Asset-Rendering Integration (#286) sees exactly Asset and Rendering (plus Geometry and Core);
+# Asset and Rendering never see each other or the bridge.
+set(_fx_rendering "modules/rendering/include/terreate/rendering/transform.hpp" "#include <terreate/geometry/matrix.hpp>")
+_terreate_case(asset_rendering_legal_includes ""
+  ${_fx_core} ${_fx_asset} ${_fx_rendering}
+  "integrations/asset-rendering/src/ok.cpp"
+  "#include <terreate/asset/model_data.hpp>\n#include <terreate/rendering/light.hpp>\n#include <terreate/geometry/matrix.hpp>\n#include <terreate/core/result.hpp>")
+_terreate_case(asset_rendering_includes_graphics
+  "dependency-direction: integrations/asset-rendering/src/g\\.cpp:2: component 'integration/asset_rendering' includes component 'graphics'"
+  ${_fx_core} ${_fx_asset} ${_fx_rendering}
+  "integrations/asset-rendering/src/g.cpp" "#include <terreate/asset/model_data.hpp>\n#include <terreate/graphics/device.hpp>")
+_terreate_case(asset_rendering_includes_asset_graphics
+  "dependency-direction: integrations/asset-rendering/src/i\\.cpp:1: component 'integration/asset_rendering' includes component 'integration/asset_graphics'"
+  ${_fx_core}
+  "integrations/asset-rendering/src/i.cpp" "#include <terreate/integration/asset_graphics/mesh_upload.hpp>")
+_terreate_case(asset_includes_rendering
+  "dependency-direction: modules/asset/src/r\\.cpp:2: component 'asset' includes component 'rendering'"
+  ${_fx_core} ${_fx_asset} ${_fx_rendering}
+  "modules/asset/src/r.cpp" "#include <terreate/asset/image.hpp>\n#include <terreate/rendering/transform.hpp>")
+_terreate_case(rendering_includes_asset_rendering
+  "dependency-direction: modules/rendering/src/b\\.cpp:1: component 'rendering' includes component 'integration/asset_rendering'"
+  ${_fx_core} ${_fx_rendering}
+  "modules/rendering/src/b.cpp" "#include <terreate/integration/asset_rendering/light.hpp>")
 _terreate_case(example_reaches_private_header
   "private-reach: examples/e/main\\.cpp:1: '@examples' includes \"instance_query\\.hpp\""
   ${_fx_graphics_private}

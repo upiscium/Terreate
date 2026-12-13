@@ -17,6 +17,7 @@ namespace each:
 | Graphics | `terreate::graphics` | Vulkan Instance to Swapchain, resources, commands, submission |
 | Platform-Graphics Integration | `terreate::integration::platform_graphics` | A Window's Surface |
 | Asset-Graphics Integration | `terreate::integration::asset_graphics` | A MeshData to Graphics buffers and upload items |
+| Asset-Rendering Integration | `terreate::integration::asset_rendering` | An Asset node transform and light to Rendering `Transform`, `Mat4` and `Light` (CPU only) |
 | stb_image Adapter | `terreate::adapter::asset_image_stb` | Image bytes in memory to a CPU-side `ImageData` |
 | cgltf Adapter | `terreate::adapter::asset_gltf_cgltf` | glTF and GLB bytes in memory to a CPU-side `ModelData` |
 | Draco Adapter | `terreate::adapter::asset_draco` | Draco-compressed mesh bytes in memory to a CPU-side `MeshData` (the decoder of `KHR_draco_mesh_compression`) |
