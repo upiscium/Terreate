@@ -24,6 +24,10 @@ public:
       return "an argument selecting a mode is invalid";
     case RenderingError::invalid_matrix:
       return "the matrix is not of the accepted class";
+    case RenderingError::invalid_light_value:
+      return "a light value is out of range";
+    case RenderingError::invalid_light_direction:
+      return "a light direction is not usable";
     }
     return "unknown rendering error";
   }

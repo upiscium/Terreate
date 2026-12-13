@@ -439,14 +439,16 @@ void testErrorCategory() {
             static_cast<int>(RenderingError::degenerate_view) == 4 &&
             static_cast<int>(RenderingError::invalid_projection) == 5 &&
             static_cast<int>(RenderingError::invalid_option) == 6 &&
-            static_cast<int>(RenderingError::invalid_matrix) == 7,
+            static_cast<int>(RenderingError::invalid_matrix) == 7 &&
+            static_cast<int>(RenderingError::invalid_light_value) == 8 &&
+            static_cast<int>(RenderingError::invalid_light_direction) == 9,
         "error values are fixed (append only)");
-  for (int value = 1; value <= 7; ++value) {
+  for (int value = 1; value <= 9; ++value) {
     check(!category.message(value).empty() && category.message(value) != "unknown rendering error",
           "every named value has a message");
   }
   check(category.message(0) == "unknown rendering error" &&
-            category.message(8) == "unknown rendering error",
+            category.message(10) == "unknown rendering error",
         "an unnamed value has the unknown message");
   const std::error_code code = RenderingError::invalid_rotation;
   check(code == make_error_code(RenderingError::invalid_rotation) && code.category() == category &&
