@@ -55,7 +55,7 @@ from its own hierarchy.
 - The position and direction come from the placement through Rendering's builders, so glTF's rule applies: the light
   shines along the node's local -Z, the normalised negative third column of the matrix (a positive scale does not change
   it, a negative z scale flips it). A directional light ignores the translation and a point light the rotation.
-- Members a kind does not have are not read: the cone angles of a directional or point light, and the `name` (a `Light` has none). With a `Transform` placement the whole transform is validated first (Rendering's builder), so a NaN translation is rejected even for a directional light; a `Mat4` placement reads only the parts the kind uses. The `range` of a directional
+- Members a kind does not have are not read: the cone angles of a directional or point light, and the `name` (a `Light` has none). Both placement forms validate only the parts the kind uses (Rendering's builders), so a NaN translation is accepted for a directional light and a NaN rotation for a point light, as a `Mat4` of the same transform gives the same result. The `range` of a directional
   light cannot be stored, so a valid one is dropped; see the table below for an invalid one.
 
 ### What the bridge returns on invalid input

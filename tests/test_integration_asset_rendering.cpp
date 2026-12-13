@@ -145,11 +145,28 @@ void testDirectional() {
   check(moved && std::get<rendering::DirectionalLight>(*moved) == *d,
         "a directional light ignores the translation");
 
-  // A Transform placement is validated as a whole (Rendering's builder), so a NaN translation is
-  // rejected here even though a directional light does not use it.
-  check(hasError(bridge::toLight(light, rendering::Transform{.translation = {kNaN, 0.0F, 0.0F}}),
-                 RenderingError::non_finite_input),
-        "a Transform placement is validated whole");
+  // A Transform placement is validated like the Mat4 of the same transform: only the parts the
+  // kind uses. A directional light does not read the translation, a point light not the rotation.
+  const rendering::Transform nan_translation{.translation = {kNaN, 0.0F, 0.0F}};
+  const rendering::Transform nan_rotation{.rotation = {kNaN, 0.0F, 0.0F, 1.0F}};
+  check(bridge::toLight(light, nan_translation).has_value() &&
+            bridge::toLight(light, rendering::toMatrix(nan_translation)).has_value(),
+        "directional: a NaN translation is not seen in either form");
+  check(hasError(bridge::toLight(light, nan_rotation), RenderingError::non_finite_input) &&
+            hasError(bridge::toLight(light, rendering::toMatrix(nan_rotation)),
+                     RenderingError::non_finite_input),
+        "directional: a NaN rotation is seen in either form");
+  const auto point = makeLight(asset::LightType::point);
+  check(bridge::toLight(point, nan_rotation).has_value() &&
+            bridge::toLight(point, rendering::toMatrix(nan_rotation)).has_value(),
+        "point: a NaN rotation is not seen in either form");
+  check(hasError(bridge::toLight(point, nan_translation), RenderingError::non_finite_input) &&
+            hasError(bridge::toLight(point, rendering::toMatrix(nan_translation)),
+                     RenderingError::non_finite_input),
+        "point: a NaN translation is seen in either form");
+  const auto spot_light = makeLight(asset::LightType::spot);
+  check(!bridge::toLight(spot_light, nan_translation) && !bridge::toLight(spot_light, nan_rotation),
+        "spot: both are seen");
 
   // A valid range cannot be stored and is dropped; a bad one is an error (Asset checks it).
   auto with_range = light;

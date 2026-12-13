@@ -142,8 +142,11 @@ Placement, glTF's rule: a light shines along the node's local -Z.
   overflow).
 - `makeDirectionalLight`, `makePointLight`, `makeSpotLight`, each from a `Mat4` or a `Transform`: they read only what the
   kind has (a directional light ignores the translation, a point light the rotation), reject a matrix whose bottom row is
-  not `(0, 0, 0, 1)` (`invalid_matrix`), and return a light that passed `validate`. A `Transform` is checked with
-  `validate(Transform)` first.
+  not `(0, 0, 0, 1)` (`invalid_matrix`), and return a light that passed `validate`. The `Transform` form validates exactly the
+  parts the kind uses, like the `Mat4` form: a directional light the rotation (finite, unit length) and the z scale, a point
+  light the translation, a spot light all three; a NaN in an unused part (a translation for a directional light, a rotation
+  for a point light, the x and y scale for any kind) is not seen, and for equivalent inputs both forms give the same result or
+  error. (Before this change the `Transform` form validated the whole transform; see the CHANGELOG.)
 
 `validate` reports the first violation in this order: every component finite (`non_finite_input`, including an
 infinite `range`), then values (`invalid_light_value`), then the direction (`invalid_light_direction`).

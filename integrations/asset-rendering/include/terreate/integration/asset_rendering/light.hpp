@@ -47,8 +47,9 @@ namespace terreate::integration::asset_rendering {
 [[nodiscard]] auto toLight(const asset::LightData &light, const geometry::Mat4 &world)
     -> Result<rendering::Light>;
 
-/// The same with the world placement as a `rendering::Transform` (validated first, with the errors
-/// of `rendering::validate(Transform)` returned unchanged, then converted with `toMatrix`).
+/// The same with the world placement as a `rendering::Transform`: validated like the `Mat4` of the
+/// same transform, i.e. only the parts the kind uses (see `rendering::makeDirectionalLight`), with
+/// the errors of Rendering's builders returned unchanged.
 [[nodiscard]] auto toLight(const asset::LightData &light, const rendering::Transform &world)
     -> Result<rendering::Light>;
 
