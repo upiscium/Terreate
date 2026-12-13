@@ -677,6 +677,8 @@ list(APPEND _contradictory_command
   "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
   -DTERREATE_MATRIX_COMPONENT=Core
   -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_ASSET=OFF
+  -DTERREATE_BUILD_GEOMETRY=OFF
   -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_PLATFORM=ON
   -DTERREATE_BUILD_GRAPHICS=OFF)
@@ -692,7 +694,7 @@ endif()
 set(_contradictory_diagnostics
   "${_contradictory_output}\n${_contradictory_error}")
 if(NOT _contradictory_diagnostics MATCHES
-   "[Cc]ore.*require|require.*[Cc]ore")
+   "Terreate Platform requires Terreate Core")
   message(FATAL_ERROR
     "contradictory options did not report the Core dependency:\n"
     "${_contradictory_diagnostics}")
@@ -764,6 +766,7 @@ list(APPEND _asset_no_core_command
   "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
   -DTERREATE_MATRIX_COMPONENT=Core
   -DTERREATE_BUILD_CORE=OFF
+  -DTERREATE_BUILD_GEOMETRY=OFF
   -DTERREATE_BUILD_RENDERING=OFF
   -DTERREATE_BUILD_ASSET=ON
   -DTERREATE_BUILD_PLATFORM=OFF
@@ -778,7 +781,7 @@ if(_asset_no_core_result EQUAL 0)
 endif()
 string(REGEX REPLACE "[ \n]+" " " _asset_no_core_diagnostics
   "${_asset_no_core_output} ${_asset_no_core_error}")
-if(NOT _asset_no_core_diagnostics MATCHES "Asset.*require Terreate Core")
+if(NOT _asset_no_core_diagnostics MATCHES "Terreate Asset requires Terreate Core")
   message(FATAL_ERROR
     "Asset without Core did not report the Core dependency:\n"
     "${_asset_no_core_diagnostics}")
@@ -818,7 +821,7 @@ if(_geometry_no_core_result EQUAL 0)
 endif()
 string(REGEX REPLACE "[ \n]+" " " _geometry_no_core_diagnostics
   "${_geometry_no_core_output} ${_geometry_no_core_error}")
-if(NOT _geometry_no_core_diagnostics MATCHES "Geometry.*require Terreate Core")
+if(NOT _geometry_no_core_diagnostics MATCHES "Terreate Geometry requires Terreate Core")
   message(FATAL_ERROR
     "Geometry without Core did not report the Core dependency:\n"
     "${_geometry_no_core_diagnostics}")
