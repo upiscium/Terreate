@@ -287,30 +287,41 @@ Part 3 turns an uploaded atlas and a buffer of `GlyphInstance` records into pixe
 allowed, the library still creates no pipeline and submits nothing):
 
 - `<terreate/integration/asset_graphics/glyph_shaders.hpp>`: `GlyphShader`, `glyphShaderSpirv`,
-  `glyphFragmentShaderFor`, the `GlyphPushConstants` block and the CPU reference of the shader maths.
+  `glyphVertexShaderFor`, `glyphFragmentShaderFor`, `GlyphDataPlacement`, the `GlyphPushConstants` and
+  `GlyphDrawUniforms` blocks and the CPU reference of the shader maths.
 - `<terreate/integration/asset_graphics/glyph_render.hpp>`: the description helpers, the descriptor write,
   `glyphInstanceBufferDescription` and the draw recorder `recordGlyphDraw`.
 
 What the application does, in order (the library does only the last step for you, and only as one
-recorder):
+recorder). Where the per-draw data lives is the application's REQUIRED choice, `GlyphDataPlacement` (no default,
+0 invalid): **`uniform`** (the standard: a dynamic-offset uniform buffer, one aligned slot per draw, no push
+constants used) or **`push`** (the 28-byte push-constant block). Steps 1, 2 and 3 take it:
 
-1. `glyphShaderSpirv(shader)` -> `graphics::SpirvBinary::fromWords` -> `graphics::createShaderModule`: the vertex
-   module and the fragment module of `glyphFragmentShaderFor(atlas kind)`.
-2. `glyphDescriptorSetLayoutDescription()` -> `graphics::createDescriptorSetLayout`;
-   `glyphPipelineLayoutDescription()` -> `graphics::createPipelineLayout` with that set layout.
-3. `glyphPipelineDescription({color_format, depth_format})` (edit it if needed) ->
+1. `glyphVertexShaderFor(placement)` and `glyphFragmentShaderFor(atlas kind, placement)` ->
+   `glyphShaderSpirv(shader)` -> `graphics::SpirvBinary::fromWords` -> `graphics::createShaderModule`: the vertex
+   module and the fragment module.
+2. `glyphDescriptorSetLayoutDescription(placement)` -> `graphics::createDescriptorSetLayout`;
+   `glyphPipelineLayoutDescription(placement, application_ranges)` -> `graphics::createPipelineLayout` with that set
+   layout.
+3. `glyphPipelineDescription({placement, color_format, depth_format})` (edit it if needed) ->
    `graphics::createGraphicsPipeline(device, layout, vertex, fragment, description)`.
-4. A descriptor set from the application's pool, written once per atlas by `updateGlyphAtlasDescriptor`.
-5. Per frame, inside the application's own Dynamic Rendering scope with viewport and scissor set:
+4. A descriptor set from the application's pool, written once per atlas by `updateGlyphAtlasDescriptor` (and, for
+   `uniform`, `updateGlyphDrawDescriptor` for the per-draw buffer).
+5. `uniform`: one per-draw buffer per frame in flight (`glyphDrawUniformBufferDescription`), one slot per draw
+   written with `writeGlyphDrawUniforms`.
+6. Per frame, inside the application's own Dynamic Rendering scope with viewport and scissor set:
    `recordGlyphDraw`.
 
 ### The shaders and their kinds
 
 The GLSL is `integrations/asset-graphics/shaders/glyph.vert` and `glyph.frag`. There is one SPIR-V blob per
-variant (not specialization constants: each shader stays free of branches and each pipeline is a plain two-module
-`createGraphicsPipeline`): one vertex blob and five fragment blobs, selected by `glyphShaderSpirv(GlyphShader)`:
+variant and placement (not specialization constants: each shader stays free of branches and each pipeline is a plain
+two-module `createGraphicsPipeline`): per placement one vertex blob and five fragment blobs, selected by
+`glyphShaderSpirv(GlyphShader)`. The `_uniform` blobs are the same GLSL built with `-DGLYPH_UNIFORM`, which reads the
+per-draw block from a uniform buffer instead of push constants; the `push` blobs are unchanged. The table is the
+`push` set (`glyphFragmentShaderFor(kind, placement)` and `glyphVertexShaderFor(placement)` pick the right one):
 
-| `GlyphShader` | atlas kind | what the fragment shader reads |
+| `GlyphShader` (`push`; `uniform` adds `_uniform`) | atlas kind | what the fragment shader reads |
 | --- | --- | --- |
 | `fragment_coverage` | `coverage` | opacity = `texture().r` |
 | `fragment_sdf` | `sdf`, `psdf` (a pseudo distance field is read like a distance field) | distance = `.r` |
@@ -318,7 +329,8 @@ variant (not specialization constants: each shader stays free of branches and ea
 | `fragment_mtsdf` | `mtsdf` | the same as `msdf`: the baseline uses `median(r, g, b)` only; the true distance in `.a` (for outline and shadow effects) is a later change |
 | `fragment_color_bgra` | `color_bgra` | the texel's colour; the BGRA order is undone by the view's swizzle |
 
-`glyphFragmentShaderFor(kind)` gives the right one. The vertex shader is the same for every kind. Entry point
+`glyphFragmentShaderFor(kind, placement)` gives the right one. The vertex shader is the same for every kind
+(`glyphVertexShaderFor(placement)`). Entry point
 `main` (`glyph_shader_entry_point`).
 
 **Vertex shader.** The instance attributes are `position`, `size`, `uv` (`u0, v0, u1, v1`), `color` (R8G8B8A8_UNORM)
@@ -363,11 +375,14 @@ The shaders output premultiplied colour, so the pipeline blends `src = ONE`, `ds
 AND alpha, operation `ADD`, write mask RGBA (`glyphBlendAttachmentState()`, used by `glyphPipelineDescription`). Over
 a cleared transparent target the result is premultiplied; over an opaque background it is the usual "over" blend.
 
-### Push constants
+### Where the per-draw data lives (`GlyphDataPlacement`)
 
-One range, stages vertex and fragment, offset 0, 28 bytes (`glyphPushConstantRanges()`), the C++ struct
-`GlyphPushConstants` (static assertions on every offset and the size), which the vertex and fragment GLSL blocks
-match under the std430-like push-constant rules:
+The shaders need, per draw, the viewport size and the numbers of the atlas being drawn (`GlyphAtlasParams`): 28
+bytes. The data changes per draw (the viewport per target, the atlas numbers per atlas, and one frame draws several
+atlases), so a single per-frame uniform buffer would not do; the standard placement uses a DYNAMIC uniform buffer with
+one aligned slot per draw. The application chooses (REQUIRED field of `GlyphPipelineRequest` and `GlyphDrawParams`,
+no default, 0 invalid); the project rule (docs/architecture/index.md) makes `uniform` the standard and the push-constant
+placement the alternative.
 
 | member | type | offset | meaning |
 | --- | --- | --- | --- |
@@ -377,48 +392,91 @@ match under the std430-like push-constant rules:
 | `page_w` | float | 16 | page width in texels |
 | `page_h` | float | 20 | page height in texels |
 | `premultiplied` | uint32 | 24 | 0 or 1; only `color_bgra` reads it |
+| `reserved` | uint32 | 28 | `uniform` only: 0, unread; pads the block to 32 bytes |
+
+**`uniform`** (the standard). The members above, in a std140 uniform block (`GlyphDrawUniforms`, 32 bytes, static
+assertions on every offset) at set 0, binding 1 (`glyph_draw_descriptor_binding`), a `UNIFORM_BUFFER_DYNAMIC`
+descriptor in the vertex and fragment stages (set layout: `glyphDescriptorSetLayoutDescription(uniform)`). No push
+constants are used, so `glyphPushConstantRanges(uniform)` is empty and ALL of the device's push-constant budget is the
+application's (`glyphFreePushConstantSpace(uniform, max_push_constants_size)`). One buffer per frame in flight holds
+one slot per draw: `glyphDrawUniformSlotBytes(minUniformBufferOffsetAlignment)` (the block rounded up to the device
+limit), `glyphDrawUniformBufferDescription(slot_count, slot_bytes)` (uniform usage, host-visible),
+`writeGlyphDrawUniforms(buffer, slot, slot_bytes, atlas params, viewport)` (validates the numbers, copies through the
+mapping and flushes that range; `packGlyphDrawUniformSlot` is the same copy into any byte range) and
+`updateGlyphDrawDescriptor` (binding 1, range 32 bytes, so the dynamic offset of each draw moves the window by whole
+slots). A draw names its slot with `GlyphDrawParams::draw_uniform_buffer` and `draw_uniform_offset`
+(`slot * slot_bytes`); `atlas` and `viewport_px` of the params are not read. The GPU must not read a buffer while it
+is rewritten, as for any host-written buffer: one buffer per frame in flight.
+
+**`push`**. One range, stages vertex and fragment, offset 0, 28 bytes (`glyphPushConstantRanges(push)`), the C++ struct
+`GlyphPushConstants` (static assertions on every offset and the size), which the vertex and fragment GLSL blocks
+match under the std430-like push-constant rules. `recordGlyphDraw` pushes it from `atlas` and `viewport_px`. The
+descriptor set layout has binding 0 only. 28 bytes is far below the 128 bytes every device guarantees, but the range
+names BOTH graphics stages and Vulkan allows one push-constant range per stage, so no application range fits next to it:
+`glyphFreePushConstantSpace(push, ...)` is offset 28, size 0, and `glyphPipelineLayoutDescription(push, ranges)` refuses
+a range with the vertex or fragment stage (`invalid_push_range`). An application that needs push constants of its own
+uses `uniform`.
 
 The task description listed the first five members; `premultiplied` is added because the colour shader needs to
 know whether the pages are premultiplied (`GlyphAtlasParams::premultiplied`) and a second colour blob per alpha mode
-would double the blobs for one bit. 28 bytes is far below the 128 bytes every device guarantees. The test checks
-that the member offsets decorated in every blob equal `offsetof`.
+would double the blobs for one bit. The test checks that the member offsets decorated in every blob equal
+`offsetof` of the struct of its placement, that the `uniform` blobs have no push-constant variable and bind the block at
+set 0, binding 1, and that the `push` blobs have no binding 1. The draws of both placements give identical pixels (the
+GPU tests compare the readbacks byte for byte).
+
+An application's own push-constant range with `uniform`: `glyphPipelineLayoutDescription(uniform, ranges,
+max_push_constants_size)` appends the ranges after checking them (a stage mask, a size and offset that are multiples
+of 4, inside the limit, one range per stage). No glyph shader reads such a range (they read the uniform block); it is for
+the application's own shaders or for pipelines that mix the helper's draws with its own, and the tests check the layout,
+the pipeline and the draw with one, not a read.
 
 ### The descriptor and the vertex layout
 
-- Descriptor set layout (`glyphDescriptorSetLayoutDescription()`): set 0, binding 0 (`glyph_atlas_descriptor_binding`),
+- Descriptor set layout (`glyphDescriptorSetLayoutDescription(placement)`): set 0, binding 0 (`glyph_atlas_descriptor_binding`),
   `COMBINED_IMAGE_SAMPLER`, count 1, fragment stage. The immutable-sampler option is not used: the layout description
   has none, and the sampler comes from `GlyphAtlasGpu` (made by `glyphAtlasSamplerDescription`), so one set layout
   serves every atlas. `glyphAtlasDescriptorWrite(image, view, sampler)` and `updateGlyphAtlasDescriptor(device, layout,
   set, GlyphAtlasGpu)` write image view, sampler and layout `SHADER_READ_ONLY_OPTIMAL` through
-  `graphics::combinedImageSamplerWrite` and `graphics::updateDescriptorSet`.
+  `graphics::combinedImageSamplerWrite` and `graphics::updateDescriptorSet`. For `uniform` the layout also has binding 1,
+  the dynamic uniform buffer (see "Where the per-draw data lives").
 - Vertex layout (`glyphVertexLayout()`, built with `graphics::vertexLayout` and `vertexAttribute<&GlyphInstance::member>`,
   so the offsets cannot drift from the struct): binding 0, stride 40, `eInstance` rate; location 0 `position`
   `R32G32_SFLOAT` at 0, 1 `size` `R32G32_SFLOAT` at 8, 2 `uv` `R32G32B32A32_SFLOAT` at 16, 3 `color` `R8G8B8A8_UNORM` at
   32, 4 `page` `R32_UINT` at 36.
-- `glyphPipelineDescription({color_format, depth_format})` returns a partly filled
+- `glyphPipelineDescription({placement, color_format, depth_format})` returns a partly filled
   `graphics::GraphicsPipelineDescription`: entry points `main`, the vertex layout applied, `TRIANGLE_STRIP` without
   primitive restart, no culling, no depth test or write (`depth_format` only declares the attachment so the pipeline
   is compatible with a scope that has one), one colour attachment of `color_format` with the blend state above. An
-  undefined `color_format` is `GlyphRenderError::invalid_request`. The shader modules, the pipeline layout and the
+  undefined `color_format` or a `placement` that is not an enumerator (the value 0) is `GlyphRenderError::invalid_request`
+  (the description is the same for both placements; the field makes the choice explicit). The shader modules, the pipeline layout and the
   pipeline cache are not part of `GraphicsPipelineDescription` in this API: they are arguments of
   `createGraphicsPipeline`. Viewport and scissor are dynamic in every Graphics pipeline.
 
 ### The draw helper contract
 
 `recordGlyphDraw(device, command, scope, GlyphDrawParams)` takes a `GlyphDrawParams` (borrowed pointers to the
-pipeline, pipeline layout, descriptor set and instance buffer; `instance_offset`, `instance_count`, the atlas's
-`GlyphAtlasParams`, `viewport_px`) and the application's active `graphics::RenderingScope` (the Graphics draw recorder
-needs one; it is a separate argument rather than a member because it is move-only). It records, in order, and nothing
-else: `recordBindPipeline` (stateful), `recordBindDescriptorSets` (set 0), `recordPushConstants`
-(`GlyphPushConstants`, vertex and fragment), `recordBindVertexBuffers` (binding 0 at `instance_offset`) and
-`recordDraw(4, instance_count, 0, 0)` through the stateful `GraphicsBindingState` (a local value that lives for the
-call), so the bound pipeline's vertex input and the bound buffer are checked against the draw. Before any command
-it runs `validateGlyphDraw`: non-null and valid resources (`null_resource`), a finite positive viewport
-(`invalid_viewport`), usable atlas numbers (`invalid_atlas_params`), `eVertexBuffer` usage
-(`instance_buffer_usage`), an offset multiple of 4 (`misaligned_instance_offset`),
-`offset + instance_count * 40 <= buffer size` without overflow (`instance_range_out_of_bounds`) and the pipeline's
-effective vertex input equal to `glyphVertexLayout()` and its topology `TRIANGLE_STRIP` (`pipeline_vertex_input_mismatch`; blend state and the rest are not checked). An `instance_count` of 0
-records nothing and succeeds. `validateGlyphInstanceRange` is the pure part (usable without a device).
+pipeline, pipeline layout, descriptor set and instance buffer; `instance_offset`, `instance_count`, the REQUIRED
+`placement`, and for `uniform` the per-draw buffer and the dynamic offset of the draw's slot, for `push` the atlas's
+`GlyphAtlasParams` and `viewport_px`) and the application's active `graphics::RenderingScope` (the Graphics draw
+recorder needs one; it is a separate argument rather than a member because it is move-only). It records, in order, and
+nothing else: `recordBindPipeline` (stateful), `recordBindDescriptorSets` (set 0; for `uniform` with the one dynamic
+offset), `recordPushConstants` (`push` only: `GlyphPushConstants`, vertex and fragment), `recordBindVertexBuffers`
+(binding 0 at `instance_offset`) and `recordDraw(4, instance_count, 0, 0)` through the stateful `GraphicsBindingState`
+(a local value that lives for the call), so the bound pipeline's vertex input and the bound buffer are checked against
+the draw. Before any command it runs `validateGlyphDraw`: non-null and valid resources (`null_resource`), a placement
+that is an enumerator (`invalid_request`), for `push` a finite positive viewport (`invalid_viewport`) and usable atlas
+numbers (`invalid_atlas_params`; `uniform` validated them when the slot was written, by `writeGlyphDrawUniforms`),
+`eVertexBuffer` usage (`instance_buffer_usage`), an offset multiple of 4 (`misaligned_instance_offset`),
+`offset + instance_count * 40 <= buffer size` without overflow (`instance_range_out_of_bounds`), the pipeline's
+effective vertex input equal to `glyphVertexLayout()` and its topology `TRIANGLE_STRIP` (`pipeline_vertex_input_mismatch`;
+blend state and the rest are not checked), the layout for the placement (`layout_mismatch`: the helper's push range
+among the ranges of the layout for `push` and none for `uniform`, binding 0 of set 0 a combined image sampler, and
+binding 1 a dynamic uniform buffer for `uniform` and absent for `push`; the application's own ranges are allowed) and,
+for `uniform`, the per-draw buffer (`draw_uniform_buffer_usage`) and the slot (`draw_uniform_out_of_bounds`: offset a
+multiple of 16 and 32 bytes inside the buffer; Graphics also checks the device's offset alignment). It cannot see which
+SPIR-V a pipeline has, so a `push` pipeline used with `uniform` params is caught only through the layout. An
+`instance_count` of 0 records nothing and succeeds. `validateGlyphInstanceRange` is the pure part (usable without a
+device).
 
 It owns nothing and keeps no state. It never begins or ends rendering, sets no viewport or scissor, records no
 barrier, and never submits or waits: the application calls it inside its own scope after setting the viewport and
@@ -463,26 +521,29 @@ version may give different words for the same GLSL; the golden hashes of `glyph_
 `integration.asset_graphics.glyph_shader_drift` (a CMake script, no shader compiler needed) compares the recorded
 SHA-256 with the two GLSL files and fails when a GLSL file changed without regeneration. The CPU test
 `integration.asset_graphics.glyph_shaders` validates every blob (magic number, instruction stream, only the `Shader`
-capability, exactly one entry point `main` of the right stage, the push-constant member offsets) and pins the words
+capability, exactly one entry point `main` of the right stage, the member offsets of the block of its placement, no push-constant variable for `uniform`, binding 1 only for `uniform`) and pins the words
 with a golden FNV-1a hash.
 
 The GLSL files are NOT installed: the installed library carries the SPIR-V, and a consumer that wants its own shader
-takes the GLSL from the source tree as a starting point (the vertex layout, descriptor set, push-constant block and
+takes the GLSL from the source tree as a starting point (the vertex layout, descriptor set, per-draw block and
 blend state above are the contract), compiles it with its own tools and builds the pipeline from
 `glyphPipelineDescription` (edit the entry points or the description as needed), or replaces only the fragment shader.
-`GlyphPushConstants`, `glyphScreenPxRange`, `glyphFieldOpacity` and `glyphMedian` are public so that a custom shader can
+`GlyphPushConstants`, `GlyphDrawUniforms`, `glyphScreenPxRange`, `glyphFieldOpacity` and `glyphMedian` are public so that a custom shader can
 be checked against the baseline.
 
 ### Errors
 
-`GlyphRenderError` (category `terreate.integration.asset_graphics.glyph_render`): `invalid_request` (an undefined
+`GlyphRenderError` (category `terreate.integration.asset_graphics.glyph_render`): `invalid_request` (an undefined placement, an undefined
 colour format, a zero count for a buffer description), `null_resource`, `invalid_viewport`, `invalid_atlas_params`,
 `instance_range_out_of_bounds`, `instance_buffer_usage`, `misaligned_instance_offset`, `pipeline_vertex_input_mismatch`,
-`size_overflow`. The errors of the Graphics recorders are returned unchanged.
+`size_overflow`, `layout_mismatch` (the layout is not the one of the placement), `invalid_push_range` (an application range that does
+not fit), `draw_uniform_buffer_usage` and `draw_uniform_out_of_bounds` (the per-draw buffer and slot of `uniform`). The errors of the
+Graphics recorders are returned unchanged.
 
 ### Verification of part 3
 
-- `integration.asset_graphics.glyph_shaders` (CPU): the blobs, the description helpers (bindings, ranges, attributes and
+- `integration.asset_graphics.glyph_shaders` (CPU): the blobs of both placements (the member offsets of the block, push-constant
+  variable and binding 1 per placement), the description helpers (bindings, ranges, attributes and
   offsets against `offsetof`, the blend state, the Graphics validation of the pipeline description), the formula agreement
   and the argument checks that need no device.
 - `integration.asset_graphics.glyph_shader_drift` (CMake script): the GLSL against the recorded SHA-256.
@@ -495,9 +556,15 @@ colour format, a zero count for a buffer description), `null_resource`, `invalid
   `R8G8B8A8_UNORM` target, with structural checks (an interior pixel has exactly the instance colour, an exterior pixel is
   untouched), a negative control (the reference with the quads moved one pixel must differ far above the tolerance), a blend
   over an opaque background, `recordGlyphDraw` with refused arguments and an accepted zero count, and the dynamic text
-  recipe over three frames.
+  recipe over three frames. EVERY case runs in both placements (`push` and `uniform`): each against the CPU reference, and
+  the readbacks of the two placements must be IDENTICAL (the same arithmetic on the same numbers; the max difference is 0,
+  not within a tolerance). The refused-argument case also covers placement 0, the placement that does not fit the layout
+  (`layout_mismatch`, both ways), a missing or wrongly used per-draw buffer and a misplaced slot; a draw with an application
+  push-constant range next to `uniform` is accepted and gives the same pixels.
 - `integration.asset_graphics.glyph_render_freetype` (GPU, with the FreeType Adapter): the fixture glyph A as coverage (1:1)
-  and as a generated r8 field (k = 1 and 2).
+  and as a generated r8 field (k = 1 and 2), in both placements with identical readbacks.
+- `example.text_scene` (GPU): the scene of examples/text in both placements, each against its expectations, and the frames of the
+  two identical pixel for pixel.
 
 **Measured differences from the CPU reference, in 1/255 (measured on lavapipe, NVIDIA and Intel; thresholds unchanged, all
 measured values are within them; see "Real-hardware verification (#539)").** Per case the test prints `measure device=... case=... max=... mean=...`:
@@ -586,7 +653,7 @@ three small headers and one `main.cpp`, so that each step below is one function 
         v
    per frame, in YOUR rendering scope:
         recordSetViewport / recordSetScissor               yours: the glyph draws set neither
-        recordGlyphDraw (once per atlas and instance range)   bind, push constants, draw 4 vertices x N instances
+        recordGlyphDraw (once per atlas and instance range)   bind (dynamic offset of the slot), draw 4 vertices x N instances
         v
    pixels: shaders output premultiplied colour; the pipeline blends ONE, ONE_MINUS_SRC_ALPHA
 ```
@@ -613,11 +680,11 @@ three small headers and one `main.cpp`, so that each step below is one function 
    is drawn at any `em_pixels` from the bake (`k = em_pixels / 32`); a coverage line is exact at its bake size (with
    `pixel_snap`, so that texels meet pixels) and uses `CoverageScalePolicy::scale` for the other two, which is blurry by
    design and is the point of the contrast.
-5. **Pipeline state.** `glyphShaderSpirv` and `glyphFragmentShaderFor(kind)` give the modules (the vertex module is shared),
-   `glyphDescriptorSetLayoutDescription` and `glyphPipelineLayoutDescription` the layouts, and `glyphPipelineDescription`
+5. **Pipeline state.** The example uses the `uniform` placement (`SceneOptions::placement`; the test draws the scene in both). `glyphShaderSpirv` with `glyphVertexShaderFor(placement)` and `glyphFragmentShaderFor(kind, placement)` give the modules (the vertex module is shared),
+   `glyphDescriptorSetLayoutDescription(placement)` and `glyphPipelineLayoutDescription(placement)` the layouts, and `glyphPipelineDescription`
    the pipeline, whose blend state is the premultiplied one the shaders need (`glyphBlendAttachmentState`). The pipelines
    depend on the colour format only, so a Swapchain recreation rebuilds them only when the format changes; the extent
-   appears nowhere in the scene (the viewport is set from the acquired image every frame, and the push constants carry it).
+   appears nowhere in the scene (the viewport is set from the acquired image every frame, and `Scene::updateFrame` writes it, with the atlas numbers, into the per-draw slots: one slot per atlas, and the dynamic line reuses the field atlas's slot).
 6. **The dynamic line.** The frame number in binary (a bar is 1, a ring is 0; digits with `--font`) is rebuilt every frame.
    It follows the recipe of "Instance buffers and the dynamic text recipe": a `graphics::TransientBufferPool`, one buffer
    description for the largest frame, `acquire`, write, `flush`, draw, `submitFenced`, `release` with the receipt, `collect`.

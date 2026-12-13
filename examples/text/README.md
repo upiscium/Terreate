@@ -49,7 +49,7 @@ glyph placements.
 | File | |
 | --- | --- |
 | `main.cpp` | the application: window, Swapchain, frame loop, per-frame fences, resize, retirement |
-| `text_scene.hpp` | the GPU scene without a window: atlas upload, pipelines, static and dynamic draws |
+| `text_scene.hpp` | the GPU scene without a window: atlas upload, pipelines, static and dynamic draws; the per-draw data (viewport, atlas numbers) goes through a dynamic uniform buffer (`GlyphDataPlacement::uniform`, the standard placement; `SceneOptions::placement` can also be `push`) |
 | `text_content.hpp` | the hand-built atlases, the lines and their placements (no Vulkan) |
 | `text_font.hpp` | the optional `--font` path (FreeType Adapter only) |
 | `text_shaped.hpp` | the optional `--text` path (FreeType Adapter only): `FreetypeGlyphSource` (the FreeType `GlyphSourceView`), `shapeWith`, `shapedContent` |

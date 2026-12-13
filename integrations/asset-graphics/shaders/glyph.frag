@@ -24,7 +24,8 @@
 // and px_range * k is the CPU function screenPxRange(df, draw_em_pixels) = 2 * range_px * k. The
 // clamp to 1 keeps the anti-aliasing from becoming sharper than one pixel.
 //
-// The push-constant block is shared with glyph.vert (see there).
+// The per-draw block is shared with glyph.vert (see there): a push-constant block, or, with the
+// macro GLYPH_UNIFORM in addition to the one kind macro, a std140 uniform block at set 0, binding 1.
 #if (defined(GLYPH_COVERAGE) + defined(GLYPH_SDF) + defined(GLYPH_MSDF) + defined(GLYPH_MTSDF) + \
      defined(GLYPH_COLOR_BGRA)) != 1
 #error "define exactly one of GLYPH_COVERAGE, GLYPH_SDF, GLYPH_MSDF, GLYPH_MTSDF, GLYPH_COLOR_BGRA"
@@ -32,6 +33,17 @@
 
 layout(set = 0, binding = 0) uniform sampler2DArray atlas;
 
+#ifdef GLYPH_UNIFORM
+layout(set = 0, binding = 1, std140) uniform Draw {
+  vec2 viewport_px;
+  float px_range;
+  float edge_value;
+  float page_w;
+  float page_h;
+  uint premultiplied;
+  uint reserved;
+} pc;
+#else
 layout(push_constant) uniform Push {
   vec2 viewport_px;
   float px_range;
@@ -40,6 +52,7 @@ layout(push_constant) uniform Push {
   float page_h;
   uint premultiplied;
 } pc;
+#endif
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) flat in uint v_page;

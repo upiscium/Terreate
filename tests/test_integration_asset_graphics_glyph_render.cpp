@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -76,9 +77,13 @@ void measure(const std::string &device, const std::string &name, const gk::Diffe
               static_cast<double>(d.mean_abs), d.worst_x, d.worst_y);
 }
 
+using Images = std::map<std::string, Image8>;
+
 struct Rig {
   gk::Kit &kit;
   const std::string &device;
+  /// The pixels of every scene of this placement by name, to compare the placements afterwards.
+  Images &images;
 };
 
 struct Scene {
@@ -132,6 +137,7 @@ std::optional<Image8> runScene(Rig &rig, const Scene &scene, const std::string &
                     std::to_string(difference.mean_abs) + "/255 is above " +
                     std::to_string(limits.mean));
   negativeControl(scene, result->pixels, limits.max, rig.device + ": " + name);
+  rig.images[name] = result->pixels;
   return std::move(result->pixels);
 }
 
@@ -250,12 +256,15 @@ void drawArgumentsCase(Rig &rig) {
   graphics::BufferDescription uniform;
   uniform.size = 1024;
   uniform.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-  if (gk::pipelineFor(rig.kit, ag::GlyphShader::fragment_sdf) == nullptr)
+  const auto sdf_shader =
+      ag::glyphFragmentShaderFor(asset::GlyphRasterKind::sdf, rig.kit.placement);
+  if (gk::pipelineFor(rig.kit, sdf_shader) == nullptr)
     return;
   auto not_vertex = graphics::createBuffer(rig.kit.gpu->allocator, uniform);
   if (!context.succeeded(not_vertex, "uniform Buffer"))
     return;
   ag::GlyphPipelineRequest request;
+  request.placement = rig.kit.placement;
   request.color_format = gk::target_format;
   auto description = ag::glyphPipelineDescription(request);
   if (!context.succeeded(description, "glyphPipelineDescription"))
@@ -263,7 +272,7 @@ void drawArgumentsCase(Rig &rig) {
   description->vertex_bindings[0].stride += 4;
   auto wrong_stride = graphics::createGraphicsPipeline(
       rig.kit.gpu->device, *rig.kit.pipeline_layout, *rig.kit.vertex,
-      rig.kit.fragments.at(ag::GlyphShader::fragment_sdf), *description);
+      rig.kit.fragments.at(sdf_shader), *description);
   if (!context.succeeded(wrong_stride, "a pipeline with another stride"))
     return;
 
@@ -285,10 +294,43 @@ void drawArgumentsCase(Rig &rig) {
        Error::instance_buffer_usage, false});
   draw.rejected.push_back({[&wrong_stride](ag::GlyphDrawParams &p) { p.pipeline = &*wrong_stride; },
                            Error::pipeline_vertex_input_mismatch, false});
-  draw.rejected.push_back({[](ag::GlyphDrawParams &p) { p.viewport_px = {0.0F, 64.0F}; },
-                           Error::invalid_viewport, false});
+  const bool is_uniform = rig.kit.placement == ag::GlyphDataPlacement::uniform;
+  if (!is_uniform) {
+    // The push placement reads the numbers from the params; the uniform one reads them from the
+    // slot, so these two edits are refused only for `push`.
+    draw.rejected.push_back({[](ag::GlyphDrawParams &p) { p.viewport_px = {0.0F, 64.0F}; },
+                             Error::invalid_viewport, false});
+    draw.rejected.push_back({[](ag::GlyphDrawParams &p) { p.atlas.page_w = 0.0F; },
+                             Error::invalid_atlas_params, false});
+  }
+  // The placement is required, and the layout must fit it: the other placement is refused with
+  // `layout_mismatch` (the layout of this kit has the other one's bindings and ranges).
   draw.rejected.push_back(
-      {[](ag::GlyphDrawParams &p) { p.atlas.page_w = 0.0F; }, Error::invalid_atlas_params, false});
+      {[](ag::GlyphDrawParams &p) { p.placement = {}; }, Error::invalid_request, false});
+  draw.rejected.push_back({[is_uniform](ag::GlyphDrawParams &p) {
+                             p.placement = is_uniform ? ag::GlyphDataPlacement::push
+                                                      : ag::GlyphDataPlacement::uniform;
+                             // Usable numbers, so that the refusal is the layout's and not the
+                             // numbers'.
+                             p.atlas.page_w = 64.0F;
+                             p.atlas.page_h = 64.0F;
+                             p.viewport_px = {64.0F, 64.0F};
+                           },
+                           Error::layout_mismatch, false});
+  if (is_uniform) {
+    const std::uint32_t slot_bytes = rig.kit.slot_bytes;
+    draw.rejected.push_back({[](ag::GlyphDrawParams &p) { p.draw_uniform_buffer = nullptr; },
+                             Error::null_resource, false});
+    draw.rejected.push_back(
+        {[](ag::GlyphDrawParams &p) { p.draw_uniform_buffer = p.instance_buffer; },
+         Error::draw_uniform_buffer_usage, false});
+    draw.rejected.push_back({[](ag::GlyphDrawParams &p) { p.draw_uniform_offset = 8; },
+                             Error::draw_uniform_out_of_bounds, false});
+    draw.rejected.push_back({[slot_bytes](ag::GlyphDrawParams &p) {
+                               p.draw_uniform_offset = slot_bytes * (gk::max_draws_per_frame + 1);
+                             },
+                             Error::draw_uniform_out_of_bounds, false});
+  }
   draw.rejected.push_back(
       {[](ag::GlyphDrawParams &p) { p.instance_count = 0; }, Error::null_resource, true});
   gk::FrameDescription frame;
@@ -301,6 +343,67 @@ void drawArgumentsCase(Rig &rig) {
   const auto difference = gk::compare(result->pixels, reference);
   context.check(difference.max_abs <= field_max_tolerance,
                 rig.device + ": the valid draw after the refused ones is the reference");
+}
+
+// ---- The application's own push constants next to the `uniform` placement
+// ------------------------------------------------------------------------------------------
+
+// `uniform` uses no push constants, so the application's range sits in the pipeline layout (the
+// free push space is the whole budget) and the draw is accepted and unchanged. No shader reads the
+// range: this checks the layout, the pipeline, the validation and the recorder, not a read.
+void applicationPushRangeCase(Rig &rig) {
+  if (rig.kit.placement != ag::GlyphDataPlacement::uniform)
+    return;
+  const auto &limits = rig.kit.gpu->candidate.capabilities().properties.limits;
+  const auto space = ag::glyphFreePushConstantSpace(rig.kit.placement, limits.maxPushConstantsSize);
+  if (!context.succeeded(space, "glyphFreePushConstantSpace"))
+    return;
+  context.check(space->offset == 0 && space->size == limits.maxPushConstantsSize,
+                rig.device + ": uniform leaves the whole push-constant budget");
+  auto resources = gk::makeResources(rig.kit, gk::makeAtlas({asset::GlyphRasterKind::sdf, {}}));
+  if (!resources)
+    return;
+  const auto placed = gk::placements(1.0F, orange);
+  auto instances = gk::buildInstances(context, *resources, placed, ag::CoverageScalePolicy::exact);
+  if (!instances)
+    return;
+  const std::array<vk::PushConstantRange, 1> application{vk::PushConstantRange{
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, space->offset, 16}};
+  const auto layout_description = ag::glyphPipelineLayoutDescription(rig.kit.placement, application,
+                                                                     limits.maxPushConstantsSize);
+  if (!context.succeeded(layout_description, "glyphPipelineLayoutDescription with a range"))
+    return;
+  const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*rig.kit.set_layout};
+  auto layout =
+      graphics::createPipelineLayout(rig.kit.gpu->device, set_layouts, *layout_description);
+  if (!context.succeeded(layout, "a PipelineLayout with an application push-constant range"))
+    return;
+  ag::GlyphPipelineRequest request;
+  request.placement = rig.kit.placement;
+  request.color_format = gk::target_format;
+  const auto description = ag::glyphPipelineDescription(request);
+  if (!context.succeeded(description, "glyphPipelineDescription"))
+    return;
+  const auto shader = ag::glyphFragmentShaderFor(asset::GlyphRasterKind::sdf, rig.kit.placement);
+  if (gk::pipelineFor(rig.kit, shader) == nullptr)
+    return;
+  auto pipeline = graphics::createGraphicsPipeline(rig.kit.gpu->device, *layout, *rig.kit.vertex,
+                                                   rig.kit.fragments.at(shader), *description);
+  if (!context.succeeded(pipeline, "a pipeline with the application's layout"))
+    return;
+  gk::DrawItem draw{resources.get(), *instances, nullptr, 0, {}, &*pipeline, &*layout};
+  gk::FrameDescription frame;
+  frame.draws.push_back(std::move(draw));
+  const auto result = gk::renderFrame(rig.kit, frame);
+  if (!result)
+    return;
+  Image8 reference = gk::filled({0, 0, 0, 0});
+  gk::drawReference(reference, resources->reference, *instances);
+  const auto difference = gk::compare(result->pixels, reference);
+  measure(rig.device, "uniform-application-push-range", difference);
+  context.check(difference.max_abs <= field_max_tolerance && difference.mean_abs <= mean_tolerance,
+                rig.device + ": a draw with an application push-constant range is the reference");
+  rig.images["application-push-range"] = result->pixels;
 }
 
 // ---- The dynamic text recipe
@@ -358,6 +461,7 @@ void dynamicTextCase(Rig &rig) {
     gk::drawReference(reference, resources->reference, *instances);
     const auto difference = gk::compare(result->pixels, reference);
     measure(rig.device, "dynamic-text-frame" + std::to_string(generation), difference);
+    rig.images["dynamic-text-frame" + std::to_string(generation)] = result->pixels;
     context.check(difference.max_abs <= field_max_tolerance &&
                       difference.mean_abs <= mean_tolerance,
                   rig.device + ": dynamic text frame " + std::to_string(generation));
@@ -378,18 +482,13 @@ void dynamicTextCase(Rig &rig) {
 // ---- The device
 // ----------------------------------------------------------------------------------------------------
 
-gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
-  const auto *plan = run.device.plan();
-  if (plan == nullptr || !plan->enabledFeatures13().dynamicRendering) {
-    std::printf("%s: device=%s SKIP reason=dynamicRendering is not available\n", test_name,
-                run.device_name.c_str());
-    return gpu_loop::DeviceOutcome::skipped;
-  }
-  const int failures_before = context.failures;
+// Every case of the file, with the per-draw data in `placement`. False when the kit could not be
+// made (a failure is recorded).
+bool runPlacement(gpu_loop::DeviceRun &run, ag::GlyphDataPlacement placement, Images &images) {
   gk::Kit kit;
-  if (!gk::initKit(kit, run, context))
-    return gpu_loop::DeviceOutcome::failed;
-  Rig rig{kit, run.device_name};
+  if (!gk::initKit(kit, run, context, placement))
+    return false;
+  Rig rig{kit, run.device_name, images};
 
   using asset::AlphaMode;
   using asset::GlyphRasterKind;
@@ -433,6 +532,54 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   blendingCase(rig);
   drawArgumentsCase(rig);
   dynamicTextCase(rig);
+  applicationPushRangeCase(rig);
+  return true;
+}
+
+// The two placements draw the SAME pixels: the shaders do the same arithmetic on the same
+// numbers, only the memory they read them from differs, so on one device the readbacks must be
+// identical, byte for byte (the CPU reference is checked per placement above, with a tolerance;
+// this is the exact comparison between the placements).
+void comparePlacements(const std::string &device, const Images &push, const Images &uniform) {
+  std::size_t matched = 0;
+  const auto same = [&](const std::string &name, const Image8 &a, const Image8 &b) {
+    const auto difference = gk::compare(a, b);
+    measure(device, "push-vs-uniform-" + name, difference);
+    context.check(difference.max_abs == 0.0F, device + ": " + name +
+                                                  ": push and uniform give identical pixels (max " +
+                                                  std::to_string(difference.max_abs) + "/255 at (" +
+                                                  std::to_string(difference.worst_x) + "," +
+                                                  std::to_string(difference.worst_y) + "))");
+  };
+  for (const auto &[name, image] : push) {
+    if (const auto found = uniform.find(name); found != uniform.end()) {
+      ++matched;
+      same(name, image, found->second);
+    }
+  }
+  // The scene with an application push-constant range (uniform only) is the plain sdf scene.
+  const auto application = uniform.find("application-push-range");
+  const auto plain = push.find("sdf-k1.000000");
+  if (application != uniform.end() && plain != push.end())
+    same("application-push-range", plain->second, application->second);
+  context.check(matched == push.size() && !push.empty(),
+                device + ": every scene of the push placement has a uniform counterpart");
+}
+
+gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
+  const auto *plan = run.device.plan();
+  if (plan == nullptr || !plan->enabledFeatures13().dynamicRendering) {
+    std::printf("%s: device=%s SKIP reason=dynamicRendering is not available\n", test_name,
+                run.device_name.c_str());
+    return gpu_loop::DeviceOutcome::skipped;
+  }
+  const int failures_before = context.failures;
+  Images push_images;
+  Images uniform_images;
+  if (!runPlacement(run, ag::GlyphDataPlacement::push, push_images) ||
+      !runPlacement(run, ag::GlyphDataPlacement::uniform, uniform_images))
+    return gpu_loop::DeviceOutcome::failed;
+  comparePlacements(run.device_name, push_images, uniform_images);
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }

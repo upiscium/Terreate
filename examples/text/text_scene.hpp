@@ -9,11 +9,16 @@
 //      loop, so waiting for it is the simple choice; textured_quad's retirement-queue upload is
 //      the non-blocking alternative) and indexes them (GlyphIndex);
 //   2. builds the instances of the STATIC lines once (buildGlyphInstances) into one buffer;
-//   3. creates the shader modules, the descriptor set layout, the pipeline layout, a descriptor
-//      pool with one set per atlas (updateGlyphAtlasDescriptor) and the two pipelines;
+//   3. creates the shader modules, the descriptor set layout, the pipeline layout (for the
+//   placement
+//      of the per-draw data the application chose; main.cpp uses `uniform`), a descriptor
+//      pool with one set per atlas (updateGlyphAtlasDescriptor, and for `uniform` also
+//      updateGlyphDrawDescriptor) and the two pipelines;
 //   4. per frame, builds the instances of the DYNAMIC line into a buffer leased from a
 //      TransientBufferPool, and records the three draws (recordGlyphDraw) into the application's
-//      own rendering scope.
+//      own rendering scope. For `uniform`, `updateFrame` first writes the per-draw numbers of the
+//      atlases (viewport size and atlas params) into one slot per atlas of a dynamic uniform buffer
+//      (writeGlyphDrawUniforms); the third draw (the dynamic line) reuses the field atlas's slot.
 // It never begins rendering, sets no viewport or scissor, records no barrier, submits nothing and
 // waits for nothing except the one upload: those stay with the caller.
 #ifndef TERREATE_EXAMPLES_TEXT_TEXT_SCENE_HPP
@@ -77,6 +82,18 @@ struct DynamicLine {
   std::uint32_t count = 0;
 };
 
+/// What the application decides when it makes a Scene (nothing here has a default that hides a
+/// decision: the placement is required).
+struct SceneOptions {
+  /// Where the per-draw data (viewport size and atlas numbers) lives (`GlyphDataPlacement`):
+  /// REQUIRED, 0 is invalid. `uniform` is the standard (a dynamic uniform buffer with one slot per
+  /// atlas; no push constants are used); `push` sends the 28-byte block as push constants.
+  ag::GlyphDataPlacement placement{};
+  /// `VkPhysicalDeviceLimits::minUniformBufferOffsetAlignment` of the device: the size of a slot of
+  /// the per-draw buffer is rounded up to it (read only for `uniform`).
+  std::uint32_t uniform_offset_alignment = 0;
+};
+
 class Scene {
 public:
   Scene(const Scene &) = delete;
@@ -86,10 +103,12 @@ public:
   ~Scene() = default;
 
   /// Everything that depends on the device but not on the Swapchain, for a colour attachment of
-  /// `color_format`. The allocator, the device and the queue must outlive the scene.
+  /// `color_format`, with the per-draw data in the placement of `options`. The allocator, the
+  /// device and the queue must outlive the scene.
   [[nodiscard]] static auto create(graphics::Device &device, const graphics::Allocator &allocator,
                                    graphics::Queue queue, SceneContent content,
-                                   vk::Format color_format) -> terreate::Result<Scene>;
+                                   vk::Format color_format, const SceneOptions &options)
+      -> terreate::Result<Scene>;
 
   /// The pipelines depend on the colour format only: rebuild them when the format of the
   /// Swapchain changes. No frame that uses the old ones may be in flight.
@@ -98,6 +117,12 @@ public:
 
   /// Builds the dynamic line of `frame` and writes it into a buffer leased from the pool.
   [[nodiscard]] auto prepareDynamic(std::uint64_t frame) -> terreate::Result<DynamicLine>;
+
+  /// `uniform`: writes the per-draw numbers of the two atlases for a render area of `viewport_px`
+  /// into the per-draw buffer (one slot per atlas); call it before `recordDraws` whenever the
+  /// viewport changes. The GPU must not be reading the buffer: this example has one frame in
+  /// flight, so call it after the previous frame's fence has signalled. A no-op for `push`.
+  [[nodiscard]] auto updateFrame(std::array<float, 2> viewport_px) -> terreate::Result<void>;
 
   /// Records the draws of the three groups into `scope` (the caller's rendering scope, with its
   /// viewport and scissor set): the field lines, the coverage lines, the dynamic line.
@@ -145,11 +170,13 @@ private:
       -> terreate::Result<void>;
   [[nodiscard]] auto createStaticBuffer(const graphics::Allocator &allocator)
       -> terreate::Result<void>;
-  [[nodiscard]] auto createPipelineState(graphics::Device &device) -> terreate::Result<void>;
+  [[nodiscard]] auto createPipelineState(graphics::Device &device,
+                                         const graphics::Allocator &allocator,
+                                         const SceneOptions &options) -> terreate::Result<void>;
   [[nodiscard]] auto drawParams(const AtlasOnGpu &atlas, const graphics::GraphicsPipeline &pipeline,
-                                const graphics::Buffer &buffer, vk::DeviceSize offset,
-                                std::uint32_t count, std::array<float, 2> viewport_px) const
-      -> ag::GlyphDrawParams;
+                                std::size_t atlas_slot, const graphics::Buffer &buffer,
+                                vk::DeviceSize offset, std::uint32_t count,
+                                std::array<float, 2> viewport_px) const -> ag::GlyphDrawParams;
 
   SceneContent content_{};
   std::vector<ag::GlyphInstance> field_instances_{};
@@ -162,6 +189,9 @@ private:
   std::optional<graphics::DescriptorSetLayout> set_layout_{};
   std::optional<graphics::PipelineLayout> pipeline_layout_{};
   std::optional<graphics::DescriptorPool> descriptor_pool_{};
+  ag::GlyphDataPlacement placement_{};
+  std::uint32_t slot_bytes_ = 0;
+  std::optional<graphics::Buffer> draw_buffer_{};
   AtlasOnGpu field_{};
   AtlasOnGpu coverage_{};
   std::optional<graphics::Buffer> static_buffer_{};
@@ -227,7 +257,13 @@ inline auto Scene::uploadAtlas(const graphics::Device &device, const graphics::A
   if (!set)
     return failed(set, "allocate the atlas descriptor set");
   gpu.set.emplace(std::move(*set));
-  return ag::updateGlyphAtlasDescriptor(device, *set_layout_, *gpu.set, gpu.upload->atlas);
+  if (auto written =
+          ag::updateGlyphAtlasDescriptor(device, *set_layout_, *gpu.set, gpu.upload->atlas);
+      !written)
+    return written;
+  if (placement_ == ag::GlyphDataPlacement::uniform)
+    return ag::updateGlyphDrawDescriptor(device, *set_layout_, *gpu.set, *draw_buffer_);
+  return {};
 }
 
 inline auto Scene::createStaticBuffer(const graphics::Allocator &allocator)
@@ -256,29 +292,37 @@ inline auto Scene::createStaticBuffer(const graphics::Allocator &allocator)
   return {};
 }
 
-inline auto Scene::createPipelineState(graphics::Device &device) -> terreate::Result<void> {
-  auto vertex = detail::makeModule(device, ag::GlyphShader::vertex);
+inline auto Scene::createPipelineState(graphics::Device &device,
+                                       const graphics::Allocator &allocator,
+                                       const SceneOptions &options) -> terreate::Result<void> {
+  placement_ = options.placement;
+  auto vertex = detail::makeModule(device, ag::glyphVertexShaderFor(placement_));
   if (!vertex)
     return failed(vertex, "the vertex shader module");
   vertex_module_.emplace(std::move(*vertex));
-  auto field_fragment = detail::makeModule(device, ag::glyphFragmentShaderFor(content_.field.kind));
+  auto field_fragment =
+      detail::makeModule(device, ag::glyphFragmentShaderFor(content_.field.kind, placement_));
   if (!field_fragment)
     return failed(field_fragment, "the field fragment shader module");
   field_fragment_.emplace(std::move(*field_fragment));
   auto coverage_fragment =
-      detail::makeModule(device, ag::glyphFragmentShaderFor(content_.coverage.kind));
+      detail::makeModule(device, ag::glyphFragmentShaderFor(content_.coverage.kind, placement_));
   if (!coverage_fragment)
     return failed(coverage_fragment, "the coverage fragment shader module");
   coverage_fragment_.emplace(std::move(*coverage_fragment));
 
-  auto set_layout =
-      graphics::createDescriptorSetLayout(device, ag::glyphDescriptorSetLayoutDescription());
+  const auto set_layout_description = ag::glyphDescriptorSetLayoutDescription(placement_);
+  if (!set_layout_description)
+    return failed(set_layout_description, "describe the descriptor set layout");
+  auto set_layout = graphics::createDescriptorSetLayout(device, *set_layout_description);
   if (!set_layout)
     return failed(set_layout, "the descriptor set layout");
   set_layout_.emplace(std::move(*set_layout));
   const std::array<const graphics::DescriptorSetLayout *, 1> layouts{&*set_layout_};
-  auto pipeline_layout =
-      graphics::createPipelineLayout(device, layouts, ag::glyphPipelineLayoutDescription());
+  const auto layout_description = ag::glyphPipelineLayoutDescription(placement_);
+  if (!layout_description)
+    return failed(layout_description, "describe the pipeline layout");
+  auto pipeline_layout = graphics::createPipelineLayout(device, layouts, *layout_description);
   if (!pipeline_layout)
     return failed(pipeline_layout, "the pipeline layout");
   pipeline_layout_.emplace(std::move(*pipeline_layout));
@@ -290,6 +334,35 @@ inline auto Scene::createPipelineState(graphics::Device &device) -> terreate::Re
   if (!pool)
     return failed(pool, "the descriptor pool");
   descriptor_pool_.emplace(std::move(*pool));
+  if (placement_ == ag::GlyphDataPlacement::uniform) {
+    // The per-draw numbers: one slot per atlas, each a multiple of the device's
+    // minUniformBufferOffsetAlignment so that its offset can be a dynamic offset.
+    const auto slot_bytes = ag::glyphDrawUniformSlotBytes(options.uniform_offset_alignment);
+    if (!slot_bytes)
+      return failed(slot_bytes, "the per-draw slot size");
+    slot_bytes_ = *slot_bytes;
+    const auto description = ag::glyphDrawUniformBufferDescription(2, slot_bytes_);
+    if (!description)
+      return failed(description, "describe the per-draw uniform buffer");
+    auto buffer = graphics::createBuffer(allocator, *description);
+    if (!buffer)
+      return failed(buffer, "create the per-draw uniform buffer");
+    draw_buffer_.emplace(std::move(*buffer));
+  }
+  return {};
+}
+
+inline auto Scene::updateFrame(std::array<float, 2> viewport_px) -> terreate::Result<void> {
+  if (placement_ != ag::GlyphDataPlacement::uniform)
+    return {};
+  const std::array<const AtlasOnGpu *, 2> atlases{&field_, &coverage_};
+  for (std::size_t slot = 0; slot < atlases.size(); ++slot) {
+    if (auto written =
+            ag::writeGlyphDrawUniforms(*draw_buffer_, static_cast<std::uint32_t>(slot), slot_bytes_,
+                                       atlases[slot]->upload->atlas.params, viewport_px);
+        !written)
+      return failed(written, "write the per-draw uniforms");
+  }
   return {};
 }
 
@@ -298,6 +371,7 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
   // The description is plain data; the shader modules and the layout are arguments of
   // createGraphicsPipeline. The blend state is the premultiplied one the shaders need.
   ag::GlyphPipelineRequest request;
+  request.placement = placement_;
   request.color_format = color_format;
   const auto description = ag::glyphPipelineDescription(request);
   if (!description)
@@ -318,11 +392,11 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
 }
 
 inline auto Scene::create(graphics::Device &device, const graphics::Allocator &allocator,
-                          graphics::Queue queue, SceneContent content, vk::Format color_format)
-    -> terreate::Result<Scene> {
+                          graphics::Queue queue, SceneContent content, vk::Format color_format,
+                          const SceneOptions &options) -> terreate::Result<Scene> {
   Scene scene;
   scene.content_ = std::move(content);
-  if (auto state = scene.createPipelineState(device); !state)
+  if (auto state = scene.createPipelineState(device, allocator, options); !state)
     return std::unexpected(state.error());
   if (auto field = scene.uploadAtlas(device, allocator, queue, scene.content_.field, scene.field_);
       !field)
@@ -377,9 +451,9 @@ inline auto Scene::prepareDynamic(std::uint64_t frame) -> terreate::Result<Dynam
 }
 
 inline auto Scene::drawParams(const AtlasOnGpu &atlas, const graphics::GraphicsPipeline &pipeline,
-                              const graphics::Buffer &buffer, vk::DeviceSize offset,
-                              std::uint32_t count, std::array<float, 2> viewport_px) const
-    -> ag::GlyphDrawParams {
+                              std::size_t atlas_slot, const graphics::Buffer &buffer,
+                              vk::DeviceSize offset, std::uint32_t count,
+                              std::array<float, 2> viewport_px) const -> ag::GlyphDrawParams {
   ag::GlyphDrawParams params;
   params.pipeline = &pipeline;
   params.layout = &*pipeline_layout_;
@@ -387,8 +461,15 @@ inline auto Scene::drawParams(const AtlasOnGpu &atlas, const graphics::GraphicsP
   params.instance_buffer = &buffer;
   params.instance_offset = offset;
   params.instance_count = count;
-  params.atlas = atlas.upload->atlas.params;
-  params.viewport_px = viewport_px;
+  params.placement = placement_;
+  if (placement_ == ag::GlyphDataPlacement::uniform) {
+    // The numbers are in the atlas's slot (updateFrame); the dynamic offset selects it.
+    params.draw_uniform_buffer = &*draw_buffer_;
+    params.draw_uniform_offset = static_cast<std::uint32_t>(atlas_slot * slot_bytes_);
+  } else {
+    params.atlas = atlas.upload->atlas.params;
+    params.viewport_px = viewport_px;
+  }
   return params;
 }
 
@@ -401,11 +482,11 @@ inline auto Scene::recordDraws(const graphics::Device &device,
   const auto coverage_count = static_cast<std::uint32_t>(coverage_instances_.size());
   const vk::DeviceSize coverage_offset = field_instances_.size() * sizeof(ag::GlyphInstance);
   const std::array<ag::GlyphDrawParams, 3> draws{
-      drawParams(field_, *field_pipeline_, *static_buffer_, 0, field_count, viewport_px),
-      drawParams(coverage_, *coverage_pipeline_, *static_buffer_, coverage_offset, coverage_count,
-                 viewport_px),
-      // The dynamic line is drawn from the field atlas.
-      drawParams(field_, *field_pipeline_, *dynamic.lease->buffer(), 0, dynamic.count,
+      drawParams(field_, *field_pipeline_, 0, *static_buffer_, 0, field_count, viewport_px),
+      drawParams(coverage_, *coverage_pipeline_, 1, *static_buffer_, coverage_offset,
+                 coverage_count, viewport_px),
+      // The dynamic line is drawn from the field atlas (its slot, slot 0).
+      drawParams(field_, *field_pipeline_, 0, *dynamic.lease->buffer(), 0, dynamic.count,
                  viewport_px)};
   for (const ag::GlyphDrawParams &params : draws) {
     if (auto recorded = ag::recordGlyphDraw(device, command, scope, params); !recorded)

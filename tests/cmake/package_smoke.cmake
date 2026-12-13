@@ -3052,30 +3052,50 @@ int main() {
       ag::glyphAtlasViewDescription(*atlas_plan).view_type != vk::ImageViewType::e2DArray)
     return 19;
   // #344 part 3: the shaders (offline SPIR-V inside the installed static library, no GLSL), the
-  // push-constant block and the description helpers are CPU only and compile and link here.
+  // per-draw blocks and the description helpers are CPU only and compile and link here, for both
+  // placements of the per-draw data (`uniform`, the standard, and `push`).
   for (const auto shader :
        {ag::GlyphShader::vertex, ag::GlyphShader::fragment_coverage, ag::GlyphShader::fragment_sdf,
         ag::GlyphShader::fragment_msdf, ag::GlyphShader::fragment_mtsdf,
-        ag::GlyphShader::fragment_color_bgra}) {
+        ag::GlyphShader::fragment_color_bgra, ag::GlyphShader::vertex_uniform,
+        ag::GlyphShader::fragment_coverage_uniform, ag::GlyphShader::fragment_sdf_uniform,
+        ag::GlyphShader::fragment_msdf_uniform, ag::GlyphShader::fragment_mtsdf_uniform,
+        ag::GlyphShader::fragment_color_bgra_uniform}) {
     const auto words = ag::glyphShaderSpirv(shader);
     if (words.size() < 5 || words[0] != 0x07230203U) return 20;
   }
-  if (ag::glyphFragmentShaderFor(asset::GlyphRasterKind::psdf) != ag::GlyphShader::fragment_sdf ||
-      sizeof(ag::GlyphPushConstants) != 28)
+  constexpr auto glyph_uniform = ag::GlyphDataPlacement::uniform;
+  constexpr auto glyph_push = ag::GlyphDataPlacement::push;
+  if (ag::glyphFragmentShaderFor(asset::GlyphRasterKind::psdf, glyph_push) !=
+          ag::GlyphShader::fragment_sdf ||
+      ag::glyphFragmentShaderFor(asset::GlyphRasterKind::psdf, glyph_uniform) !=
+          ag::GlyphShader::fragment_sdf_uniform ||
+      ag::glyphVertexShaderFor(glyph_uniform) != ag::GlyphShader::vertex_uniform ||
+      sizeof(ag::GlyphPushConstants) != 28 || sizeof(ag::GlyphDrawUniforms) != 32)
     return 21;
   const auto glyph_vertex_layout = ag::glyphVertexLayout();
   ag::GlyphPipelineRequest glyph_request;
+  glyph_request.placement = glyph_uniform;
   glyph_request.color_format = vk::Format::eR8G8B8A8Unorm;
   const auto glyph_pipeline = ag::glyphPipelineDescription(glyph_request);
+  const auto glyph_uniform_set = ag::glyphDescriptorSetLayoutDescription(glyph_uniform);
+  const auto glyph_push_set = ag::glyphDescriptorSetLayoutDescription(glyph_push);
+  const auto glyph_push_ranges = ag::glyphPushConstantRanges(glyph_push);
+  const auto glyph_uniform_ranges = ag::glyphPushConstantRanges(glyph_uniform);
   if (!glyph_vertex_layout || !glyph_pipeline ||
       glyph_pipeline->topology != vk::PrimitiveTopology::eTriangleStrip ||
-      glyph_pipeline->vertex_attributes.size() != 5 ||
-      ag::glyphDescriptorSetLayoutDescription().bindings.size() != 1 ||
-      ag::glyphPushConstantRanges().size() != 1)
+      glyph_pipeline->vertex_attributes.size() != 5 || !glyph_uniform_set || !glyph_push_set ||
+      glyph_uniform_set->bindings.size() != 2 || glyph_push_set->bindings.size() != 1 ||
+      !glyph_push_ranges || glyph_push_ranges->size() != 1 || !glyph_uniform_ranges ||
+      !glyph_uniform_ranges->empty())
     return 22;
+  // The placement is required: a request without one, and the value 0 anywhere, are refused.
   const auto no_glyph_pipeline = ag::glyphPipelineDescription({});
+  const auto no_glyph_placement = ag::glyphDescriptorSetLayoutDescription({});
   if (no_glyph_pipeline ||
-      no_glyph_pipeline.error().code() != make_error_code(ag::GlyphRenderError::invalid_request))
+      no_glyph_pipeline.error().code() != make_error_code(ag::GlyphRenderError::invalid_request) ||
+      no_glyph_placement ||
+      no_glyph_placement.error().code() != make_error_code(ag::GlyphRenderError::invalid_request))
     return 23;
   const auto no_glyph_draw = ag::validateGlyphDraw({});
   if (no_glyph_draw || no_glyph_draw.error().code() !=

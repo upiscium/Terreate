@@ -506,9 +506,14 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   if (!current)
     return fail("create the per-image synchronization objects");
 
-  // ---- The text scene: atlases uploaded, static instances built, pipelines for the format ----
-  auto scene =
-      text_example::Scene::create(*device, *allocator, queue, std::move(*content), pipeline_format);
+  // The per-draw data (viewport size, atlas numbers) goes through a dynamic uniform buffer: the
+  // standard placement of the glyph helper. `push` (28 bytes of push constants) is the alternative.
+  text_example::SceneOptions scene_options;
+  scene_options.placement = text_example::ag::GlyphDataPlacement::uniform;
+  scene_options.uniform_offset_alignment = static_cast<std::uint32_t>(
+      chosen->capabilities().properties.limits.minUniformBufferOffsetAlignment);
+  auto scene = text_example::Scene::create(*device, *allocator, queue, std::move(*content),
+                                           pipeline_format, scene_options);
   if (!scene)
     return fail("create the text scene", scene);
   std::printf("example.text: color-format=%s content=%s\n", vk::to_string(pipeline_format).c_str(),
@@ -825,6 +830,9 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
             vk::Viewport{0.0F, 0.0F, viewport_px[0], viewport_px[1], 0.0F, 1.0F}) ||
         !graphics::recordSetScissor(*device, *command, area))
       return fail("set the viewport and the scissor");
+    // The per-draw numbers of this frame (the previous frame is done: step 3).
+    if (const auto updated = scene->updateFrame(viewport_px); !updated)
+      return fail("write the per-draw uniforms", updated);
     if (const auto drawn = scene->recordDraws(*device, *command, *scope, viewport_px, *dynamic);
         !drawn)
       return fail("record the glyph draws", drawn);

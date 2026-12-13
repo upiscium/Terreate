@@ -19,11 +19,34 @@
 /// `graphics::ShaderModule`s and the pipeline.
 namespace terreate::integration::asset_graphics {
 
-/// The six SPIR-V blobs: one vertex shader and one fragment shader per way of reading the atlas.
-/// A separate blob per kind (not specialization constants) keeps each shader free of branches and
-/// each pipeline a plain `createGraphicsPipeline` of two modules.
+/// Where the per-draw data of the glyph shaders lives: the viewport size and the atlas numbers
+/// (`GlyphAtlasParams`). REQUIRED wherever it matters (a request, the draw parameters, the layout
+/// helpers): there is no default, and the value 0 is invalid. Each placement has its own SPIR-V
+/// blobs (`glyphVertexShaderFor` and `glyphFragmentShaderFor` take it), set layout and pipeline
+/// layout.
+///
+/// The data varies per draw (the viewport per target, the atlas numbers per atlas), so the
+/// `uniform` placement uses a DYNAMIC uniform buffer with one aligned slot per draw, like the mesh
+/// draw helper; one buffer per frame in flight holds the slots of that frame's draws.
+enum class GlyphDataPlacement : std::uint8_t {
+  /// The data is the 28-byte `GlyphPushConstants` (vertex and fragment stages, offset 0). The
+  /// helper's range takes both graphics stages, so no application push-constant range fits next to
+  /// it (`glyphFreePushConstantSpace`).
+  push = 1,
+  /// The data is the 32-byte `GlyphDrawUniforms` in a uniform buffer at set 0, binding 1 (a
+  /// dynamic uniform buffer, stages vertex and fragment), one aligned slot per draw
+  /// (`glyphDrawUniformSlotBytes`); no push constants are used and the application keeps all of
+  /// them. The standard placement.
+  uniform,
+};
+
+/// The six SPIR-V blobs per placement: one vertex shader and one fragment shader per way of
+/// reading the atlas. A separate blob per kind (not specialization constants) keeps each shader
+/// free of branches and each pipeline a plain `createGraphicsPipeline` of two modules. The
+/// `_uniform` blobs are the same shaders reading the `uniform` placement. Choose them with
+/// `glyphVertexShaderFor` and `glyphFragmentShaderFor`.
 enum class GlyphShader : std::uint8_t {
-  /// The vertex shader, for every atlas kind (it reads the instance buffer only).
+  /// The vertex shader (`push`), for every atlas kind (it reads the instance buffer only).
   vertex,
   /// `asset::GlyphRasterKind::coverage`: opacity is the texel's `.r`.
   fragment_coverage,
@@ -36,6 +59,15 @@ enum class GlyphShader : std::uint8_t {
   /// `color_bgra`: the texel's colour (the view's swizzle has made it RGBA) tinted by the instance
   /// colour.
   fragment_color_bgra,
+  /// The five shaders above and the vertex shader for `GlyphDataPlacement::uniform`.
+  vertex_uniform,
+  fragment_coverage_uniform,
+  fragment_sdf_uniform,
+  fragment_msdf_uniform,
+  fragment_mtsdf_uniform,
+  fragment_color_bgra_uniform,
+  /// No shader: what a `placement` that is not an enumerator selects (`glyphShaderSpirv` is empty).
+  none = 0xFF,
 };
 
 /// The entry point name of every blob (`GraphicsPipelineDescription::vertex_entry_point` and
@@ -47,29 +79,47 @@ inline constexpr const char *glyph_shader_entry_point = "main";
 /// `graphics::SpirvBinary::fromWords` and `graphics::createShaderModule`.
 [[nodiscard]] auto glyphShaderSpirv(GlyphShader shader) noexcept -> std::span<const std::uint32_t>;
 
-/// The fragment shader that reads an atlas of `kind`: `sdf` and `psdf` share one (a pseudo
-/// distance field is read like a distance field), the other kinds have their own. An atlas of any
-/// kind uses `GlyphShader::vertex` as its vertex shader.
-[[nodiscard]] constexpr auto glyphFragmentShaderFor(asset::GlyphRasterKind kind) noexcept
+/// The vertex shader of `placement`; an atlas of any kind uses it. A `placement` that is not an
+/// enumerator gives `GlyphShader::none` (an empty `glyphShaderSpirv`),
+/// so that it cannot be mistaken for a default.
+[[nodiscard]] constexpr auto glyphVertexShaderFor(GlyphDataPlacement placement) noexcept
     -> GlyphShader {
-  switch (kind) {
-  case asset::GlyphRasterKind::coverage:
-    return GlyphShader::fragment_coverage;
-  case asset::GlyphRasterKind::sdf:
-  case asset::GlyphRasterKind::psdf:
-    return GlyphShader::fragment_sdf;
-  case asset::GlyphRasterKind::msdf:
-    return GlyphShader::fragment_msdf;
-  case asset::GlyphRasterKind::mtsdf:
-    return GlyphShader::fragment_mtsdf;
-  case asset::GlyphRasterKind::color_bgra:
-    return GlyphShader::fragment_color_bgra;
+  switch (placement) {
+  case GlyphDataPlacement::push:
+    return GlyphShader::vertex;
+  case GlyphDataPlacement::uniform:
+    return GlyphShader::vertex_uniform;
   }
-  return GlyphShader::fragment_coverage;
+  return GlyphShader::none;
 }
 
-/// The push-constant block of both shaders (stages vertex and fragment, offset 0), the layout of
-/// the GLSL block
+/// The fragment shader that reads an atlas of `kind` with the data in `placement`: `sdf` and `psdf`
+/// share one (a pseudo distance field is read like a distance field), the other kinds have their
+/// own. A `placement` that is not an enumerator gives what `glyphVertexShaderFor` gives.
+[[nodiscard]] constexpr auto glyphFragmentShaderFor(asset::GlyphRasterKind kind,
+                                                    GlyphDataPlacement placement) noexcept
+    -> GlyphShader {
+  if (placement != GlyphDataPlacement::push && placement != GlyphDataPlacement::uniform)
+    return GlyphShader::none;
+  const bool uniform = placement == GlyphDataPlacement::uniform;
+  switch (kind) {
+  case asset::GlyphRasterKind::coverage:
+    return uniform ? GlyphShader::fragment_coverage_uniform : GlyphShader::fragment_coverage;
+  case asset::GlyphRasterKind::sdf:
+  case asset::GlyphRasterKind::psdf:
+    return uniform ? GlyphShader::fragment_sdf_uniform : GlyphShader::fragment_sdf;
+  case asset::GlyphRasterKind::msdf:
+    return uniform ? GlyphShader::fragment_msdf_uniform : GlyphShader::fragment_msdf;
+  case asset::GlyphRasterKind::mtsdf:
+    return uniform ? GlyphShader::fragment_mtsdf_uniform : GlyphShader::fragment_mtsdf;
+  case asset::GlyphRasterKind::color_bgra:
+    return uniform ? GlyphShader::fragment_color_bgra_uniform : GlyphShader::fragment_color_bgra;
+  }
+  return uniform ? GlyphShader::fragment_coverage_uniform : GlyphShader::fragment_coverage;
+}
+
+/// The push-constant block of `GlyphDataPlacement::push` (both shaders, stages vertex and
+/// fragment, offset 0), the layout of the GLSL block
 ///
 /// ```
 /// layout(push_constant) uniform Push {
@@ -125,6 +175,61 @@ inline constexpr std::uint32_t glyph_push_constant_bytes = sizeof(GlyphPushConst
   constants.page_h = params.page_h;
   constants.premultiplied = params.premultiplied ? 1U : 0U;
   return constants;
+}
+
+/// The per-draw uniform block of `GlyphDataPlacement::uniform` (set 0, binding 1, std140, stages
+/// vertex and fragment, bound with a dynamic offset), the layout of the GLSL block
+///
+/// ```
+/// layout(set = 0, binding = 1, std140) uniform Draw {
+///   vec2 viewport_px; float px_range; float edge_value; float page_w; float page_h;
+///   uint premultiplied; uint reserved;
+/// } pc;
+/// ```
+///
+/// std140 gives the same offsets as the push block (0, 8, 12, 16, 20, 24) and `reserved` at 28
+/// pads the block to 32 bytes, so a descriptor range of `glyph_draw_uniform_bytes` covers it
+/// whatever a driver does with the tail of a block. `reserved` is 0 and unread. Build it with
+/// `glyphDrawUniforms`.
+struct GlyphDrawUniforms {
+  std::array<float, 2> viewport_px{};
+  float px_range = 0.0F;
+  float edge_value = 0.0F;
+  float page_w = 0.0F;
+  float page_h = 0.0F;
+  std::uint32_t premultiplied = 0;
+  std::uint32_t reserved = 0;
+};
+
+static_assert(sizeof(GlyphDrawUniforms) == 32, "GlyphDrawUniforms is 32 bytes");
+static_assert(alignof(GlyphDrawUniforms) == 4);
+static_assert(offsetof(GlyphDrawUniforms, viewport_px) == 0);
+static_assert(offsetof(GlyphDrawUniforms, px_range) == 8);
+static_assert(offsetof(GlyphDrawUniforms, edge_value) == 12);
+static_assert(offsetof(GlyphDrawUniforms, page_w) == 16);
+static_assert(offsetof(GlyphDrawUniforms, page_h) == 20);
+static_assert(offsetof(GlyphDrawUniforms, premultiplied) == 24);
+static_assert(offsetof(GlyphDrawUniforms, reserved) == 28);
+static_assert(std::is_trivially_copyable_v<GlyphDrawUniforms>);
+static_assert(std::is_standard_layout_v<GlyphDrawUniforms>);
+
+/// The size of `GlyphDrawUniforms` in bytes (the range of the descriptor of binding 1).
+inline constexpr std::uint32_t glyph_draw_uniform_bytes = sizeof(GlyphDrawUniforms);
+
+/// The uniform block of a draw of an atlas with `params` into a render area of `viewport_px`: the
+/// same numbers as `glyphPushConstants`. Pure data: nothing is validated here
+/// (`writeGlyphDrawUniforms` does).
+[[nodiscard]] constexpr auto glyphDrawUniforms(const GlyphAtlasParams &params,
+                                               std::array<float, 2> viewport_px) noexcept
+    -> GlyphDrawUniforms {
+  GlyphDrawUniforms uniforms;
+  uniforms.viewport_px = viewport_px;
+  uniforms.px_range = params.px_range;
+  uniforms.edge_value = params.edge_value;
+  uniforms.page_w = params.page_w;
+  uniforms.page_h = params.page_h;
+  uniforms.premultiplied = params.premultiplied ? 1U : 0U;
+  return uniforms;
 }
 
 // ---- The maths of the shaders on the CPU

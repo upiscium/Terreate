@@ -3,8 +3,10 @@
 //   1. Every SPIR-V blob is a well-formed module: the magic number, a size that is a whole number
 //      of words, an instruction stream that ends exactly at the end, only the Shader capability,
 //      exactly one entry point named `main` of the right stage, and a push-constant block whose
-//      member offsets are those of GlyphPushConstants. Their words are pinned with golden hashes
-//      (they change with the GLSL AND with the glslang version; regenerate with
+//      member offsets are those of GlyphPushConstants (the `push` placement) or GlyphDrawUniforms
+//      (the `uniform` placement: no push-constant variable, a uniform block at set 0, binding 1,
+//      and the atlas at binding 0 of the fragment shaders). Their words are pinned with golden
+//      hashes (they change with the GLSL AND with the glslang version; regenerate with
 //      integrations/asset-graphics/shaders/make_glyph_spirv.sh and read the new values here).
 //   2. The description helpers give exactly the documented bindings, ranges, attributes and
 //   offsets.
@@ -55,6 +57,8 @@ template <typename T, typename Code> bool hasError(const terreate::Result<T> &re
 static_assert(std::is_error_code_enum_v<ag::GlyphRenderError>);
 static_assert(sizeof(ag::GlyphPushConstants) == 28);
 static_assert(ag::glyph_push_constant_bytes == 28);
+static_assert(sizeof(ag::GlyphDrawUniforms) == 32);
+static_assert(ag::glyph_draw_uniform_bytes == 32);
 
 // ---- SPIR-V
 // ----------------------------------------------------------------------------------------
@@ -63,6 +67,11 @@ constexpr std::uint32_t spirv_magic = 0x07230203U;
 constexpr std::uint32_t op_entry_point = 15;
 constexpr std::uint32_t op_capability = 17;
 constexpr std::uint32_t op_member_decorate = 72;
+constexpr std::uint32_t op_decorate = 71;
+constexpr std::uint32_t op_variable = 59;
+constexpr std::uint32_t decoration_binding = 33;
+constexpr std::uint32_t decoration_descriptor_set = 34;
+constexpr std::uint32_t storage_class_push_constant = 9;
 constexpr std::uint32_t decoration_offset = 35;
 constexpr std::uint32_t capability_shader = 1;
 constexpr std::uint32_t model_vertex = 0;
@@ -73,6 +82,8 @@ struct Module {
   std::set<std::uint32_t> capabilities;
   std::vector<std::pair<std::uint32_t, std::string>> entry_points; // execution model, name
   std::map<std::uint32_t, std::uint32_t> member_offsets;           // member index -> Offset
+  std::set<std::pair<std::uint32_t, std::uint32_t>> bindings;      // (DescriptorSet, Binding)
+  std::size_t push_constant_variables = 0;
 };
 
 std::string literalString(std::span<const std::uint32_t> words) {
@@ -92,6 +103,8 @@ Module parse(std::span<const std::uint32_t> words) {
   Module module;
   if (words.size() < 5 || words[0] != spirv_magic)
     return module;
+  std::map<std::uint32_t, std::uint32_t> sets;  // target id -> DescriptorSet
+  std::map<std::uint32_t, std::uint32_t> binds; // target id -> Binding
   std::size_t at = 5;
   while (at < words.size()) {
     const std::uint32_t head = words[at];
@@ -106,7 +119,17 @@ Module parse(std::span<const std::uint32_t> words) {
       module.entry_points.emplace_back(operands[0], literalString(operands.subspan(2)));
     if (opcode == op_member_decorate && operands.size() >= 4 && operands[2] == decoration_offset)
       module.member_offsets[operands[1]] = operands[3];
+    if (opcode == op_decorate && operands.size() >= 3 && operands[1] == decoration_descriptor_set)
+      sets[operands[0]] = operands[2];
+    if (opcode == op_decorate && operands.size() >= 3 && operands[1] == decoration_binding)
+      binds[operands[0]] = operands[2];
+    if (opcode == op_variable && operands.size() >= 3 && operands[2] == storage_class_push_constant)
+      ++module.push_constant_variables;
     at += count;
+  }
+  for (const auto &[id, binding] : binds) {
+    if (const auto set = sets.find(id); set != sets.end())
+      module.bindings.emplace(set->second, binding);
   }
   module.well_formed = at == words.size();
   return module;
@@ -127,22 +150,40 @@ struct Blob {
   ag::GlyphShader shader;
   const char *name;
   std::uint32_t model;
+  ag::GlyphDataPlacement placement;
   std::size_t words;
   std::uint64_t golden;
 };
 
 // The golden word counts and FNV-1a hashes of the blobs made by glslang 16.3.0 (see the header of
 // src/glyph_spirv.cpp). mtsdf is the same module as msdf (the baseline reads median(r, g, b)
-// only), which is why the two hashes agree.
-const std::array<Blob, 6> blobs{{
-    {ag::GlyphShader::vertex, "vertex", model_vertex, 474, 0x2567cdb5f8e956faULL},
-    {ag::GlyphShader::fragment_coverage, "fragment_coverage", model_fragment, 338,
+// only), which is why the two hashes agree; the same holds for the `uniform` pair.
+constexpr auto push = ag::GlyphDataPlacement::push;
+constexpr auto uniform = ag::GlyphDataPlacement::uniform;
+const std::array<Blob, 12> blobs{{
+    {ag::GlyphShader::vertex, "vertex", model_vertex, push, 474, 0x2567cdb5f8e956faULL},
+    {ag::GlyphShader::fragment_coverage, "fragment_coverage", model_fragment, push, 338,
      0xbb29f91fb2ca7380ULL},
-    {ag::GlyphShader::fragment_sdf, "fragment_sdf", model_fragment, 559, 0x05ee053bc111b575ULL},
-    {ag::GlyphShader::fragment_msdf, "fragment_msdf", model_fragment, 686, 0xeb3ab6b50b843f97ULL},
-    {ag::GlyphShader::fragment_mtsdf, "fragment_mtsdf", model_fragment, 686, 0xeb3ab6b50b843f97ULL},
-    {ag::GlyphShader::fragment_color_bgra, "fragment_color_bgra", model_fragment, 449,
+    {ag::GlyphShader::fragment_sdf, "fragment_sdf", model_fragment, push, 559,
+     0x05ee053bc111b575ULL},
+    {ag::GlyphShader::fragment_msdf, "fragment_msdf", model_fragment, push, 686,
+     0xeb3ab6b50b843f97ULL},
+    {ag::GlyphShader::fragment_mtsdf, "fragment_mtsdf", model_fragment, push, 686,
+     0xeb3ab6b50b843f97ULL},
+    {ag::GlyphShader::fragment_color_bgra, "fragment_color_bgra", model_fragment, push, 449,
      0x2938033b87c260a3ULL},
+    {ag::GlyphShader::vertex_uniform, "vertex_uniform", model_vertex, uniform, 488,
+     0xcd3b58322f86ec6dULL},
+    {ag::GlyphShader::fragment_coverage_uniform, "fragment_coverage_uniform", model_fragment,
+     uniform, 352, 0x21dcbd44bc44e340ULL},
+    {ag::GlyphShader::fragment_sdf_uniform, "fragment_sdf_uniform", model_fragment, uniform, 573,
+     0x1a2757d5d78d3a68ULL},
+    {ag::GlyphShader::fragment_msdf_uniform, "fragment_msdf_uniform", model_fragment, uniform, 700,
+     0xc052fb600e86be0cULL},
+    {ag::GlyphShader::fragment_mtsdf_uniform, "fragment_mtsdf_uniform", model_fragment, uniform,
+     700, 0xc052fb600e86be0cULL},
+    {ag::GlyphShader::fragment_color_bgra_uniform, "fragment_color_bgra_uniform", model_fragment,
+     uniform, 463, 0x53951d90b6a2b0a3ULL},
 }};
 
 void checkBlobs() {
@@ -163,41 +204,89 @@ void checkBlobs() {
     check(module.entry_points.size() == 1 && module.entry_points[0].first == blob.model &&
               module.entry_points[0].second == ag::glyph_shader_entry_point,
           name + ": one entry point `main` of the right stage");
-    const std::map<std::uint32_t, std::uint32_t> expected{
-        {0, offsetof(ag::GlyphPushConstants, viewport_px)},
-        {1, offsetof(ag::GlyphPushConstants, px_range)},
-        {2, offsetof(ag::GlyphPushConstants, edge_value)},
-        {3, offsetof(ag::GlyphPushConstants, page_w)},
-        {4, offsetof(ag::GlyphPushConstants, page_h)},
-        {5, offsetof(ag::GlyphPushConstants, premultiplied)}};
-    check(module.member_offsets == expected,
-          name + ": the push-constant block has the member offsets of GlyphPushConstants");
+    const bool is_vertex = blob.model == model_vertex;
+    if (blob.placement == push) {
+      const std::map<std::uint32_t, std::uint32_t> expected{
+          {0, offsetof(ag::GlyphPushConstants, viewport_px)},
+          {1, offsetof(ag::GlyphPushConstants, px_range)},
+          {2, offsetof(ag::GlyphPushConstants, edge_value)},
+          {3, offsetof(ag::GlyphPushConstants, page_w)},
+          {4, offsetof(ag::GlyphPushConstants, page_h)},
+          {5, offsetof(ag::GlyphPushConstants, premultiplied)}};
+      check(module.member_offsets == expected,
+            name + ": the push-constant block has the member offsets of GlyphPushConstants");
+      check(module.push_constant_variables == 1, name + ": one push-constant variable");
+      check(module.bindings == (is_vertex
+                                    ? std::set<std::pair<std::uint32_t, std::uint32_t>>{}
+                                    : std::set<std::pair<std::uint32_t, std::uint32_t>>{{0, 0}}),
+            name + ": only the fragment shader binds the atlas (set 0, binding 0)");
+    } else {
+      const std::map<std::uint32_t, std::uint32_t> expected{
+          {0, offsetof(ag::GlyphDrawUniforms, viewport_px)},
+          {1, offsetof(ag::GlyphDrawUniforms, px_range)},
+          {2, offsetof(ag::GlyphDrawUniforms, edge_value)},
+          {3, offsetof(ag::GlyphDrawUniforms, page_w)},
+          {4, offsetof(ag::GlyphDrawUniforms, page_h)},
+          {5, offsetof(ag::GlyphDrawUniforms, premultiplied)},
+          {6, offsetof(ag::GlyphDrawUniforms, reserved)}};
+      check(module.member_offsets == expected,
+            name + ": the uniform block has the member offsets of GlyphDrawUniforms");
+      check(module.push_constant_variables == 0, name + ": no push-constant variable");
+      check(module.bindings ==
+                (is_vertex ? std::set<std::pair<std::uint32_t, std::uint32_t>>{{0, 1}}
+                           : std::set<std::pair<std::uint32_t, std::uint32_t>>{{0, 0}, {0, 1}}),
+            name + ": the uniform block is set 0, binding 1 (and the atlas set 0, binding 0)");
+    }
     const std::uint64_t hash = fnv1a(words);
     if (!check(hash == blob.golden, name + ": golden hash")) {
-      std::fprintf(stderr, "%s: %s hash is 0x%016llxULL\n", test_name, blob.name,
-                   static_cast<unsigned long long>(hash));
+      std::fprintf(stderr, "%s: %s words=%zu hash is 0x%016llxULL\n", test_name, blob.name,
+                   words.size(), static_cast<unsigned long long>(hash));
     }
   }
   check(ag::glyphShaderSpirv(ag::GlyphShader::fragment_msdf).data() !=
             ag::glyphShaderSpirv(ag::GlyphShader::fragment_sdf).data(),
         "each blob has its own storage");
+  check(ag::glyphShaderSpirv(ag::GlyphShader::none).empty(),
+        "a value that is not a GlyphShader enumerator has no words");
 }
 
 void checkShaderSelection() {
   using asset::GlyphRasterKind;
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::coverage) == ag::GlyphShader::fragment_coverage,
+  const auto fragment = [](GlyphRasterKind kind, ag::GlyphDataPlacement placement) {
+    return ag::glyphFragmentShaderFor(kind, placement);
+  };
+  check(fragment(GlyphRasterKind::coverage, push) == ag::GlyphShader::fragment_coverage,
         "coverage selects the coverage shader");
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::sdf) == ag::GlyphShader::fragment_sdf,
+  check(fragment(GlyphRasterKind::sdf, push) == ag::GlyphShader::fragment_sdf,
         "sdf selects the sdf shader");
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::psdf) == ag::GlyphShader::fragment_sdf,
+  check(fragment(GlyphRasterKind::psdf, push) == ag::GlyphShader::fragment_sdf,
         "psdf shares the sdf shader");
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::msdf) == ag::GlyphShader::fragment_msdf,
+  check(fragment(GlyphRasterKind::msdf, push) == ag::GlyphShader::fragment_msdf,
         "msdf selects the msdf shader");
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::mtsdf) == ag::GlyphShader::fragment_mtsdf,
+  check(fragment(GlyphRasterKind::mtsdf, push) == ag::GlyphShader::fragment_mtsdf,
         "mtsdf selects the mtsdf shader");
-  check(ag::glyphFragmentShaderFor(GlyphRasterKind::color_bgra) ==
-            ag::GlyphShader::fragment_color_bgra,
+  check(fragment(GlyphRasterKind::color_bgra, push) == ag::GlyphShader::fragment_color_bgra,
         "color_bgra selects the colour shader");
+  check(fragment(GlyphRasterKind::coverage, uniform) == ag::GlyphShader::fragment_coverage_uniform,
+        "uniform: coverage");
+  check(fragment(GlyphRasterKind::sdf, uniform) == ag::GlyphShader::fragment_sdf_uniform &&
+            fragment(GlyphRasterKind::psdf, uniform) == ag::GlyphShader::fragment_sdf_uniform,
+        "uniform: sdf and psdf share a shader");
+  check(fragment(GlyphRasterKind::msdf, uniform) == ag::GlyphShader::fragment_msdf_uniform,
+        "uniform: msdf");
+  check(fragment(GlyphRasterKind::mtsdf, uniform) == ag::GlyphShader::fragment_mtsdf_uniform,
+        "uniform: mtsdf");
+  check(fragment(GlyphRasterKind::color_bgra, uniform) ==
+            ag::GlyphShader::fragment_color_bgra_uniform,
+        "uniform: colour");
+  check(ag::glyphVertexShaderFor(push) == ag::GlyphShader::vertex &&
+            ag::glyphVertexShaderFor(uniform) == ag::GlyphShader::vertex_uniform,
+        "the vertex shader of each placement");
+  // A placement that is not an enumerator selects no shader at all (not a default one).
+  const ag::GlyphDataPlacement none{};
+  check(ag::glyphShaderSpirv(ag::glyphVertexShaderFor(none)).empty() &&
+            ag::glyphShaderSpirv(fragment(GlyphRasterKind::sdf, none)).empty(),
+        "placement 0 selects no shader");
 }
 
 // ---- Push constants
@@ -225,33 +314,199 @@ void checkPushConstants() {
         "the bytes of the block are the six floats in the documented order");
 }
 
+// ---- The per-draw uniform block and its buffer
+// ------------------------------------------------------------
+
+void checkDrawUniforms() {
+  ag::GlyphAtlasParams params;
+  params.px_range = 8.0F;
+  params.edge_value = 0.5F;
+  params.page_w = 128.0F;
+  params.page_h = 64.0F;
+  params.premultiplied = true;
+  const auto uniforms = ag::glyphDrawUniforms(params, {640.0F, 480.0F});
+  const auto push_constants = ag::glyphPushConstants(params, {640.0F, 480.0F});
+  check(uniforms.viewport_px == push_constants.viewport_px &&
+            uniforms.px_range == push_constants.px_range &&
+            uniforms.edge_value == push_constants.edge_value &&
+            uniforms.page_w == push_constants.page_w && uniforms.page_h == push_constants.page_h &&
+            uniforms.premultiplied == push_constants.premultiplied && uniforms.reserved == 0,
+        "the uniform block holds the same 28 bytes as the push constants, then a zero");
+  check(ag::glyph_draw_uniform_bytes == 32, "the block is 32 bytes");
+
+  // The slot size: the block rounded up to minUniformBufferOffsetAlignment.
+  check(ag::glyphDrawUniformSlotBytes(16) == std::uint32_t{32} &&
+            ag::glyphDrawUniformSlotBytes(32) == std::uint32_t{32} &&
+            ag::glyphDrawUniformSlotBytes(64) == std::uint32_t{64} &&
+            ag::glyphDrawUniformSlotBytes(256) == std::uint32_t{256} &&
+            ag::glyphDrawUniformSlotBytes(1) == std::uint32_t{32},
+        "the slot is the block rounded up to the alignment");
+  check(hasError(ag::glyphDrawUniformSlotBytes(0), ag::GlyphRenderError::invalid_request) &&
+            hasError(ag::glyphDrawUniformSlotBytes(48), ag::GlyphRenderError::invalid_request),
+        "an alignment of 0 or not a power of two is refused");
+
+  const auto buffer = ag::glyphDrawUniformBufferDescription(3, 64);
+  check(buffer && buffer->size == 192 && buffer->usage == vk::BufferUsageFlagBits::eUniformBuffer &&
+            buffer->allocation.required_flags == vk::MemoryPropertyFlagBits::eHostVisible,
+        "three slots of 64 bytes: 192 bytes, uniform usage, host-visible memory");
+  check(
+      hasError(ag::glyphDrawUniformBufferDescription(0, 64), ag::GlyphRenderError::invalid_request),
+      "no slots are refused");
+  check(
+      hasError(ag::glyphDrawUniformBufferDescription(2, 16), ag::GlyphRenderError::invalid_request),
+      "a slot smaller than the block is refused");
+
+  // Packing: the block goes to slot * slot_bytes, the padding is not written.
+  std::array<std::byte, 192> storage{};
+  storage.fill(std::byte{0xAB});
+  const auto packed = ag::packGlyphDrawUniformSlot(storage, 1, 64, uniforms);
+  ag::GlyphDrawUniforms back;
+  std::memcpy(&back, storage.data() + 64, sizeof(back));
+  check(bool(packed) && back.viewport_px == uniforms.viewport_px &&
+            back.px_range == uniforms.px_range && back.page_w == uniforms.page_w &&
+            back.page_h == uniforms.page_h && back.premultiplied == uniforms.premultiplied &&
+            storage[63] == std::byte{0xAB} && storage[96] == std::byte{0xAB},
+        "the block lands at slot 1 and nothing else is written");
+  check(hasError(ag::packGlyphDrawUniformSlot(storage, 3, 64, uniforms),
+                 ag::GlyphRenderError::draw_uniform_out_of_bounds),
+        "a slot beyond the storage is refused");
+  check(hasError(ag::packGlyphDrawUniformSlot(storage, 0, 16, uniforms),
+                 ag::GlyphRenderError::draw_uniform_out_of_bounds),
+        "a slot size smaller than the block is refused");
+
+  // The numbers.
+  ag::GlyphAtlasParams ok;
+  ok.page_w = 64.0F;
+  ok.page_h = 64.0F;
+  check(bool(ag::validateGlyphDrawNumbers(ok, {64.0F, 64.0F})), "usable numbers are accepted");
+  check(hasError(ag::validateGlyphDrawNumbers(ok, {0.0F, 64.0F}),
+                 ag::GlyphRenderError::invalid_viewport) &&
+            hasError(ag::validateGlyphDrawNumbers(ok, {64.0F, std::nanf("")}),
+                     ag::GlyphRenderError::invalid_viewport),
+        "a viewport of 0 or NaN is refused");
+  auto bad = ok;
+  bad.page_w = 0.0F;
+  check(hasError(ag::validateGlyphDrawNumbers(bad, {64.0F, 64.0F}),
+                 ag::GlyphRenderError::invalid_atlas_params),
+        "a page width of 0 is refused");
+  bad = ok;
+  bad.px_range = std::numeric_limits<float>::infinity();
+  check(hasError(ag::validateGlyphDrawNumbers(bad, {64.0F, 64.0F}),
+                 ag::GlyphRenderError::invalid_atlas_params),
+        "an infinite px_range is refused");
+}
+
 // ---- Description helpers ------------------------------------------------------------------------
 
 void checkDescriptions() {
-  const auto layout = ag::glyphDescriptorSetLayoutDescription();
-  check(layout.bindings.size() == 1 && layout.bindings[0].binding == 0 &&
-            layout.bindings[0].descriptor_type == vk::DescriptorType::eCombinedImageSampler &&
-            layout.bindings[0].descriptor_count == 1 &&
-            layout.bindings[0].stage_flags == vk::ShaderStageFlagBits::eFragment,
-        "the descriptor set layout is one combined image sampler in the fragment stage");
+  // The placement is required: 0 is refused by every helper that depends on it.
+  const ag::GlyphDataPlacement none{};
+  check(hasError(ag::glyphDescriptorSetLayoutDescription(none),
+                 ag::GlyphRenderError::invalid_request),
+        "the set layout of placement 0 is refused");
+  check(hasError(ag::glyphPushConstantRanges(none), ag::GlyphRenderError::invalid_request),
+        "the push ranges of placement 0 are refused");
+  check(hasError(ag::glyphFreePushConstantSpace(none), ag::GlyphRenderError::invalid_request),
+        "the free push space of placement 0 is refused");
+  check(hasError(ag::glyphPipelineLayoutDescription(none), ag::GlyphRenderError::invalid_request),
+        "the pipeline layout of placement 0 is refused");
+
+  const auto layout = ag::glyphDescriptorSetLayoutDescription(push);
+  if (!check(bool(layout), "glyphDescriptorSetLayoutDescription(push)"))
+    return;
+  check(layout->bindings.size() == 1 && layout->bindings[0].binding == 0 &&
+            layout->bindings[0].descriptor_type == vk::DescriptorType::eCombinedImageSampler &&
+            layout->bindings[0].descriptor_count == 1 &&
+            layout->bindings[0].stage_flags == vk::ShaderStageFlagBits::eFragment,
+        "push: the descriptor set layout is one combined image sampler in the fragment stage");
   vk::PhysicalDeviceLimits limits{};
   limits.maxPerStageDescriptorSamplers = 16;
   limits.maxDescriptorSetSamplers = 16;
   limits.maxPerStageDescriptorSampledImages = 16;
   limits.maxDescriptorSetSampledImages = 16;
+  limits.maxPerStageDescriptorUniformBuffers = 16;
+  limits.maxDescriptorSetUniformBuffersDynamic = 8;
+  limits.maxDescriptorSetUniformBuffers = 16;
   limits.maxPerStageResources = 128;
-  check(bool(graphics::validateDescriptorSetLayoutDescription(layout, limits)),
-        "the descriptor set layout description is valid");
+  check(bool(graphics::validateDescriptorSetLayoutDescription(*layout, limits)),
+        "the push descriptor set layout description is valid");
+  const auto uniform_layout = ag::glyphDescriptorSetLayoutDescription(uniform);
+  if (check(bool(uniform_layout), "glyphDescriptorSetLayoutDescription(uniform)")) {
+    const auto &b = uniform_layout->bindings;
+    check(b.size() == 2 && b[0] == layout->bindings[0] && b[1].binding == 1 &&
+              b[1].descriptor_type == vk::DescriptorType::eUniformBufferDynamic &&
+              b[1].descriptor_count == 1 &&
+              b[1].stage_flags ==
+                  (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
+          "uniform: the atlas at binding 0 and a dynamic uniform buffer at binding 1 in the "
+          "vertex and fragment stages");
+    check(bool(graphics::validateDescriptorSetLayoutDescription(*uniform_layout, limits)),
+          "the uniform descriptor set layout description is valid");
+  }
 
-  const auto ranges = ag::glyphPushConstantRanges();
-  check(ranges.size() == 1 && ranges[0].offset == 0 && ranges[0].size == 28 &&
-            ranges[0].stageFlags ==
+  const auto ranges = ag::glyphPushConstantRanges(push);
+  check(ranges && ranges->size() == 1 && (*ranges)[0].offset == 0 && (*ranges)[0].size == 28 &&
+            (*ranges)[0].stageFlags ==
                 (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
-        "one push-constant range, vertex and fragment, offset 0, 28 bytes");
-  const auto pipeline_layout = ag::glyphPipelineLayoutDescription();
-  check(pipeline_layout.push_constant_ranges.size() == 1 &&
-            bool(graphics::validatePipelineLayoutDescription(pipeline_layout, 128)),
-        "the pipeline layout description holds the range and is valid for 128 bytes");
+        "push: one push-constant range, vertex and fragment, offset 0, 28 bytes");
+  const auto no_ranges = ag::glyphPushConstantRanges(uniform);
+  check(no_ranges && no_ranges->empty(), "uniform: no push-constant range");
+  const auto pipeline_layout = ag::glyphPipelineLayoutDescription(push);
+  check(pipeline_layout && pipeline_layout->push_constant_ranges.size() == 1 &&
+            bool(graphics::validatePipelineLayoutDescription(*pipeline_layout, 128)),
+        "push: the pipeline layout description holds the range and is valid for 128 bytes");
+  const auto uniform_pipeline_layout = ag::glyphPipelineLayoutDescription(uniform);
+  check(uniform_pipeline_layout && uniform_pipeline_layout->push_constant_ranges.empty(),
+        "uniform: the pipeline layout description has no push-constant range");
+
+  // The application's push-constant space.
+  const auto free_push = ag::glyphFreePushConstantSpace(push, 256);
+  check(free_push && free_push->offset == 28 && free_push->size == 0,
+        "push: no usable space is left (both graphics stages belong to the helper's range)");
+  const auto free_uniform = ag::glyphFreePushConstantSpace(uniform, 256);
+  check(free_uniform && free_uniform->offset == 0 && free_uniform->size == 256,
+        "uniform: the whole push-constant budget is the application's");
+  const std::array<vk::PushConstantRange, 2> app_ranges{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 16, 16}};
+  const auto with_app = ag::glyphPipelineLayoutDescription(uniform, app_ranges, 128);
+  check(with_app && with_app->push_constant_ranges.size() == 2 &&
+            with_app->push_constant_ranges[0] == app_ranges[0] &&
+            with_app->push_constant_ranges[1] == app_ranges[1] &&
+            bool(graphics::validatePipelineLayoutDescription(*with_app, 128)),
+        "uniform: the application's ranges follow (one per stage) and the layout is valid");
+  const auto refuse = [&](ag::GlyphDataPlacement placement,
+                          std::span<const vk::PushConstantRange> app, std::uint32_t limit,
+                          const char *what) {
+    check(hasError(ag::glyphPipelineLayoutDescription(placement, app, limit),
+                   ag::GlyphRenderError::invalid_push_range),
+          what);
+  };
+  const std::array<vk::PushConstantRange, 1> vertex_range{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 32, 16}};
+  const std::array<vk::PushConstantRange, 1> fragment_range{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 32, 16}};
+  refuse(push, vertex_range, 128, "push: an application range on the vertex stage is refused");
+  refuse(push, fragment_range, 128, "push: an application range on the fragment stage is refused");
+  const std::array<vk::PushConstantRange, 2> same_stage{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 16, 16}};
+  refuse(uniform, same_stage, 128, "uniform: two application ranges with one stage are refused");
+  const std::array<vk::PushConstantRange, 1> empty_stages{
+      vk::PushConstantRange{vk::ShaderStageFlags{}, 0, 16}};
+  refuse(uniform, empty_stages, 128, "an application range without stages is refused");
+  const std::array<vk::PushConstantRange, 1> zero_size{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 0}};
+  refuse(uniform, zero_size, 128, "an application range of size 0 is refused");
+  const std::array<vk::PushConstantRange, 1> misaligned{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 2, 4}};
+  refuse(uniform, misaligned, 128, "a misaligned application range is refused");
+  const std::array<vk::PushConstantRange, 1> beyond{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 120, 16}};
+  refuse(uniform, beyond, 128, "an application range beyond the limit is refused");
+  check(bool(ag::glyphPipelineLayoutDescription(uniform, beyond, 256)),
+        "the same range is valid with a limit of 256");
+  refuse(push, {}, 16, "the helper's own range must fit the limit");
 
   const auto vertex = ag::glyphVertexLayout();
   if (!check(bool(vertex), "glyphVertexLayout"))
@@ -287,7 +542,15 @@ void checkDescriptions() {
   // The pipeline description.
   check(hasError(ag::glyphPipelineDescription({}), ag::GlyphRenderError::invalid_request),
         "an undefined colour format is refused");
+  {
+    ag::GlyphPipelineRequest no_placement;
+    no_placement.color_format = vk::Format::eR8G8B8A8Unorm;
+    check(
+        hasError(ag::glyphPipelineDescription(no_placement), ag::GlyphRenderError::invalid_request),
+        "a request without a placement is refused (no default)");
+  }
   ag::GlyphPipelineRequest request;
+  request.placement = push;
   request.color_format = vk::Format::eR8G8B8A8Unorm;
   request.depth_format = vk::Format::eD32Sfloat;
   const auto description = ag::glyphPipelineDescription(request);
@@ -464,6 +727,7 @@ int main() {
   checkBlobs();
   checkShaderSelection();
   checkPushConstants();
+  checkDrawUniforms();
   checkDescriptions();
   checkFormulas();
   checkDrawArguments();

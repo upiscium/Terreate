@@ -145,11 +145,11 @@ struct DrawCase {
   float max_tolerance;
 };
 
-void drawGlyph(gk::Kit &kit, const std::string &device, const Fixture &fixture,
-               const asset::GlyphAtlas &atlas, const DrawCase &draw) {
+std::optional<gk::Image8> drawGlyph(gk::Kit &kit, const std::string &device, const Fixture &fixture,
+                                    const asset::GlyphAtlas &atlas, const DrawCase &draw) {
   auto resources = gk::makeResources(kit, atlas);
   if (!resources)
-    return;
+    return std::nullopt;
   ag::GlyphPlacement placement;
   placement.glyph = fixture.key;
   placement.x = kPenX;
@@ -159,12 +159,12 @@ void drawGlyph(gk::Kit &kit, const std::string &device, const Fixture &fixture,
   const std::array<ag::GlyphPlacement, 1> placed{placement};
   auto instances = gk::buildInstances(context, *resources, placed, ag::CoverageScalePolicy::exact);
   if (!instances)
-    return;
+    return std::nullopt;
   gk::FrameDescription frame;
   frame.draws.push_back({resources.get(), *instances, nullptr, 0, {}});
   const auto result = gk::renderFrame(kit, frame);
   if (!result)
-    return;
+    return std::nullopt;
   gk::Image8 reference = gk::filled({0, 0, 0, 0});
   gk::drawReference(reference, resources->reference, *instances);
   const auto difference = gk::compare(result->pixels, reference);
@@ -192,6 +192,7 @@ void drawGlyph(gk::Kit &kit, const std::string &device, const Fixture &fixture,
                     ": the interior of A is opaque with the instance colour");
   context.check(gk::pixelAt(result->pixels, 0, 0) == gk::Rgba8{0, 0, 0, 0},
                 device + ": " + draw.name + ": the corner is untouched");
+  return result->pixels;
 }
 
 std::unique_ptr<Fixture> fixture;
@@ -204,12 +205,38 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
     return gpu_loop::DeviceOutcome::skipped;
   }
   const int failures_before = context.failures;
-  gk::Kit kit;
-  if (!gk::initKit(kit, run, context))
-    return gpu_loop::DeviceOutcome::failed;
-  drawGlyph(kit, run.device_name, *fixture, fixture->coverage, {"coverage-A-k1", 1.0F, 1.0F});
-  drawGlyph(kit, run.device_name, *fixture, fixture->field, {"sdf-A-k1", 1.0F, 12.0F});
-  drawGlyph(kit, run.device_name, *fixture, fixture->field, {"sdf-A-k2", 2.0F, 12.0F});
+  // The same three draws with the per-draw data in each placement; the pixels of the two must be
+  // identical (the shaders do the same arithmetic on the same numbers, only the memory differs).
+  struct Case {
+    const asset::GlyphAtlas &atlas;
+    DrawCase draw;
+  };
+  const std::array<Case, 3> cases{{{fixture->coverage, {"coverage-A-k1", 1.0F, 1.0F}},
+                                   {fixture->field, {"sdf-A-k1", 1.0F, 12.0F}},
+                                   {fixture->field, {"sdf-A-k2", 2.0F, 12.0F}}}};
+  std::array<std::vector<std::optional<gk::Image8>>, 2> images;
+  const std::array<ag::GlyphDataPlacement, 2> placements{ag::GlyphDataPlacement::push,
+                                                         ag::GlyphDataPlacement::uniform};
+  for (std::size_t p = 0; p < placements.size(); ++p) {
+    gk::Kit kit;
+    if (!gk::initKit(kit, run, context, placements[p]))
+      return gpu_loop::DeviceOutcome::failed;
+    for (const Case &c : cases)
+      images[p].push_back(drawGlyph(kit, run.device_name, *fixture, c.atlas, c.draw));
+  }
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto &pushed = images[0][i];
+    const auto &uniformed = images[1][i];
+    if (!pushed || !uniformed) {
+      context.check(false,
+                    run.device_name + ": " + cases[i].draw.name + ": a placement drew nothing");
+      continue;
+    }
+    const auto difference = gk::compare(*pushed, *uniformed);
+    context.check(difference.max_abs == 0.0F, run.device_name + ": " + cases[i].draw.name +
+                                                  ": push and uniform give identical pixels (max " +
+                                                  std::to_string(difference.max_abs) + ")");
+  }
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }
