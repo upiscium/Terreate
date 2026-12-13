@@ -856,7 +856,7 @@ if(_rendering_no_core_result EQUAL 0)
 endif()
 string(REGEX REPLACE "[ \n]+" " " _rendering_no_core_diagnostics
   "${_rendering_no_core_output} ${_rendering_no_core_error}")
-if(NOT _rendering_no_core_diagnostics MATCHES "Rendering.*require Terreate Core")
+if(NOT _rendering_no_core_diagnostics MATCHES "Terreate Rendering requires Terreate Core")
   message(FATAL_ERROR
     "Rendering without Core did not report the Core dependency:\n"
     "${_rendering_no_core_diagnostics}")
@@ -897,7 +897,7 @@ if(_rendering_no_geometry_result EQUAL 0)
 endif()
 string(REGEX REPLACE "[ \n]+" " " _rendering_no_geometry_diagnostics
   "${_rendering_no_geometry_output} ${_rendering_no_geometry_error}")
-if(NOT _rendering_no_geometry_diagnostics MATCHES "Rendering.*requires Terreate Geometry")
+if(NOT _rendering_no_geometry_diagnostics MATCHES "Terreate Rendering requires Terreate Geometry")
   message(FATAL_ERROR
     "Rendering without Geometry did not report the Geometry dependency:\n"
     "${_rendering_no_geometry_diagnostics}")

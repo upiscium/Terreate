@@ -1219,6 +1219,14 @@ include(GNUInstallDirs)
 set(TERREATE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/Terreate"
   CACHE PATH "Installation directory for Terreate's CMake package")
 
+# Reported first and by name, so that a Rendering request without Core is told it is Rendering that
+# needs Core (the shared message below lists every component).
+if(TERREATE_BUILD_RENDERING AND NOT TERREATE_BUILD_CORE)
+  message(FATAL_ERROR
+    "Terreate Rendering requires Terreate Core; set TERREATE_BUILD_CORE=ON instead of "
+    "enabling Core implicitly")
+endif()
+
 if((TERREATE_BUILD_ASSET OR TERREATE_BUILD_GEOMETRY OR TERREATE_BUILD_RENDERING OR
     TERREATE_BUILD_PLATFORM OR TERREATE_BUILD_GRAPHICS) AND NOT TERREATE_BUILD_CORE)
   message(FATAL_ERROR
