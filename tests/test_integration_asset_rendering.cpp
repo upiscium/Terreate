@@ -12,7 +12,9 @@
 #include <terreate/rendering/transform.hpp>
 
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <optional>
@@ -344,7 +346,7 @@ void testErrors() {
 
   // An unnamed type.
   auto unnamed = makeLight(asset::LightType::point);
-  unnamed.type = static_cast<asset::LightType>(7);
+  unnamed.type = std::bit_cast<asset::LightType>(std::uint8_t{7});
   check(hasError(bridge::toLight(unnamed, id), RenderingError::invalid_option),
         "an unknown LightType -> invalid_option");
 
