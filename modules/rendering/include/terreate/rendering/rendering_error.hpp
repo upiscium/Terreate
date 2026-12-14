@@ -43,6 +43,12 @@ enum class RenderingError : std::uint8_t {
   /// An index handed to a draw-order function (`sortByDepth`) does not name an element of the
   /// depth array.
   index_out_of_range,
+  /// A material value is out of range (`validate` of a `Material`, #289): a factor outside 0..1
+  /// where glTF says so, or a negative emissive strength or alpha cutoff.
+  invalid_material_value,
+  /// A texture slot does not fit its place (#289): its colour-space role is not the role of the
+  /// material member that holds it.
+  invalid_texture_slot,
 };
 
 /// The category of RenderingError codes (name "terreate.rendering").

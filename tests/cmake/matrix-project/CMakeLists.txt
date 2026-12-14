@@ -1128,6 +1128,7 @@ elseif(_component STREQUAL "IntegrationAssetRendering")
   # usage requirements reach a consumer, and no Vulkan or GLFW comes with them.
   set(_consumer_source [=[
 #include <terreate/integration/asset_rendering/light.hpp>
+#include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/transform.hpp>
 
 #include <type_traits>

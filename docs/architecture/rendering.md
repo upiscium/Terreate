@@ -2,7 +2,7 @@
 
 `Terreate::Rendering` (`terreate::rendering`) is a CPU-only Module for the data that rendering, culling and picking
 share: how an object is placed (`Transform`) and how a camera sees (the view matrix, the projection matrix and the
-options that describe the projection) and what shines (punctual lights). It is the future home of PBR (#289) data; the mesh drawing of #287 is the separate [Rendering-Graphics Integration](rendering_graphics.md), which reads its values. Its first
+options that describe the projection) and what shines (punctual lights). It also holds the CPU material (#289 part 1, `Material`); the mesh drawing of #287 is the separate [Rendering-Graphics Integration](rendering_graphics.md), which reads its values. Its first
 parts, described here, are the module skeleton, `Transform` and the camera `View` (part 1) and the lights (part 2); the Asset bridge (part 3) is the separate [Asset-Rendering Integration](asset_rendering.md). The plan table at the end lists the
 plan of #286, which is now complete.
 
@@ -156,6 +156,64 @@ consumer yet, and they are two calls to `std::cos` that the consumer of the rend
 a GPU or std140 layout; the glTF attenuation `clamp(1 - (d / range)^4, 0, 1) / d^2` and the spot angular falloff (the
 renderer evaluates them); shadows.
 
+## Materials (#289 part 1)
+
+`<terreate/rendering/material.hpp>`: the glTF metallic-roughness material as a THIN CPU value. It holds resolved factors
+and a DESCRIPTION of every texture slot, not images. It includes no Asset header (the Asset bridge is
+`toMaterial` in the [Asset-Rendering Integration](asset_rendering.md)), knows no image, sampler, Vulkan object, descriptor
+or shader, and uploads nothing: binding a material to the GPU is the next part of #289, and a custom material or shader
+path never needs this type. All factors are LINEAR values.
+
+| Type | Content |
+| --- | --- |
+| `Material` | `base_color_factor` (`Color4`, each 0..1), `metallic_factor`, `roughness_factor` (0..1), `normal_scale` (finite), `occlusion_strength` (0..1), `emissive_factor` (`Vec3`, each 0..1), `emissive_strength` (finite, >= 0), `alpha_mode` (REQUIRED), `alpha_cutoff` (finite, >= 0), `double_sided`, `unlit` and five `std::optional<TextureSlot>` (`base_color_texture`, `metallic_roughness_texture`, `normal_texture`, `occlusion_texture`, `emissive_texture`); empty means no texture. |
+| `TextureSlot` | `texture` (an index into the APPLICATION's texture table; this module never dereferences it and accepts any value), `texcoord` (the `TEXCOORD_n` set), `transform` (optional), `role` (REQUIRED). |
+| `TextureTransform` | glTF `KHR_texture_transform`: `offset`, `rotation` (radians, counter-clockwise), `scale`, and an optional `texcoord` that replaces the slot's set. `uv' = T(offset) * R(rotation) * S(scale) * uv`. All values finite; a zero scale is valid. `effectiveTexcoord(slot)` returns the set to read. |
+| `TextureRole` | `srgb_color`, `linear_data`, `normal_map` (values 1 to 3; 0 is invalid). |
+| `AlphaMode` | `opaque`, `mask`, `blend` (values 1 to 3; 0 is invalid). |
+
+The colour-space role says how the TEXTURE of a slot is read, so a GPU layer can pick the image format (an sRGB format for
+`srgb_color`, UNORM for `linear_data` and `normal_map`) from the slot, not from the image. glTF fixes the role of every
+place, and `validate` enforces it:
+
+| Slot | Role | Texture channels |
+| --- | --- | --- |
+| `base_color_texture` | `srgb_color` | RGB colour (sRGB), alpha (linear) |
+| `emissive_texture` | `srgb_color` | RGB colour (sRGB) |
+| `metallic_roughness_texture` | `linear_data` | roughness in G, metalness in B |
+| `occlusion_texture` | `linear_data` | occlusion in R |
+| `normal_texture` | `normal_map` | tangent-space normal, `2 * x - 1` |
+
+**No hidden defaults.** `alpha_mode` and every slot's `role` are required: a zero value is rejected by `validate`
+(`invalid_option`), so a default-constructed `Material` is not valid until a policy is chosen. The numeric members carry
+glTF's defaults so a partly filled material is the glTF material, and `defaultMaterial()` writes the whole table out,
+inspectable and pinned by `rendering.material`:
+
+| Member | `defaultMaterial()` |
+| --- | --- |
+| `base_color_factor` | `(1, 1, 1, 1)` |
+| `metallic_factor`, `roughness_factor` | 1, 1 |
+| `normal_scale`, `occlusion_strength` | 1, 1 |
+| `emissive_factor`, `emissive_strength` | `(0, 0, 0)`, 1 |
+| `alpha_mode`, `alpha_cutoff` | `opaque`, 0.5 |
+| `double_sided`, `unlit` | false, false |
+| every texture slot | none |
+
+`validate(Material)` returns the first violation in this order: `non_finite_input` (a NaN or infinite factor, scale,
+strength, cutoff or transform value), `invalid_option` (an unnamed `alpha_mode` or slot `role`), `invalid_material_value`
+(a colour component, metallic, roughness or occlusion strength outside 0..1; a negative emissive strength or alpha
+cutoff), `invalid_texture_slot` (a role that is not the role of its place). These are the limits of Asset's
+`MaterialData` validation; the differences (non-finite versus out of range, the unnamed enum) are listed in
+[Asset-Rendering Integration](asset_rendering.md#materials-289-part-1).
+
+### Plan of #289
+
+| Part | Content | State |
+| --- | --- | --- |
+| 1 | The CPU `Material`, `validate`, `defaultMaterial`, and `toMaterial` in the Asset-Rendering Integration with the ignored-extension report | this part |
+| 2 | GPU binding (a per-material descriptor set 1 from the slots and roles) and a PBR shader preset with a directional light and IBL, in the Rendering-Graphics Integration | planned |
+| Later | Punctual lights in the PBR shader, further extensions (clearcoat, sheen, transmission and the others `toMaterial` reports as ignored) | not planned in detail |
+
 ## Draw order: view-space depth and a stable sort (#287 part 2)
 
 `<terreate/rendering/depth_sort.hpp>` gives the numbers and the one sort that a draw order needs, and nothing else. The
@@ -235,6 +293,8 @@ This is not batching: grouping the draws of one mesh and one pipeline into one i
 | `invalid_light_value` | 8 | A light value is out of range: a colour component outside 0..1, a negative intensity, a range not above 0, cone angles that break `0 <= inner < outer <= pi / 2` (`validate`, the light builders). |
 | `invalid_light_direction` | 9 | A light direction is not unit length within `light_direction_tolerance` (1e-3), or a placement matrix has a zero third column so no direction exists. |
 | `index_out_of_range` | 10 | `sortByDepth`: an index is not below the size of the depth array. |
+| `invalid_material_value` | 11 | `validate(Material)`: a factor outside 0..1 where glTF says so, a negative `emissive_strength` or `alpha_cutoff`. |
+| `invalid_texture_slot` | 12 | `validate(Material)`: a texture slot whose `role` is not the role of its place. |
 
 `inverseViewProjection` returns Geometry's errors unchanged (`GeometryError::non_finite_input`,
 `GeometryError::singular_matrix`): Rendering does not translate another module's error. A `Result` error carries the
@@ -253,7 +313,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 | --- | --- |
 | #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
 | #287 (mesh rendering) | Implemented as the separate [Rendering-Graphics Integration](rendering_graphics.md), a consumer of `Transform`, `View` and `DirectionalLight`. Part 2 adds the CPU draw-order helpers of this module (`viewDepth`, `sortByDepth`, see "Draw order"). |
-| #289 (PBR) | Future consumer and co-resident of this module. |
+| #289 (PBR) | Part 1 is the CPU `Material` of this module (see "Materials"); the GPU binding and the PBR shader are the next part, in an Integration. |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
 | Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3, the separate [Asset-Rendering Integration](asset_rendering.md). |
 
@@ -278,4 +338,4 @@ frustum); a camera or controller type; a scene or a draw list (the draw-order he
 for all eight depth combinations, depth mapping of near and far, error paths, `View`, golden hash), `rendering.integration`
 (for every depth range x reversed Z x finite / infinite far: Geometry's `extractFrustum` classifies known points, and
 `screenToRay` gives rays through known pixels, with the y flip and handedness checked end to end; an orthographic case; a
-model-space `P * V * M` frustum), `rendering.light` (hand-computed directions for rotated, scaled, mirrored and flipped placements, an independent quaternion formula, every validation error and its order, the builders, degenerate inputs, a golden hash of the arithmetic-only `lightPosition` and `lightDirection`). `rendering.depth_sort` (hand-computed depths for axis-aligned cameras, the planar-not-Euclidean rule, the Aabb and Sphere centres, NaN and infinite input, the same key and the clip-depth direction for eight projection options, both orders, stable ties, subsets, NaN keys last and counted, the two errors leaving the array untouched, a 500-key reference). Each test links Rendering only.
+model-space `P * V * M` frustum), `rendering.material` (the defaults table pinned member by member, every range and non-finite value, every slot role and unnamed enum, the order of the errors, the error values), `rendering.light` (hand-computed directions for rotated, scaled, mirrored and flipped placements, an independent quaternion formula, every validation error and its order, the builders, degenerate inputs, a golden hash of the arithmetic-only `lightPosition` and `lightDirection`). `rendering.depth_sort` (hand-computed depths for axis-aligned cameras, the planar-not-Euclidean rule, the Aabb and Sphere centres, NaN and infinite input, the same key and the clip-depth direction for eight projection options, both orders, stable ties, subsets, NaN keys last and counted, the two errors leaving the array untouched, a 500-key reference). Each test links Rendering only.

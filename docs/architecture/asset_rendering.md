@@ -1,8 +1,8 @@
-# Asset-Rendering Integration: node transforms and lights (#286 part 3)
+# Asset-Rendering Integration: node transforms, lights and materials (#286 part 3, #289 part 1)
 
 `Terreate::IntegrationAssetRendering` (`terreate::integration::asset_rendering`) converts Asset's node transforms and
-punctual lights into [Rendering](rendering.md)'s `Transform`, `Mat4` and `Light`. Its headers are
-`<terreate/integration/asset_rendering/transform.hpp>` and `<terreate/integration/asset_rendering/light.hpp>`. It is CPU
+punctual lights and materials into [Rendering](rendering.md)'s `Transform`, `Mat4`, `Light` and `Material`. Its headers are
+`<terreate/integration/asset_rendering/transform.hpp>`, `light.hpp` and `material.hpp`. It is CPU
 only: no Vulkan include, no GPU object, no third-party dependency.
 
 ## Responsibility and non-goals
@@ -13,7 +13,7 @@ it keeps no state and makes no allocation of its own beyond the returned `Result
 
 Non-goals: it does **not** walk a `ModelData` node hierarchy and does not compute world matrices. A node's transform is
 relative to its parent, and the application owns the hierarchy and when it is updated (the library has no hidden update
-step). It reads no material (#289) and no mesh (#287), and it touches no GPU.
+step). It reads no mesh (#287), and it touches no GPU. A material is converted by value (`toMaterial`); it does not resolve a texture index to an image or upload anything.
 
 ## Public dependencies
 
@@ -75,6 +75,51 @@ reports both as `invalid_light_value`. The bridge returns Rendering's code uncha
 placement is checked before the light's own values, so a zero third column is reported before a bad colour. A light that
 `asset::validate` accepts is accepted whenever its placement is valid.
 
+## Materials (#289 part 1)
+
+`toMaterial(const asset::MaterialData &)` returns `Result<MaterialConversion>`: a `rendering::Material` (see
+[Rendering, "Materials"](rendering.md#materials-289-part-1)) and the set of extensions it left out. It reads one material
+by value; there is no `ModelData` and no image.
+
+- Copied unchanged: `base_color_factor`, `metallic_factor`, `roughness_factor`, `normal_scale`, `occlusion_strength`,
+  `emissive_factor`, `emissive_strength` (`KHR_materials_emissive_strength`), `alpha_cutoff`, `double_sided` and `unlit`
+  (`KHR_materials_unlit`). `MaterialAlphaMode` opaque, mask and blend map to `rendering::AlphaMode` of the same name. The
+  `name` is not carried (a `Material` has none).
+- Each `TextureRef` becomes a `TextureSlot`: `texture` is copied as the application's texture index (the position in
+  `ModelData::textures`), `texcoord` is copied, `KHR_texture_transform` (`offset`, `rotation`, `scale`) is copied, and an
+  absent reference stays an absent slot. Asset already folds the extension's own `texCoord` into `TextureRef::texcoord`, so
+  the slot transform's `texcoord` override stays empty and `effectiveTexcoord` gives the same set.
+- The colour-space role is FIXED BY glTF and set by the bridge: base colour and emissive `srgb_color`, metallic-roughness
+  and occlusion `linear_data`, normal `normal_map`. The bridge does NOT read `ImageData::interpretation`: Asset says one
+  image may serve several roles, so the role belongs to the slot and the GPU layer picks the image format from it.
+
+### Ignored extensions
+
+Supported now: `KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_materials_unlit`. The others are never
+silently dropped: `MaterialConversion::ignored` (`IgnoredExtensions`, a bitmask of `IgnoredExtension`) has one bit for
+each of `ior`, `specular`, `transmission`, `volume`, `clearcoat`, `sheen`, `iridescence`, `dispersion`, `anisotropy` and
+`diffuse_transmission` whose optional member is set in the `MaterialData`, so an application can see what the first PBR
+shader will not render. `name(IgnoredExtension)` gives the glTF name, `list` the members in declaration order and
+`ignoredExtensions(MaterialData)` the same set without a conversion. The report is by presence only: it is not changed by
+`unlit` (Asset keeps the extensions on an unlit material "without effect", the bridge still reports them), and the payload
+(factors and texture references) of an ignored extension is neither read nor validated here; `asset::validate` checks it.
+
+### What the bridge returns on invalid input
+
+The converted material is passed through `rendering::validate`; its error is returned unchanged.
+
+| Condition | Code | Asset's own report |
+| --- | --- | --- |
+| A NaN or infinite factor, scale, strength, cutoff or `KHR_texture_transform` value | `non_finite_input` | `invalid_material_value` |
+| An unnamed `MaterialAlphaMode` | `invalid_option` | `invalid_enum` |
+| A colour component, metallic, roughness or occlusion strength outside 0..1; a negative emissive strength or alpha cutoff | `invalid_material_value` | `invalid_material_value` |
+| A texture index not below `ModelData::textures.size()` | not checked (no `ModelData` here; the index is the application's) | `index_out_of_range` |
+| A texcoord set a mesh does not have; a bad payload of an ignored extension | not checked | `asset::validate` |
+
+`invalid_texture_slot` cannot occur because the bridge sets the roles. A material that `asset::validate` accepts is
+accepted here; the one deliberate difference, as for lights, is that Rendering separates a non-finite value from an
+out-of-range one and the bridge returns Rendering's code rather than translating it.
+
 ## Example
 
 ```cpp
@@ -93,7 +138,7 @@ here; if an application-independent form proves useful it can be a separate help
 
 ## Tests
 
-`integration.asset_rendering` (exact round trips of the TRS, matrix and node conversions, a hand-computed `T * R * S`,
+`integration.asset_rendering` (the material conversion: every field, every slot and role, alpha modes, `KHR_texture_transform`, each ignored extension and all together, the errors; exact round trips of the TRS, matrix and node conversions, a hand-computed `T * R * S`,
 every `LightType` with range none and some, the cone limits, every reported error and the order of placement errors, a
 glTF-like node whose rotation gives the expected world direction); there is no golden hash because the conversions are
 copies and calls of already pinned Rendering functions. The installed headers and the dependency set are checked in

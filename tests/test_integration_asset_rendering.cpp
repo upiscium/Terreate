@@ -1,13 +1,16 @@
-// #286 part 3: the Asset-Rendering Integration (transform.hpp, light.hpp). CPU-only: it links
-// Terreate::IntegrationAssetRendering (Asset, Rendering, Geometry, Core) and nothing else. Expected
-// values are written by hand: the matrices use rotations whose entries are exact in binary, and
-// the directions use the textbook rotation of -Z. There is no golden hash: the conversions are
-// copies and calls of Rendering's own, already pinned, functions.
+// #286 part 3 and #289 part 1: the Asset-Rendering Integration (transform.hpp, light.hpp,
+// material.hpp). CPU-only: it links Terreate::IntegrationAssetRendering (Asset, Rendering,
+// Geometry, Core) and nothing else. Expected values are written by hand: the matrices use rotations
+// whose entries are exact in binary, and the directions use the textbook rotation of -Z. There is
+// no golden hash: the conversions are copies and calls of Rendering's own, already pinned,
+// functions.
 #include <terreate/asset/model_data.hpp>
 #include <terreate/geometry/matrix.hpp>
 #include <terreate/integration/asset_rendering/light.hpp>
+#include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/transform.hpp>
 #include <terreate/rendering/light.hpp>
+#include <terreate/rendering/material.hpp>
 #include <terreate/rendering/rendering_error.hpp>
 #include <terreate/rendering/transform.hpp>
 
@@ -18,7 +21,10 @@
 #include <cstdio>
 #include <limits>
 #include <optional>
+#include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "rendering_test_support.hpp"
 
@@ -402,6 +408,310 @@ void testErrors() {
         "the placement is reported before a bad directional range");
 }
 
+// ---------------------------------------------------------------------------------------------
+// #289 part 1: toMaterial.
+
+using bridge::IgnoredExtension;
+
+asset::TextureRef ref(std::size_t texture, std::uint32_t texcoord) {
+  asset::TextureRef r;
+  r.texture = texture;
+  r.texcoord = texcoord;
+  return r;
+}
+
+void testMaterialDefaults() {
+  // The default asset material converts to the default rendering material, with nothing ignored.
+  const auto converted = bridge::toMaterial(asset::MaterialData{});
+  check(static_cast<bool>(converted), "the default asset material converts");
+  if (!converted)
+    return;
+  check(converted->material == rendering::defaultMaterial(),
+        "MaterialData{} is defaultMaterial() (the defaults are the same table)");
+  check(converted->ignored.empty() && converted->ignored.bits == 0, "nothing is ignored");
+  check(bridge::list(converted->ignored).empty(), "the list is empty");
+}
+
+void testMaterialFields() {
+  asset::MaterialData m;
+  m.name = "painted";
+  m.base_color_factor = {0.1F, 0.2F, 0.3F, 0.4F};
+  m.base_color_texture = ref(7, 1);
+  m.metallic_factor = 0.25F;
+  m.roughness_factor = 0.75F;
+  m.metallic_roughness_texture = ref(8, 2);
+  m.normal_texture = ref(9, 3);
+  m.normal_scale = -1.5F;
+  m.emissive_factor = {0.5F, 0.0F, 1.0F};
+  m.emissive_texture = ref(10, 4);
+  m.emissive_strength = 12.0F;
+  m.unlit = true;
+  m.occlusion_texture = ref(11, 5);
+  m.occlusion_strength = 0.125F;
+  m.alpha_mode = asset::MaterialAlphaMode::mask;
+  m.alpha_cutoff = 0.75F;
+  m.double_sided = true;
+
+  const auto converted = bridge::toMaterial(m);
+  check(static_cast<bool>(converted), "a full material converts");
+  if (!converted)
+    return;
+  const rendering::Material &r = converted->material;
+  check(r.base_color_factor == rendering::Color4{0.1F, 0.2F, 0.3F, 0.4F}, "base colour factor");
+  check(r.metallic_factor == 0.25F, "metallic");
+  check(r.roughness_factor == 0.75F, "roughness");
+  check(r.normal_scale == -1.5F, "normal scale");
+  check(r.emissive_factor == rendering::Vec3{0.5F, 0.0F, 1.0F}, "emissive factor");
+  check(r.emissive_strength == 12.0F, "emissive strength");
+  check(r.unlit, "unlit");
+  check(r.occlusion_strength == 0.125F, "occlusion strength");
+  check(r.alpha_mode == rendering::AlphaMode::mask, "alpha mode");
+  check(r.alpha_cutoff == 0.75F, "alpha cutoff");
+  check(r.double_sided, "double sided");
+
+  // Every slot: index, set and the role that glTF fixes for its place.
+  using rendering::TextureRole;
+  check(r.base_color_texture && r.base_color_texture->texture == 7 &&
+            r.base_color_texture->texcoord == 1 &&
+            r.base_color_texture->role == TextureRole::srgb_color &&
+            !r.base_color_texture->transform,
+        "base colour slot, srgb");
+  check(r.metallic_roughness_texture && r.metallic_roughness_texture->texture == 8 &&
+            r.metallic_roughness_texture->texcoord == 2 &&
+            r.metallic_roughness_texture->role == TextureRole::linear_data,
+        "metallic-roughness slot, linear");
+  check(r.normal_texture && r.normal_texture->texture == 9 && r.normal_texture->texcoord == 3 &&
+            r.normal_texture->role == TextureRole::normal_map,
+        "normal slot, normal map");
+  check(r.emissive_texture && r.emissive_texture->texture == 10 &&
+            r.emissive_texture->texcoord == 4 &&
+            r.emissive_texture->role == TextureRole::srgb_color,
+        "emissive slot, srgb");
+  check(r.occlusion_texture && r.occlusion_texture->texture == 11 &&
+            r.occlusion_texture->texcoord == 5 &&
+            r.occlusion_texture->role == TextureRole::linear_data,
+        "occlusion slot, linear");
+  check(converted->ignored.empty(), "none of these is an ignored extension");
+
+  // No texture stays no texture, slot by slot.
+  asset::MaterialData some;
+  some.normal_texture = ref(0, 0);
+  const auto only_normal = bridge::toMaterial(some);
+  check(only_normal && !only_normal->material.base_color_texture &&
+            !only_normal->material.metallic_roughness_texture &&
+            only_normal->material.normal_texture && !only_normal->material.occlusion_texture &&
+            !only_normal->material.emissive_texture,
+        "only the normal slot is set");
+}
+
+void testMaterialAlphaModes() {
+  const std::pair<asset::MaterialAlphaMode, rendering::AlphaMode> modes[] = {
+      {asset::MaterialAlphaMode::opaque, rendering::AlphaMode::opaque},
+      {asset::MaterialAlphaMode::mask, rendering::AlphaMode::mask},
+      {asset::MaterialAlphaMode::blend, rendering::AlphaMode::blend},
+  };
+  for (const auto &[from, to] : modes) {
+    asset::MaterialData m;
+    m.alpha_mode = from;
+    const auto converted = bridge::toMaterial(m);
+    check(converted && converted->material.alpha_mode == to, "alpha mode mapped");
+  }
+  asset::MaterialData unnamed;
+  unnamed.alpha_mode = static_cast<asset::MaterialAlphaMode>(9);
+  check(hasError(bridge::toMaterial(unnamed), RenderingError::invalid_option),
+        "an unnamed alpha mode is invalid_option (asset: invalid_enum)");
+}
+
+void testMaterialTextureTransform() {
+  asset::MaterialData m;
+  m.base_color_texture = ref(3, 2);
+  m.base_color_texture->transform = asset::TextureTransform{{0.5F, -0.25F}, 1.5F, {2.0F, 0.0F}};
+  m.normal_texture = ref(4, 0);
+  m.normal_texture->transform = asset::TextureTransform{};
+  const auto converted = bridge::toMaterial(m);
+  check(static_cast<bool>(converted), "transforms convert");
+  if (!converted)
+    return;
+  const auto &base = converted->material.base_color_texture;
+  check(base && base->transform, "the transform is kept");
+  if (base && base->transform) {
+    check(base->transform->offset == std::array<float, 2>{0.5F, -0.25F}, "offset");
+    check(base->transform->rotation == 1.5F, "rotation");
+    check(base->transform->scale == std::array<float, 2>{2.0F, 0.0F}, "scale (zero is valid)");
+    check(!base->transform->texcoord, "the transform's own texcoord is already in the slot");
+  }
+  check(base && base->texcoord == 2 && rendering::effectiveTexcoord(*base) == 2,
+        "the texcoord set is the TextureRef's (Asset folded the extension's in)");
+  // An identity transform is kept as a present identity, not turned into none.
+  const auto &normal = converted->material.normal_texture;
+  check(normal && normal->transform && *normal->transform == rendering::TextureTransform{},
+        "an identity transform stays a transform");
+  // A texture without a transform has none.
+  asset::MaterialData plain;
+  plain.emissive_texture = ref(1, 1);
+  const auto p = bridge::toMaterial(plain);
+  check(p && !p->material.emissive_texture->transform, "no transform stays none");
+}
+
+void testMaterialIgnoredExtensions() {
+  struct Case {
+    IgnoredExtension extension;
+    const char *name;
+    void (*set)(asset::MaterialData &);
+  };
+  const Case cases[] = {
+      {IgnoredExtension::ior, "KHR_materials_ior", [](asset::MaterialData &m) { m.ior = 1.5F; }},
+      {IgnoredExtension::specular, "KHR_materials_specular",
+       [](asset::MaterialData &m) { m.specular = asset::SpecularData{}; }},
+      {IgnoredExtension::transmission, "KHR_materials_transmission",
+       [](asset::MaterialData &m) { m.transmission = asset::TransmissionData{}; }},
+      {IgnoredExtension::volume, "KHR_materials_volume",
+       [](asset::MaterialData &m) { m.volume = asset::VolumeData{}; }},
+      {IgnoredExtension::clearcoat, "KHR_materials_clearcoat",
+       [](asset::MaterialData &m) { m.clearcoat = asset::ClearcoatData{}; }},
+      {IgnoredExtension::sheen, "KHR_materials_sheen",
+       [](asset::MaterialData &m) { m.sheen = asset::SheenData{}; }},
+      {IgnoredExtension::iridescence, "KHR_materials_iridescence",
+       [](asset::MaterialData &m) { m.iridescence = asset::IridescenceData{}; }},
+      {IgnoredExtension::dispersion, "KHR_materials_dispersion",
+       [](asset::MaterialData &m) { m.dispersion = 0.0F; }},
+      {IgnoredExtension::anisotropy, "KHR_materials_anisotropy",
+       [](asset::MaterialData &m) { m.anisotropy = asset::AnisotropyData{}; }},
+      {IgnoredExtension::diffuse_transmission, "KHR_materials_diffuse_transmission",
+       [](asset::MaterialData &m) { m.diffuse_transmission = asset::DiffuseTransmissionData{}; }},
+  };
+  std::uint16_t seen = 0;
+  for (const Case &c : cases) {
+    asset::MaterialData m;
+    c.set(m);
+    const auto converted = bridge::toMaterial(m);
+    check(static_cast<bool>(converted), std::string("converts with ") + c.name);
+    if (!converted)
+      continue;
+    check(converted->ignored.has(c.extension), std::string("reported: ") + c.name);
+    check(converted->ignored.bits == static_cast<std::uint16_t>(c.extension),
+          std::string("only that one: ") + c.name);
+    check(bridge::list(converted->ignored) == std::vector<IgnoredExtension>{c.extension},
+          std::string("listed: ") + c.name);
+    check(bridge::name(c.extension) == c.name, std::string("the glTF name of ") + c.name);
+    check(bridge::ignoredExtensions(m) == converted->ignored, "the free function agrees");
+    // The rendering material is the default one: the extension changed nothing in it.
+    check(converted->material == rendering::defaultMaterial(),
+          std::string("the material is untouched by ") + c.name);
+    check((seen & static_cast<std::uint16_t>(c.extension)) == 0, "the bits are distinct");
+    seen = static_cast<std::uint16_t>(seen | static_cast<std::uint16_t>(c.extension));
+  }
+  check(seen == 0x3FF, "ten extensions, ten bits");
+
+  // All together, in declaration order, with unlit and the supported extensions.
+  asset::MaterialData all;
+  for (const Case &c : cases)
+    c.set(all);
+  all.unlit = true;
+  all.emissive_strength = 3.0F;
+  all.base_color_texture = ref(0, 0);
+  all.base_color_texture->transform = asset::TextureTransform{};
+  const auto converted = bridge::toMaterial(all);
+  check(static_cast<bool>(converted), "all together converts");
+  if (converted) {
+    check(converted->ignored.bits == 0x3FF, "all ten are reported, also for an unlit material");
+    const auto listed = bridge::list(converted->ignored);
+    check(listed.size() == 10 && listed.front() == IgnoredExtension::ior &&
+              listed.back() == IgnoredExtension::diffuse_transmission,
+          "listed in declaration order");
+    check(converted->material.unlit && converted->material.emissive_strength == 3.0F &&
+              converted->material.base_color_texture->transform,
+          "the supported extensions are mapped, not ignored");
+  }
+  check(bridge::name(static_cast<IgnoredExtension>(0x4000)).empty(),
+        "an unknown value has no name");
+  check(bridge::ignoredExtensions(asset::MaterialData{}).empty(), "none present, none ignored");
+
+  // Presence only: the payload of an ignored extension is not read, so a bad one does not fail.
+  asset::MaterialData bad_payload;
+  bad_payload.ior = kNaN;
+  bad_payload.volume = asset::VolumeData{};
+  bad_payload.volume->thickness_factor = -1.0F;
+  bad_payload.clearcoat = asset::ClearcoatData{};
+  bad_payload.clearcoat->texture = ref(99, 0);
+  const auto lenient = bridge::toMaterial(bad_payload);
+  check(lenient && lenient->ignored.has(IgnoredExtension::ior) &&
+            lenient->ignored.has(IgnoredExtension::volume) &&
+            lenient->ignored.has(IgnoredExtension::clearcoat),
+        "an invalid payload of an ignored extension is reported as present, not validated");
+}
+
+void testMaterialErrors() {
+  const auto with = [](auto &&edit) {
+    asset::MaterialData m;
+    edit(m);
+    return bridge::toMaterial(m);
+  };
+  const RenderingError nf = RenderingError::non_finite_input;
+  const RenderingError bad = RenderingError::invalid_material_value;
+  // Where Asset says invalid_material_value for both, Rendering separates NaN from out of range.
+  check(hasError(with([](asset::MaterialData &m) { m.base_color_factor[1] = kNaN; }), nf),
+        "NaN base colour: non_finite_input");
+  check(hasError(with([](asset::MaterialData &m) { m.base_color_factor[1] = 1.5F; }), bad),
+        "base colour above 1: invalid_material_value");
+  check(hasError(with([](asset::MaterialData &m) { m.metallic_factor = -0.5F; }), bad), "metallic");
+  check(hasError(with([](asset::MaterialData &m) { m.roughness_factor = kInf; }), nf), "roughness");
+  check(hasError(with([](asset::MaterialData &m) { m.normal_scale = kNaN; }), nf), "normal scale");
+  check(hasError(with([](asset::MaterialData &m) { m.emissive_factor[0] = 2.0F; }), bad),
+        "emissive factor");
+  check(hasError(with([](asset::MaterialData &m) { m.emissive_strength = -1.0F; }), bad),
+        "emissive strength");
+  check(hasError(with([](asset::MaterialData &m) { m.occlusion_strength = 2.0F; }), bad),
+        "occlusion strength");
+  check(hasError(with([](asset::MaterialData &m) { m.alpha_cutoff = -0.1F; }), bad),
+        "alpha cutoff");
+  check(hasError(with([](asset::MaterialData &m) { m.alpha_cutoff = kNaN; }), nf),
+        "NaN alpha cutoff");
+  check(hasError(with([](asset::MaterialData &m) {
+                   m.base_color_texture = ref(0, 0);
+                   m.base_color_texture->transform = asset::TextureTransform{};
+                   m.base_color_texture->transform->rotation = kNaN;
+                 }),
+                 nf),
+        "a NaN transform value: non_finite_input (asset: invalid_material_value)");
+  check(hasError(with([](asset::MaterialData &m) {
+                   m.occlusion_texture = ref(0, 0);
+                   m.occlusion_texture->transform = asset::TextureTransform{};
+                   m.occlusion_texture->transform->scale[1] = kInf;
+                 }),
+                 nf),
+        "an infinite transform scale");
+  // A non-finite value comes before an unnamed alpha mode and before a range error.
+  check(hasError(with([](asset::MaterialData &m) {
+                   m.alpha_mode = static_cast<asset::MaterialAlphaMode>(7);
+                   m.metallic_factor = 5.0F;
+                   m.normal_scale = kNaN;
+                 }),
+                 nf),
+        "the order of Rendering's validate");
+  check(hasError(with([](asset::MaterialData &m) {
+                   m.alpha_mode = static_cast<asset::MaterialAlphaMode>(7);
+                   m.metallic_factor = 5.0F;
+                 }),
+                 RenderingError::invalid_option),
+        "an unnamed alpha mode before a range error");
+
+  // Not checked by the bridge: the texture index (no ModelData), and the texcoord set.
+  asset::MaterialData far_index;
+  far_index.base_color_texture = ref(1000000, 4000000000U);
+  const auto kept = bridge::toMaterial(far_index);
+  check(kept && kept->material.base_color_texture->texture == 1000000 &&
+            kept->material.base_color_texture->texcoord == 4000000000U,
+        "the texture index and set are copied unchecked");
+
+  // A value that asset::validate accepts at the ends of the ranges converts.
+  asset::MaterialData edge;
+  edge.base_color_factor = {0.0F, 0.0F, 0.0F, 0.0F};
+  edge.metallic_factor = 0.0F;
+  edge.emissive_strength = 0.0F;
+  edge.alpha_cutoff = 0.0F;
+  check(static_cast<bool>(bridge::toMaterial(edge)), "the ends of the ranges convert");
+}
 } // namespace
 
 int main() {
@@ -413,6 +723,12 @@ int main() {
   testSpot();
   testGltfLikeNode();
   testErrors();
+  testMaterialDefaults();
+  testMaterialFields();
+  testMaterialAlphaModes();
+  testMaterialTextureTransform();
+  testMaterialIgnoredExtensions();
+  testMaterialErrors();
   if (rendering_test::failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", rendering_test::test_name,
                  rendering_test::failures);

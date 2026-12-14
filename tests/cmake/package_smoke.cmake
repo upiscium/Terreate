@@ -2783,6 +2783,7 @@ set(_rendering_source [=[
 #include <terreate/rendering/rendering_error.hpp>
 #include <terreate/rendering/depth_sort.hpp>
 #include <terreate/rendering/light.hpp>
+#include <terreate/rendering/material.hpp>
 #include <terreate/rendering/transform.hpp>
 #include <terreate/rendering/view.hpp>
 
@@ -3214,6 +3215,7 @@ terreate_build_consumer(asset_graphics_runtime "${all_components_PREFIX}"
 # TRS and a spot light) into Rendering values with the installed headers and library.
 set(_asset_rendering_source [=[
 #include <terreate/integration/asset_rendering/light.hpp>
+#include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/transform.hpp>
 
 #include <cstdio>
