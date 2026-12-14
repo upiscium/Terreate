@@ -981,11 +981,12 @@ void checkInstancing() {
   check(other_binding && other_binding->bindings()[0].binding == 3 &&
             other_binding->attributes()[0].binding == 3,
         "the binding number is the caller's");
-  check(hasError(rg::meshInstanceVertexLayout(static_cast<MeshInstanceSource>(0)),
-                 MeshDrawError::invalid_request) &&
-            hasError(rg::meshInstanceVertexLayout(static_cast<MeshInstanceSource>(2)),
-                     MeshDrawError::invalid_request),
-        "source 0 and the reserved 2 are refused");
+  check(
+      hasError(rg::meshInstanceVertexLayout(std::bit_cast<MeshInstanceSource>(std::uint8_t{0})),
+               MeshDrawError::invalid_request) &&
+          hasError(rg::meshInstanceVertexLayout(std::bit_cast<MeshInstanceSource>(std::uint8_t{2})),
+                   MeshDrawError::invalid_request),
+      "source 0 and the reserved 2 are refused");
 
   // The descriptor set layout and the pipeline layout.
   const auto set_layout = rg::meshInstancedFrameDescriptorSetLayoutDescription(source);
@@ -995,7 +996,7 @@ void checkInstancing() {
                 (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
         "the instanced set layout has the frame uniform buffer only");
   check(hasError(rg::meshInstancedFrameDescriptorSetLayoutDescription(
-                     static_cast<MeshInstanceSource>(0)),
+                     std::bit_cast<MeshInstanceSource>(std::uint8_t{0})),
                  MeshDrawError::invalid_request),
         "the set layout needs a source");
   const auto no_ranges = rg::meshInstancedPipelineLayoutDescription(source);
@@ -1022,7 +1023,8 @@ void checkInstancing() {
                  MeshDrawError::invalid_push_range) &&
             bool(rg::meshInstancedPipelineLayoutDescription(source, beyond, 256)),
         "a range beyond the limit is refused, within a larger limit it is fine");
-  check(hasError(rg::meshInstancedPipelineLayoutDescription(static_cast<MeshInstanceSource>(0)),
+  check(hasError(rg::meshInstancedPipelineLayoutDescription(
+                     std::bit_cast<MeshInstanceSource>(std::uint8_t{0})),
                  MeshDrawError::invalid_request),
         "the pipeline layout needs a source");
 
@@ -1067,7 +1069,7 @@ void checkInstancing() {
   check(hasError(rg::meshInstancedPipelineDescription(shape, bad), MeshDrawError::invalid_request),
         "an undefined colour format");
   bad = request;
-  bad.source = static_cast<MeshInstanceSource>(0);
+  bad.source = std::bit_cast<MeshInstanceSource>(std::uint8_t{0});
   check(hasError(rg::meshInstancedPipelineDescription(shape, bad), MeshDrawError::invalid_request),
         "no source");
   bad = request;
@@ -1093,7 +1095,8 @@ void checkInstancing() {
             (buffer->allocation.required_flags & vk::MemoryPropertyFlagBits::eHostVisible),
         "the instance buffer is host-visible vertex storage of capacity * 80");
   check(hasError(rg::meshInstanceBufferDescription(source, 0), MeshDrawError::invalid_request) &&
-            hasError(rg::meshInstanceBufferDescription(static_cast<MeshInstanceSource>(0), 1),
+            hasError(rg::meshInstanceBufferDescription(
+                         std::bit_cast<MeshInstanceSource>(std::uint8_t{0}), 1),
                      MeshDrawError::invalid_request),
         "a zero capacity or no source");
 

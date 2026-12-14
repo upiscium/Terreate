@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -313,6 +314,7 @@ void testNonFiniteKeys() {
                                              {{kNaN, 0.0F, 0.0F}, {1.0F, 1.0F, 1.0F}},
                                              {{0.0F, 0.0F, -4.0F}, {0.0F, 0.0F, -4.0F}}}};
   std::vector<float> keys;
+  keys.reserve(boxes.size());
   for (const auto &box : boxes)
     keys.push_back(viewDepth(view, box));
   order = iota(boxes.size());
@@ -334,10 +336,10 @@ void testSortErrors() {
                  RenderingError::index_out_of_range),
         "the largest index is out of range");
   order = {2, 0, 1};
-  check(hasError(sortByDepth(order, depth, static_cast<DepthSortOrder>(0)),
+  check(hasError(sortByDepth(order, depth, std::bit_cast<DepthSortOrder>(std::uint8_t{0})),
                  RenderingError::invalid_option),
         "order 0 is invalid: there is no default");
-  check(hasError(sortByDepth(order, depth, static_cast<DepthSortOrder>(3)),
+  check(hasError(sortByDepth(order, depth, std::bit_cast<DepthSortOrder>(std::uint8_t{3})),
                  RenderingError::invalid_option),
         "order 3 is invalid");
   check((order == std::vector<std::uint32_t>{2, 0, 1}), "a bad order leaves the array untouched");
@@ -355,6 +357,7 @@ void testEndToEnd() {
                                                  {{0.0F, 0.0F, 3.0F}, 0.5F},
                                                  {{0.0F, 0.0F, -2.0F}, 2.0F}}};
   std::vector<float> depth;
+  depth.reserve(objects.size());
   for (const auto &object : objects)
     depth.push_back(viewDepth(view, object));
   check((depth == std::vector<float>{4.0F, 7.0F, 2.0F, 7.0F}), "the four depths");

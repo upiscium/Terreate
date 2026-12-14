@@ -863,10 +863,10 @@ void instancedValidation(gpu_loop::DeviceRun &gpu) {
   context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
                      "no instances");
   ranged = params;
-  ranged.source = static_cast<rg::MeshInstanceSource>(0);
+  ranged.source = std::bit_cast<rg::MeshInstanceSource>(std::uint8_t{0});
   context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
                      "no instance source");
-  ranged.source = static_cast<rg::MeshInstanceSource>(2);
+  ranged.source = std::bit_cast<rg::MeshInstanceSource>(std::uint8_t{2});
   context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
                      "the reserved storage_buffer value");
 
