@@ -1,4 +1,4 @@
-# Rendering-Graphics Integration: drawing meshes (#287 part 1)
+# Rendering-Graphics Integration: drawing meshes (#287 parts 1 and 2)
 
 `Terreate::IntegrationRenderingGraphics` (`terreate::integration::rendering_graphics`) draws a mesh that is already
 on the GPU with [Rendering](rendering.md)'s values (`Transform`, `View`, `DirectionalLight`) through
@@ -19,11 +19,13 @@ renderer; native Vulkan stays available at every step.
 | Two shader presets as offline SPIR-V (`unlit`, `lambert`) | Compile shaders at build or run time; PBR, textures, normal maps (#289) |
 | Describe the descriptor set layout, the push-constant range, the pipeline layout and the pipeline for a mesh | Create a layout, pipeline, pool, set or buffer except `createMeshShaderModule` |
 | Pack the per-draw push constants and the per-frame uniform block from `Transform`/`Mat4`, `View` and `DirectionalLight` | Own a camera, a scene graph, an ECS or a transform hierarchy |
-| Record one mesh into the application's own rendering scope | Sort, batch, cull, instance or choose the draw order |
-| Offer a blend and depth-write preset for opaque and for alpha-blended draws | Sort transparent draws (the application draws them far to near) |
+| Record one mesh, or ONE instanced draw of many copies of it, into the application's own rendering scope | Batch, cull or choose the draw order |
+| Offer a blend and depth-write preset for opaque and for alpha-blended draws | Sort transparent draws: the application draws them far to near, with the key and sort of Rendering (`viewDepth`, `sortByDepth`) if it likes |
+| Describe the instance stream and pack instances (`MeshInstance`, `MeshInstanceSource`) | Group draws into instanced draws (no batching API; indirect batching is #357) |
 
-Instancing (a second vertex binding for per-instance data), sorting keys for transparent draws and batching are
-later parts of #287.
+Part 2 of #287 adds instanced draws (a second vertex binding for per-instance data; see "Instanced draws"), the CPU
+sorting keys for the draw order (in [Rendering](rendering.md), "Draw order") and states that batching is the
+application's job. Indirect-draw batching is #357.
 
 ## Public dependencies
 
@@ -112,7 +114,7 @@ point size), as are adjacency topologies and patch lists (`MeshDrawError::unsupp
 ### Offline SPIR-V and the drift check
 
 `shaders/mesh.vert` (one source; the macros `MESH_NORMAL` and `MESH_COLOR` switch the normal and colour inputs, so the
-twelve vertex blobs read exactly the attributes they name and fetch the per-draw data from the placement the macros `MESH_PLACEMENT_COMPACT` and `MESH_PLACEMENT_UNIFORM` select, `MESH_PLACEMENT_PUSH_FULL` being the default), `mesh_unlit.frag` and `mesh_lambert.frag` are compiled by
+sixteen vertex blobs read exactly the attributes they name and fetch the per-draw data from the placement the macros `MESH_PLACEMENT_COMPACT` and `MESH_PLACEMENT_UNIFORM` select, `MESH_PLACEMENT_PUSH_FULL` being the default, or, with `MESH_INSTANCE_VERTEX`, from the per-instance attributes), `mesh_unlit.frag` and `mesh_lambert.frag` are compiled by
 `integrations/rendering-graphics/shaders/make_mesh_spirv.sh` (glslangValidator and spirv-val, both in the Nix devShell)
 into `src/mesh_spirv.cpp`, which records the SHA-256 of the three GLSL files. No compiler is needed to build or to
 run. The CTest `integration.rendering_graphics.mesh_shader_drift` fails when a GLSL file changed and the script was not
@@ -144,8 +146,8 @@ for an application that prefers push constants (no per-draw buffer to write, no 
 
 `push_full` is exactly the 128 bytes every device guarantees as `maxPushConstantsSize`: with it a pipeline layout
 leaves no push-constant space for the application's own ranges. Choose `push_compact` or `uniform` when the
-application has push constants of its own. Data that varies per instance belongs in a second vertex binding (the
-instancing part of #287), not in more push constants.
+application has push constants of its own. Data that varies per instance belongs in a second vertex binding (see
+"Instanced draws"), not in more push constants.
 
 **The application's own ranges.** `meshFreePushConstantSpace(placement, max_push_constants_size)` gives the free bytes
 (`{128, 0}`, `{80, 48}`, `{0, 128}` for a device with the guaranteed 128; pass the device's
@@ -221,6 +223,112 @@ order, which stays the application's: draw the opaque meshes first, then the alp
 triangles (the Vulkan `y` flip is in the projections of Rendering, so the winding is not inverted). Both are plain
 members of the returned description.
 
+## Instanced draws (#287 part 2)
+
+ONE draw of many copies of a mesh, each with its own model matrix and base colour. Per-draw data that varies per
+instance does not go through `MeshDataPlacement`; it travels in a SECOND VERTEX BINDING with per-instance input rate.
+The per-frame data (view-projection, light, ambient) is the frame uniform block exactly as before, so
+`meshFrameUniforms`, `meshFrameBufferDescription`, `updateMeshFrameDescriptor` and `writeMeshFrameUniforms` are used
+unchanged. The vertex shader of an instanced draw reads no push constants and no per-draw block, so the whole
+push-constant range is free for the application.
+
+| Step | Call |
+| --- | --- |
+| Choose where the per-instance data comes from (REQUIRED, no default, 0 invalid) | `MeshInstanceSource::vertex_buffer` (the only value today) |
+| Shader modules | `meshInstancedVertexShaderFor(shading, vertex_color, source)` and `meshFragmentShaderFor(shading)` |
+| Layouts | `meshInstancedFrameDescriptorSetLayoutDescription(source)` (binding 0 only) and `meshInstancedPipelineLayoutDescription(source, own_ranges, device_limit)` (no range of the helper's) |
+| Pipeline | `meshInstancedPipelineDescription(mesh, MeshInstancedPipelineRequest)` then `graphics::createGraphicsPipeline` |
+| Instance buffer | `meshInstanceBufferDescription(source, capacity)` then `graphics::createBuffer`; `meshInstance(Transform or Mat4, colour)` and `writeMeshInstances(buffer, first, instances)` (or `packMeshInstances` into any memory) |
+| Draw | `recordMeshInstancedDraw(device, command, scope, MeshInstancedDrawParams)` |
+
+An instanced pipeline is a SEPARATE pipeline (the choice is a separate request, `MeshInstancedPipelineRequest`, rather
+than a flag of `MeshPipelineRequest`): its vertex shader blob, vertex input and layouts differ, and the request has no
+`placement` to state, since an instanced draw has none. A non-instanced pipeline cannot draw instances and the other way
+round; `validateMeshInstancedDraw` says so with `pipeline_vertex_input_mismatch` or `layout_mismatch`.
+
+**The instance stream.** `MeshInstance` is 80 bytes: the model matrix (column-major, offset 0) and the base colour (linear
+RGBA, straight alpha, offset 64). The vertex input is binding `instance_binding` (default 1; it must differ from the
+mesh's binding, which is 0 for the default asset plan), stride 80, per-INSTANCE rate, with five `R32G32B32A32_SFLOAT`
+attributes:
+
+| Location | Member | Offset |
+| --- | --- | --- |
+| 5, 6, 7, 8 | the four columns of `model` | 0, 16, 32, 48 |
+| 9 | `base_color` | 64 |
+
+The mesh's own attributes use 0 to 4 for the default bindings (position 0, normal 1, texcoord 2, colour 3, tangent 4);
+a mesh with an attribute at a location from 5 to 9 is refused (`invalid_mesh_info`). `meshInstanceVertexLayout(source,
+binding)` returns the stream as a `graphics::VertexLayout` for an application that builds its own pipeline (combine it
+with the mesh's layout, like the glyph helper's per-instance binding).
+
+**The normal matrix is computed in the vertex shader**, per vertex, as `transpose(inverse(mat3(model)))` (what
+`MeshDataPlacement::push_compact` does), not stored per instance. Reason: it keeps the stream at 80 instead of 128 bytes
+per instance, which is what a large instance count pays for in memory bandwidth, and it makes `meshInstance` check
+finiteness only. The costs are those of `push_compact`: a 3x3 inverse per vertex for a lambert draw (the unlit presets do
+not compute it), a result that can differ from `rendering::normalMatrix` in the last bits, and a singular model that gives
+a non-finite normal instead of an error. An application that wants the CPU normal matrix per instance writes its own
+shader and layout (the instance description is plain data).
+
+**The draw.** `MeshInstancedDrawParams` has the mesh, its buffers and the pipeline, layout and frame set as `MeshDrawParams`
+does, and `source`, `instance_buffer`, `instance_offset` (byte offset of ELEMENT 0, a multiple of 4), `instance_binding`,
+`first_instance` and `instance_count` (at least 1: an empty draw is refused, `invalid_request`).
+`recordMeshInstancedDraw` records, in order and nothing else, `recordBindPipeline`, `recordBindDescriptorSets` (set 0, no
+dynamic offset), `recordBindVertexBuffers` for the mesh's binding and for the instance binding, then for an indexed mesh
+`recordBindIndexBuffer` and `recordDrawIndexed` (all indices, `instance_count` instances, `first_instance`) or `recordDraw`.
+`first_instance` is an ELEMENT index (Vulkan's `firstInstance`): the draw reads the elements `first_instance` to
+`first_instance + instance_count - 1` counted from `instance_offset`, so the buffer must hold all of them, the ones before
+`first_instance` included. `validateMeshInstancedDraw` (no device) checks, before anything is recorded: every pointer
+(`null_resource`), `source` and `instance_count` (`invalid_request`), the mesh and its buffers as `validateMeshDraw` does,
+the instance buffer's `eVertexBuffer` usage (`buffer_usage`), the offset's alignment and
+`instance_offset + (first_instance + instance_count) * 80 <= size` without overflow (`buffer_range_out_of_bounds`), that
+the instance binding differs from the mesh's (`invalid_request`), that the pipeline's effective vertex input is the mesh's
+binding and attributes followed by the instance stream of the same binding and its topology the mesh's
+(`pipeline_vertex_input_mismatch`: stride, rate, formats and locations), and that the layout has set 0 binding 0 as the
+frame uniform buffer and no binding 1 (`layout_mismatch`; the layout of the `uniform` placement does not fit, the layout of
+a push placement does, and the application's own push-constant ranges are fine).
+
+**What the application still owns.** Which meshes share an instanced draw, the instance buffer's lifetime and
+synchronisation (one buffer per frame in flight when the instances change every frame, as `examples/mesh` does for its
+grid), and the draw order. There is NO batching API: grouping the draws of one mesh and one pipeline into one instance
+buffer and one `recordMeshInstancedDraw` is the application's job; a draw of different meshes is several calls.
+Indirect-draw batching (several meshes from one draw-indirect buffer) belongs to #357 and is out of #287.
+
+**Draw order.** The application decides it. For see-through draws the helpers of Rendering compute the key and sort an
+index array (`rendering::viewDepth`, `rendering::sortByDepth`, see [Rendering](rendering.md), "Draw order"): draw the opaque
+items first (an instanced draw of opaque boxes is one of them), then the `alpha_blended` ones far to near. An instanced
+draw of see-through copies has ONE position in that order: the copies inside it are drawn in instance order, so a
+see-through instanced draw is right only when its copies do not overlap or when the application sorts the instance array
+itself (the same `sortByDepth` over an index array into its instances).
+
+### Future: storage-buffer instances
+
+The owner of the library intends to move instance data from vertex attributes to a storage buffer indexed by
+`gl_InstanceIndex`. The API is built so that this is an ADDITION:
+
+- `MeshInstanceSource` is a required argument of every instanced entry point (shader selection, layouts, pipeline request,
+  buffer description, draw params), so a second value changes no existing call. The value 2 is reserved for
+  `storage_buffer`; it is not an enumerator yet, so a `switch` over the enum is exhaustive today and every function
+  already refuses an unknown value with `invalid_request` (a test pins that 2 is refused).
+- `MeshInstance` is 80 bytes of `{ mat4 model; vec4 base_color; }`, 16-byte aligned with no padding, which is also a
+  std430 (and std140) array element: `packMeshInstances` and `writeMeshInstances` write bytes and do not know how the
+  shader reads them. The vertex attribute layout (`meshInstanceVertexLayout`, locations 5 to 9) is a separate description,
+  not part of the struct.
+- `first_instance` and `instance_count` mean the same thing in both sources: with a storage buffer `gl_InstanceIndex`
+  starts at `first_instance`, so a draw that uses `first_instance` today keeps its meaning.
+- `meshInstanceBufferDescription(source, capacity)` takes the source because the usage differs (`eVertexBuffer` today,
+  `eStorageBuffer` later).
+
+What the new value would add (and what would not change): four more vertex blobs (`vertex_*_instanced_storage`, the
+macro `MESH_INSTANCE_STORAGE` of `mesh.vert` changing only the `DRAW_*` macros to `instances[gl_InstanceIndex]`); a
+storage-buffer binding in the descriptor set (set 0, binding 1, vertex stage), so
+`meshInstancedFrameDescriptorSetLayoutDescription(storage_buffer)` returns two bindings, plus `updateMeshInstanceDescriptor`
+(like `updateMeshDrawDescriptor`); a pipeline description WITHOUT the instance binding and attributes (the vertex input is
+the mesh's alone); `MeshInstancedDrawParams` would use `instance_buffer` as the storage buffer (its `instance_binding`
+and `instance_offset` unused or replaced by a descriptor range), and `validateMeshInstancedDraw` would check `eStorageBuffer`
+usage and the layout's binding 1 instead of the instance stream. Not covered by that switch: the shaders must only read
+what the descriptor range covers, so `first_instance + instance_count` elements must lie inside the bound range, the same
+rule as today. Nothing of this is implemented.
+
 ## Ownership, lifetime and threading
 
 The recorder borrows every pointer in `MeshDrawParams` for the call only; the resources must outlive the GPU work. It
@@ -233,7 +341,7 @@ synchronized with every other use of the command buffer and its pool, like the G
 
 `MeshDrawError` (category `terreate.integration.rendering_graphics.mesh_draw`): `invalid_request`, `invalid_mesh_info`,
 `unsupported_topology`, `missing_attribute`, `null_resource`, `buffer_usage`, `buffer_range_out_of_bounds`,
-`index_buffer_mismatch`, `pipeline_vertex_input_mismatch`, `layout_mismatch`, `invalid_push_range`. The packing functions
+`index_buffer_mismatch`, `pipeline_vertex_input_mismatch`, `layout_mismatch`, `invalid_push_range`. The instanced entry points use the same codes (`invalid_request` for a source that is not an enumerator, an instance count of 0 or an instance binding equal to the mesh's; `buffer_usage` and `buffer_range_out_of_bounds` for the instance buffer). The packing functions
 return `rendering::RenderingError` values unchanged; the Graphics recorders, `createShaderModule`, `updateDescriptorSet`
 and `Buffer::map`/`flush` return their own errors unchanged.
 
@@ -250,8 +358,8 @@ helper's push-constant range, plus binding 1 for `uniform`; ranges of your own a
 
 `integration.rendering_graphics.mesh_shaders` (CPU: blobs, packing byte by byte, the lambert formula, the descriptions
 and their errors), `integration.rendering_graphics.mesh_shader_drift`, `integration.rendering_graphics.mesh_draw` (GPU:
-the modules and pipelines are accepted with the validation layer on, the uniform buffer round trip, every
-`validateMeshDraw` error with real objects) and `example.mesh_scene` (GPU: the scene of the example is drawn offscreen
+the modules and pipelines (the instanced ones included) are accepted with the validation layer on, every `validateMeshInstancedDraw` error with real objects, the instance buffer round trip, the uniform buffer round trip, every
+`validateMeshDraw` error with real objects) and `example.mesh_scene` (GPU: the scene of the example is drawn offscreen (also with a grid of twelve boxes in ONE instanced draw against the same boxes as twelve separate draws, identical pixels on the devices tried, tolerance 3/255 because the instanced normal matrix is computed on the GPU, and with three see-through panes listed out of depth order, whose pixel is the far-to-near blend that the per-frame sort computes and not the listed order)
 into an `R8G8B8A8_UNORM` image with a depth buffer on every usable device and read back; the unlit colour, the shade of
 every visible face of a turning lit box, a lit ground, the depth test, the alpha blend and the vertex colours are
 compared with numbers computed on the CPU from the same View; the same scene is drawn in all three placements: `push_full` and `uniform` give identical pixels, `push_compact` agrees within 3/255 (0 on the devices tried), and with an application push-constant range next to the helper's the picture is unchanged. No shader reads the application's range in that test: it shows that the layout, the pipeline and the recorder accept it with the validation layer on, not that a shader can read it; `integration.rendering_graphics.mesh_draw` checks the layout validation of each placement with real objects). The GPU tests report SKIP, never PASS, on a machine
@@ -259,7 +367,7 @@ without a usable device. The window path (`example.mesh`) needs a window system 
 
 ## What is not covered
 
-Instancing (a second vertex binding), sorting keys and batching, indirect draws and bindless (Graphics has neither),
+Batching (grouping draws into instanced draws is the application's job), a storage-buffer instance source (designed for, see "Future: storage-buffer instances", not implemented), a per-instance CPU normal matrix, per-instance material data beyond the base colour, sorting of the copies inside one instanced draw, indirect draws (#357) and bindless (Graphics has neither),
 textures, normal maps and PBR (#289), more than one light, shadows, skinning and morph targets, a `MeshDrawInfo` with
 more than one vertex binding, and point lists. (A mesh of 16-bit indices with an odd index count uploads since #567: the
 index buffer is padded to a multiple of 4 bytes.)

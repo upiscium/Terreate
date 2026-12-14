@@ -28,6 +28,8 @@ public:
       return "a light value is out of range";
     case RenderingError::invalid_light_direction:
       return "a light direction is not usable";
+    case RenderingError::index_out_of_range:
+      return "an index is outside the array it refers to";
     }
     return "unknown rendering error";
   }

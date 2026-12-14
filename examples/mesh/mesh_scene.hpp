@@ -17,6 +17,13 @@
 //      ambient colour into the slot's buffer (writeMeshFrameUniforms) and records one
 //      recordMeshDraw per item into the application's own rendering scope, in the application's
 //      order: opaque items first, the see-through one last.
+//   4. optionally (SceneOptions): a grid of twelve boxes drawn with ONE instanced draw
+//      (recordMeshInstancedDraw; the per-instance model matrix and colour travel in a second vertex
+//      binding, packed with meshInstance and written with writeMeshInstances), or, as a reference,
+//      the same boxes as twelve separate non-instanced draws; and up to three see-through panes
+//      whose draw order the application computes each frame: the view-space depth of each pane
+//      (rendering::viewDepth) and a stable back-to-front sort of the indices
+//      (rendering::sortByDepth).
 // It never begins rendering, sets no viewport or scissor, records no barrier, submits nothing and
 // waits for nothing except the one upload: those stay with the caller.
 #ifndef TERREATE_EXAMPLES_MESH_MESH_SCENE_HPP
@@ -41,6 +48,7 @@
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
 #include <terreate/integration/rendering_graphics/mesh_draw.hpp>
 #include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+#include <terreate/rendering/depth_sort.hpp>
 #include <terreate/rendering/light.hpp>
 #include <terreate/rendering/transform.hpp>
 #include <terreate/rendering/view.hpp>
@@ -150,10 +158,72 @@ struct Item {
   return {cy * sp, sy * cp, -sy * sp, cy * cp};
 }
 
+/// How many see-through panes the scene has (SceneOptions::panes).
+enum class Panes : std::uint8_t {
+  none,  ///< none at all: the reference for what lies behind them.
+  one,   ///< the single red pane in front (the scene as it was).
+  three, ///< three overlapping panes, drawn far to near by the per-frame sort.
+};
+
+/// How the grid of boxes is drawn (SceneOptions::grid).
+enum class GridDraw : std::uint8_t {
+  none,      ///< no grid: the scene is the five items only.
+  instanced, ///< twelve boxes in ONE instanced draw (MeshInstanceSource::vertex_buffer).
+  separate,  ///< the same twelve boxes as twelve separate non-instanced draws (the reference).
+};
+
+inline constexpr std::size_t grid_columns = 6;
+inline constexpr std::size_t grid_rows = 2;
+inline constexpr std::size_t grid_count = grid_columns * grid_rows;
+
+/// One box of the grid: where it is and its base colour.
+struct GridCell {
+  rendering::Transform transform{};
+  std::array<float, 4> base_color{1.0F, 1.0F, 1.0F, 1.0F};
+};
+
+/// The grid at `seconds`: two rows (z = 1.3 and 2.0) of six boxes on the ground (y = -0.5), three
+/// on each side of the middle (|x| from 1.1 to 1.9), where nothing else of the scene is in front of
+/// them and the see-through panes (|x| < 0.6) are not: the cells have different heights, a
+/// non-uniform scale (so that the normal matrix is not the model's rotation), different colours
+/// and a yaw that follows the time. The same numbers feed the instance buffer and the separate
+/// draws.
+[[nodiscard]] inline auto gridCells(float seconds) -> std::vector<GridCell> {
+  constexpr std::array<std::array<float, 3>, 6> palette{{{0.90F, 0.30F, 0.20F},
+                                                         {0.20F, 0.70F, 0.30F},
+                                                         {0.30F, 0.40F, 0.90F},
+                                                         {0.90F, 0.80F, 0.20F},
+                                                         {0.70F, 0.30F, 0.80F},
+                                                         {0.20F, 0.80F, 0.80F}}};
+  std::vector<GridCell> cells;
+  for (std::size_t row = 0; row < grid_rows; ++row) {
+    for (std::size_t column = 0; column < grid_columns; ++column) {
+      const float height = 0.25F + (0.06F * static_cast<float>(column));
+      const float shade = row == 0 ? 1.0F : 0.75F;
+      GridCell cell;
+      constexpr std::array<float, grid_columns> columns_x{-1.9F, -1.5F, -1.1F, 1.1F, 1.5F, 1.9F};
+      cell.transform.translation = {columns_x[column], -0.5F + (0.5F * height),
+                                    row == 0 ? 1.3F : 2.0F};
+      cell.transform.rotation =
+          yawPitch((0.35F * static_cast<float>(column)) + (0.6F * seconds), 0.0F);
+      cell.transform.scale = {0.25F, height, 0.25F};
+      cell.base_color = {palette[column][0] * shade, palette[column][1] * shade,
+                         palette[column][2] * shade, 1.0F};
+      cells.push_back(cell);
+    }
+  }
+  return cells;
+}
+
 /// The items of the scene at `seconds`: the lit box turns, everything else stands still. The order
-/// is the draw order: opaque items first (the box BEFORE the ground it stands on, so that it is
-/// the depth test that hides the ground behind it), the alpha-blended quad last.
-[[nodiscard]] inline auto sceneItems(float seconds) -> std::vector<Item> {
+/// is the draw order of the opaque items (the box BEFORE the ground it stands on, so that it is
+/// the depth test that hides the ground behind it); the alpha-blended items are drawn after all of
+/// them, in the order the Scene sorts them each frame (far to near). `Panes::three` adds two more
+/// see-through quads next to the one in front, listed in an order that is NOT the depth order, so
+/// that the sort is what makes the picture right; `Panes::none` leaves out the one in front too;
+/// `separate_grid` adds the grid as separate non-instanced items.
+[[nodiscard]] inline auto sceneItems(float seconds, Panes panes, bool separate_grid)
+    -> std::vector<Item> {
   std::vector<Item> items;
   items.push_back(
       {Shape::box,
@@ -172,10 +242,28 @@ struct Item {
                    Look::unlit_color,
                    {{0.0F, 1.2F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F}},
                    {1.0F, 1.0F, 1.0F, 1.0F}});
-  items.push_back({Shape::quad,
-                   Look::unlit_alpha,
-                   {{0.0F, 0.2F, 1.5F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F}},
-                   {1.0F, 0.20F, 0.20F, 0.5F}});
+  if (panes != Panes::none)
+    items.push_back({Shape::quad,
+                     Look::unlit_alpha,
+                     {{0.0F, 0.2F, 1.5F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F}},
+                     {1.0F, 0.20F, 0.20F, 0.5F}});
+  if (panes == Panes::three) {
+    // Listed after the red pane although it is farther: the sort, not this order, decides.
+    items.push_back({Shape::quad,
+                     Look::unlit_alpha,
+                     {{0.20F, -0.143F, 0.9F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F}},
+                     {0.20F, 0.30F, 1.0F, 0.5F}});
+    // The nearest one, listed last: an unsorted order would blend it in the right place by luck.
+    // (The red pane is the middle one, so the unsorted order is red, blue, green.)
+    items.push_back({Shape::quad,
+                     Look::unlit_alpha,
+                     {{-0.20F, 0.486F, 2.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F}},
+                     {0.20F, 0.90F, 0.20F, 0.5F}});
+  }
+  if (separate_grid) {
+    for (const GridCell &cell : gridCells(seconds))
+      items.push_back({Shape::box, Look::lambert, cell.transform, cell.base_color});
+  }
   return items;
 }
 
@@ -212,6 +300,12 @@ struct SceneOptions {
   /// `push_full` has no room). The scene writes zeros
   /// to it before each draw only to show the two coexist; a custom shader would read it.
   std::optional<vk::PushConstantRange> application_push_range{};
+  /// The grid of boxes: `none` (the five items only), `instanced` (one instanced draw of twelve
+  /// boxes) or `separate` (the same boxes as twelve non-instanced draws, for comparison).
+  GridDraw grid = GridDraw::none;
+  /// The see-through panes: `one` (the scene as it was), `three` (they overlap and are drawn far to
+  /// near by the per-frame sort) or `none` (the reference for what is behind them).
+  Panes panes = Panes::one;
 };
 
 class Scene {
@@ -237,7 +331,7 @@ public:
 
   /// Sets the time of the animation (the box's turn); the draw order never changes. Call it BEFORE
   /// `updateFrame` of the frame: for the `uniform` placement the per-draw blocks are written there.
-  void setTime(float seconds) { items_ = sceneItems(seconds); }
+  void setTime(float seconds) { rebuildItems(seconds); }
 
   /// The frame uniforms of `view`, the scene's light and its ambient colour.
   [[nodiscard]] static auto frameUniforms(const rendering::View &view)
@@ -258,6 +352,16 @@ public:
       -> terreate::Result<void>;
 
   [[nodiscard]] auto items() const noexcept -> std::span<const Item> { return items_; }
+  /// The indices of `items()` in the order `recordDraws` draws them: the opaque ones in item
+  /// order, then (after the instanced grid, if any) the alpha-blended ones, far to near as of the
+  /// last `updateFrame`.
+  [[nodiscard]] auto opaqueOrder() const noexcept -> std::span<const std::uint32_t> {
+    return opaque_;
+  }
+  [[nodiscard]] auto alphaOrder() const noexcept -> std::span<const std::uint32_t> {
+    return alpha_;
+  }
+  [[nodiscard]] auto gridDraw() const noexcept -> GridDraw { return grid_; }
   [[nodiscard]] auto mesh(Shape shape) const noexcept -> const GpuMesh & {
     return meshes_[static_cast<std::size_t>(shape)];
   }
@@ -265,6 +369,15 @@ public:
 private:
   Scene() = default;
 
+  void rebuildItems(float seconds);
+  [[nodiscard]] auto recordItem(const graphics::Device &device,
+                                const graphics::CommandBuffer &command,
+                                const graphics::RenderingScope &scope, std::uint32_t slot,
+                                std::uint32_t index) const -> terreate::Result<void>;
+  [[nodiscard]] auto recordGrid(const graphics::Device &device,
+                                const graphics::CommandBuffer &command,
+                                const graphics::RenderingScope &scope, std::uint32_t slot) const
+      -> terreate::Result<void>;
   [[nodiscard]] auto uploadMeshes(const graphics::Device &device,
                                   const graphics::Allocator &allocator, graphics::Queue queue)
       -> terreate::Result<void>;
@@ -273,13 +386,21 @@ private:
                                          std::uint32_t frame_slots, const SceneOptions &options)
       -> terreate::Result<void>;
 
-  std::vector<Item> items_{sceneItems(0.0F)};
+  GridDraw grid_ = GridDraw::none;
+  Panes panes_ = Panes::one;
+  std::vector<Item> items_{sceneItems(0.0F, Panes::one, false)};
+  std::vector<GridCell> cells_{};
+  // The draw order: opaque items, then the grid (instanced), then the see-through items far to
+  // near.
+  std::vector<std::uint32_t> opaque_{};
+  std::vector<std::uint32_t> alpha_{};
   std::array<GpuMesh, shape_count> meshes_{};
   // Declared so that destruction goes from the pipelines to the layouts and modules they were made
   // from, and from the sets to their pool.
   std::optional<graphics::ShaderModule> vertex_unlit_{};
   std::optional<graphics::ShaderModule> vertex_unlit_color_{};
   std::optional<graphics::ShaderModule> vertex_lambert_{};
+  std::optional<graphics::ShaderModule> vertex_lambert_instanced_{};
   std::optional<graphics::ShaderModule> fragment_unlit_{};
   std::optional<graphics::ShaderModule> fragment_lambert_{};
   std::optional<graphics::DescriptorSetLayout> set_layout_{};
@@ -293,6 +414,14 @@ private:
   std::uint32_t slot_bytes_ = 0;
   std::optional<vk::PushConstantRange> application_push_range_{};
   std::array<std::optional<graphics::GraphicsPipeline>, look_count> pipelines_{};
+  // The instanced grid: its own set layout (the frame uniforms only), pipeline layout, one set per
+  // frame slot over the SAME frame uniform buffer, one instance buffer per frame slot (the
+  // instances turn with the time, so they are rewritten each frame) and one pipeline.
+  std::optional<graphics::DescriptorSetLayout> instanced_set_layout_{};
+  std::optional<graphics::PipelineLayout> instanced_pipeline_layout_{};
+  std::vector<graphics::DescriptorSet> instanced_frame_sets_{};
+  std::vector<graphics::Buffer> instance_buffers_{};
+  std::optional<graphics::GraphicsPipeline> instanced_pipeline_{};
 };
 
 namespace detail {
@@ -334,6 +463,18 @@ namespace detail {
 
 } // namespace detail
 
+inline void Scene::rebuildItems(float seconds) {
+  items_ = sceneItems(seconds, panes_, grid_ == GridDraw::separate);
+  cells_ = grid_ == GridDraw::none ? std::vector<GridCell>{} : gridCells(seconds);
+  // The default draw order, before any View is known: item order. `updateFrame` sorts the
+  // see-through ones.
+  opaque_.clear();
+  alpha_.clear();
+  for (std::size_t i = 0; i < items_.size(); ++i)
+    (items_[i].look == Look::unlit_alpha ? alpha_ : opaque_)
+        .push_back(static_cast<std::uint32_t>(i));
+}
+
 inline auto Scene::uploadMeshes(const graphics::Device &device,
                                 const graphics::Allocator &allocator, graphics::Queue queue)
     -> terreate::Result<void> {
@@ -372,6 +513,16 @@ inline auto Scene::createPipelineState(graphics::Device &device,
       return failed(module, "a mesh shader module");
     slot->emplace(std::move(*module));
   }
+  constexpr auto instance_source = rg::MeshInstanceSource::vertex_buffer;
+  if (grid_ == GridDraw::instanced) {
+    // The instanced vertex shader: the model matrix and the colour come from the instance stream,
+    // not from the per-draw data of the placement. The fragment shader is the same.
+    auto module = detail::makeModule(
+        device, rg::meshInstancedVertexShaderFor(rg::MeshShading::lambert, false, instance_source));
+    if (!module)
+      return failed(module, "the instanced vertex shader module");
+    vertex_lambert_instanced_.emplace(std::move(*module));
+  }
 
   const auto set_layout_description = rg::meshFrameDescriptorSetLayoutDescription(placement_);
   if (!set_layout_description)
@@ -393,8 +544,37 @@ inline auto Scene::createPipelineState(graphics::Device &device,
     return failed(pipeline_layout, "the pipeline layout");
   pipeline_layout_.emplace(std::move(*pipeline_layout));
 
-  // One set and one uniform buffer per frame slot, the pool sized from the layout it serves.
-  const auto pool_description = graphics::descriptorPoolDescriptionFor(layouts, frame_slots);
+  // The instanced grid has its own layouts: the frame uniform buffer at binding 0 and no per-draw
+  // binding, whatever the placement of the other items is.
+  if (grid_ == GridDraw::instanced) {
+    const auto instanced_set_description =
+        rg::meshInstancedFrameDescriptorSetLayoutDescription(instance_source);
+    if (!instanced_set_description)
+      return failed(instanced_set_description, "describe the instanced set layout");
+    auto instanced_set_layout =
+        graphics::createDescriptorSetLayout(device, *instanced_set_description);
+    if (!instanced_set_layout)
+      return failed(instanced_set_layout, "the instanced descriptor set layout");
+    instanced_set_layout_.emplace(std::move(*instanced_set_layout));
+    const std::array<const graphics::DescriptorSetLayout *, 1> instanced_layouts{
+        &*instanced_set_layout_};
+    // The application's own push-constant range is free here: the helper has none.
+    const auto instanced_layout_description = rg::meshInstancedPipelineLayoutDescription(
+        instance_source, application_ranges, options.max_push_constants_size);
+    if (!instanced_layout_description)
+      return failed(instanced_layout_description, "describe the instanced pipeline layout");
+    auto instanced_layout =
+        graphics::createPipelineLayout(device, instanced_layouts, *instanced_layout_description);
+    if (!instanced_layout)
+      return failed(instanced_layout, "the instanced pipeline layout");
+    instanced_pipeline_layout_.emplace(std::move(*instanced_layout));
+  }
+
+  // One set and one uniform buffer per frame slot, the pool sized from the layouts it serves.
+  std::vector<const graphics::DescriptorSetLayout *> pool_layouts{&*set_layout_};
+  if (instanced_set_layout_)
+    pool_layouts.push_back(&*instanced_set_layout_);
+  const auto pool_description = graphics::descriptorPoolDescriptionFor(pool_layouts, frame_slots);
   if (!pool_description)
     return failed(pool_description, "describe the descriptor pool");
   auto pool = graphics::createDescriptorPool(device, *pool_description);
@@ -439,6 +619,25 @@ inline auto Scene::createPipelineState(graphics::Device &device,
               device, *set_layout_, frame_sets_.back(), draw_buffers_.back());
           !written)
         return failed(written, "write a per-draw descriptor");
+    }
+    if (grid_ == GridDraw::instanced) {
+      // The same frame uniform buffer, a second set made from the instanced layout.
+      auto instanced_set = descriptor_pool_->allocate(*instanced_set_layout_);
+      if (!instanced_set)
+        return failed(instanced_set, "an instanced frame descriptor set");
+      instanced_frame_sets_.push_back(std::move(*instanced_set));
+      if (const auto written = rg::updateMeshFrameDescriptor(
+              device, *instanced_set_layout_, instanced_frame_sets_.back(), frame_buffers_.back());
+          !written)
+        return failed(written, "write an instanced frame descriptor set");
+      const auto instance_description =
+          rg::meshInstanceBufferDescription(instance_source, grid_count);
+      if (!instance_description)
+        return failed(instance_description, "describe the instance buffer");
+      auto instance_buffer = graphics::createBuffer(allocator, *instance_description);
+      if (!instance_buffer)
+        return failed(instance_buffer, "an instance buffer");
+      instance_buffers_.push_back(std::move(*instance_buffer));
     }
   }
   return {};
@@ -487,9 +686,29 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
       return failed(pipeline, "a mesh pipeline");
     made[static_cast<std::size_t>(entry.look)].emplace(std::move(*pipeline));
   }
+  std::optional<graphics::GraphicsPipeline> instanced{};
+  if (grid_ == GridDraw::instanced) {
+    // The grid's boxes: lambert, opaque, from the box's vertex input plus the instance stream.
+    rg::MeshInstancedPipelineRequest request;
+    request.source = rg::MeshInstanceSource::vertex_buffer;
+    request.shading = rg::MeshShading::lambert;
+    request.color_format = color_format;
+    request.depth_format = depth_format;
+    const auto description = rg::meshInstancedPipelineDescription(
+        meshes_[static_cast<std::size_t>(Shape::box)].info, request);
+    if (!description)
+      return failed(description, "describe the instanced pipeline");
+    auto pipeline = graphics::createGraphicsPipeline(device, *instanced_pipeline_layout_,
+                                                     *vertex_lambert_instanced_, *fragment_lambert_,
+                                                     *description);
+    if (!pipeline)
+      return failed(pipeline, "the instanced pipeline");
+    instanced.emplace(std::move(*pipeline));
+  }
   for (auto &pipeline : pipelines_)
     pipeline.reset();
   pipelines_ = std::move(made);
+  instanced_pipeline_ = std::move(instanced);
   return {};
 }
 
@@ -501,6 +720,9 @@ inline auto Scene::create(graphics::Device &device, const graphics::Allocator &a
     return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
                                            "Scene::create", "frame_slots is 0"));
   Scene scene;
+  scene.grid_ = options.grid;
+  scene.panes_ = options.panes;
+  scene.rebuildItems(0.0F);
   if (auto uploaded = scene.uploadMeshes(device, allocator, queue); !uploaded)
     return std::unexpected(uploaded.error());
   if (auto state = scene.createPipelineState(device, allocator, frame_slots, options); !state)
@@ -520,6 +742,36 @@ inline auto Scene::updateFrame(std::uint32_t slot, const rendering::View &view)
     return std::unexpected(uniforms.error());
   if (const auto written = rg::writeMeshFrameUniforms(frame_buffers_[slot], *uniforms); !written)
     return written;
+
+  // The draw order of the see-through items: the application's job, every frame, from the View.
+  // The view-space depth of each item's position (larger = farther) and a stable sort of the
+  // indices, farthest first, so that each pane is blended over the ones behind it.
+  std::vector<float> depth(items_.size());
+  for (std::size_t i = 0; i < items_.size(); ++i)
+    depth[i] = rendering::viewDepth(view, items_[i].transform.translation);
+  alpha_.clear();
+  for (std::size_t i = 0; i < items_.size(); ++i) {
+    if (items_[i].look == Look::unlit_alpha)
+      alpha_.push_back(static_cast<std::uint32_t>(i));
+  }
+  if (const auto sorted =
+          rendering::sortByDepth(alpha_, depth, rendering::DepthSortOrder::back_to_front);
+      !sorted)
+    return std::unexpected(sorted.error());
+
+  if (grid_ == GridDraw::instanced) {
+    // The instances of this frame: model matrix and colour of every cell, packed and written.
+    std::vector<rg::MeshInstance> instances;
+    for (const GridCell &cell : cells_) {
+      const auto instance = rg::meshInstance(cell.transform, cell.base_color);
+      if (!instance)
+        return failed(instance, "the instance of a grid cell");
+      instances.push_back(*instance);
+    }
+    if (const auto written = rg::writeMeshInstances(instance_buffers_[slot], 0, instances);
+        !written)
+      return written;
+  }
   if (placement_ != rg::MeshDataPlacement::uniform)
     return {};
   // The `uniform` placement: every item's block into its own slot of this frame slot's buffer.
@@ -542,43 +794,85 @@ inline auto Scene::recordDraws(const graphics::Device &device,
   if (slot >= frame_sets_.size())
     return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
                                            "Scene::recordDraws", "no such frame slot"));
-  for (std::size_t index = 0; index < items_.size(); ++index) {
-    const Item &item = items_[index];
-    const GpuMesh &mesh = meshes_[static_cast<std::size_t>(item.shape)];
-    rg::MeshDrawParams params;
-    params.placement = placement_;
-    if (placement_ == rg::MeshDataPlacement::push_full) {
-      const auto constants = rg::meshPushConstants(item.transform, item.base_color);
-      if (!constants)
-        return failed(constants, "the push constants of an item");
-      params.constants = *constants;
-    } else if (placement_ == rg::MeshDataPlacement::push_compact) {
-      const auto constants = rg::meshCompactPushConstants(item.transform, item.base_color);
-      if (!constants)
-        return failed(constants, "the compact push constants of an item");
-      params.compact_constants = *constants;
-    } else {
-      params.draw_uniform_buffer = &draw_buffers_[slot];
-      params.draw_uniform_offset = static_cast<std::uint32_t>(index * slot_bytes_);
-    }
-    if (application_push_range_) {
-      // The application's own push constants, next to the helper's range: here zeros.
-      const std::vector<std::byte> own(application_push_range_->size);
-      if (const auto pushed = graphics::recordPushConstants(device, command, *pipeline_layout_,
-                                                            application_push_range_->stageFlags,
-                                                            application_push_range_->offset, own);
-          !pushed)
-        return failed(pushed, "the application's push constants");
-    }
-    params.pipeline = &*pipelines_[static_cast<std::size_t>(item.look)];
-    params.layout = &*pipeline_layout_;
-    params.frame_set = &frame_sets_[slot];
-    params.mesh = &mesh.info;
-    params.vertex_buffer = &mesh.buffers->vertex;
-    params.index_buffer = mesh.buffers->index ? &*mesh.buffers->index : nullptr;
-    if (const auto drawn = rg::recordMeshDraw(device, command, scope, params); !drawn)
-      return failed(drawn, "recordMeshDraw");
+  // Opaque items first, then the instanced grid (also opaque: the depth test orders it), then the
+  // see-through items far to near.
+  for (const std::uint32_t index : opaque_) {
+    if (const auto drawn = recordItem(device, command, scope, slot, index); !drawn)
+      return drawn;
   }
+  if (grid_ == GridDraw::instanced) {
+    if (const auto drawn = recordGrid(device, command, scope, slot); !drawn)
+      return drawn;
+  }
+  for (const std::uint32_t index : alpha_) {
+    if (const auto drawn = recordItem(device, command, scope, slot, index); !drawn)
+      return drawn;
+  }
+  return {};
+}
+
+inline auto Scene::recordGrid(const graphics::Device &device,
+                              const graphics::CommandBuffer &command,
+                              const graphics::RenderingScope &scope, std::uint32_t slot) const
+    -> terreate::Result<void> {
+  // ONE draw of every box of the grid: the box's vertex and index buffer, the instance buffer of
+  // this frame slot, `grid_count` instances starting at instance 0.
+  const GpuMesh &mesh = meshes_[static_cast<std::size_t>(Shape::box)];
+  rg::MeshInstancedDrawParams params;
+  params.pipeline = &*instanced_pipeline_;
+  params.layout = &*instanced_pipeline_layout_;
+  params.frame_set = &instanced_frame_sets_[slot];
+  params.mesh = &mesh.info;
+  params.vertex_buffer = &mesh.buffers->vertex;
+  params.index_buffer = mesh.buffers->index ? &*mesh.buffers->index : nullptr;
+  params.source = rg::MeshInstanceSource::vertex_buffer;
+  params.instance_buffer = &instance_buffers_[slot];
+  params.first_instance = 0;
+  params.instance_count = static_cast<std::uint32_t>(grid_count);
+  if (const auto drawn = rg::recordMeshInstancedDraw(device, command, scope, params); !drawn)
+    return failed(drawn, "recordMeshInstancedDraw");
+  return {};
+}
+
+inline auto Scene::recordItem(const graphics::Device &device,
+                              const graphics::CommandBuffer &command,
+                              const graphics::RenderingScope &scope, std::uint32_t slot,
+                              std::uint32_t index) const -> terreate::Result<void> {
+  const Item &item = items_[index];
+  const GpuMesh &mesh = meshes_[static_cast<std::size_t>(item.shape)];
+  rg::MeshDrawParams params;
+  params.placement = placement_;
+  if (placement_ == rg::MeshDataPlacement::push_full) {
+    const auto constants = rg::meshPushConstants(item.transform, item.base_color);
+    if (!constants)
+      return failed(constants, "the push constants of an item");
+    params.constants = *constants;
+  } else if (placement_ == rg::MeshDataPlacement::push_compact) {
+    const auto constants = rg::meshCompactPushConstants(item.transform, item.base_color);
+    if (!constants)
+      return failed(constants, "the compact push constants of an item");
+    params.compact_constants = *constants;
+  } else {
+    params.draw_uniform_buffer = &draw_buffers_[slot];
+    params.draw_uniform_offset = static_cast<std::uint32_t>(index * slot_bytes_);
+  }
+  if (application_push_range_) {
+    // The application's own push constants, next to the helper's range: here zeros.
+    const std::vector<std::byte> own(application_push_range_->size);
+    if (const auto pushed = graphics::recordPushConstants(device, command, *pipeline_layout_,
+                                                          application_push_range_->stageFlags,
+                                                          application_push_range_->offset, own);
+        !pushed)
+      return failed(pushed, "the application's push constants");
+  }
+  params.pipeline = &*pipelines_[static_cast<std::size_t>(item.look)];
+  params.layout = &*pipeline_layout_;
+  params.frame_set = &frame_sets_[slot];
+  params.mesh = &mesh.info;
+  params.vertex_buffer = &mesh.buffers->vertex;
+  params.index_buffer = mesh.buffers->index ? &*mesh.buffers->index : nullptr;
+  if (const auto drawn = rg::recordMeshDraw(device, command, scope, params); !drawn)
+    return failed(drawn, "recordMeshDraw");
   return {};
 }
 

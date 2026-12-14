@@ -18,6 +18,7 @@
 #include <terreate/graphics/pipeline_layout.hpp>
 #include <terreate/graphics/rendering_commands.hpp>
 #include <terreate/graphics/shader_module.hpp>
+#include <terreate/graphics/vertex_layout.hpp>
 #include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
 
 /// The drawing half of the explicit mesh renderer of #287: the descriptions the application builds
@@ -44,6 +45,12 @@
 /// 6. Per frame, inside the application's own Dynamic Rendering scope with viewport and scissor
 ///    set: `recordMeshDraw` for every mesh, in the application's order (opaque first, then the
 ///    alpha-blended ones sorted far to near by the application).
+///
+/// Instancing (#287 part 2) is a second path with its own pipeline: `MeshInstanceSource`
+/// (required), `MeshInstance`, `meshInstanced*Description`, `writeMeshInstances`,
+/// `recordMeshInstancedDraw` (see "Instanced draws" below). Grouping draws into instanced draws is
+/// the application's job; the draw-order helpers for see-through draws are `rendering::viewDepth`
+/// and `rendering::sortByDepth`.
 ///
 /// Coordinate conventions are those of Geometry and Rendering: right-handed world, column-major
 /// matrices, a Vulkan clip space (`y` down, depth 0 to 1), and triangles wound counter-clockwise
@@ -385,6 +392,180 @@ struct MeshDrawParams {
                                   const graphics::CommandBuffer &command,
                                   const graphics::RenderingScope &scope,
                                   const MeshDrawParams &params) -> terreate::Result<void>;
+
+// ---- Instanced draws (MeshInstanceSource) -----------------------------------------------------
+//
+// ONE draw of many copies of a mesh, each with its own model matrix and base colour. The per-draw
+// data of `MeshDataPlacement` does not exist here: everything that varies per draw varies per
+// INSTANCE and travels in a second vertex binding (`MeshInstance`, 80 bytes, input rate per
+// instance, locations 5 to 9); the per-frame uniform block (view-projection, light) is the same
+// as before, so `meshFrameUniforms`, `meshFrameBufferDescription`, `updateMeshFrameDescriptor`
+// and `meshFrameDescriptorWrite` are used unchanged. An instanced pipeline is a SEPARATE pipeline
+// (its own vertex shader blob, its own vertex input and layout) made from the descriptions below;
+// the pipeline of a non-instanced draw cannot draw instances and vice versa.
+//
+// What stays the application's: which meshes share an instanced draw (grouping the draws of one
+// mesh and one pipeline into one instance buffer is the application's job, there is no batching
+// API), the instance buffer's lifetime and its synchronisation, and the draw order. Indirect-draw
+// batching is #357.
+
+/// The vertex binding number of the instance buffer unless the request names another. The mesh's
+/// own binding is 0 for the default asset plan, so 1 is free; it must differ from the mesh's.
+inline constexpr std::uint32_t mesh_instance_default_binding = 1;
+
+/// The vertex input of the instance stream of `source`: binding `binding`, stride
+/// `mesh_instance_bytes`, per-INSTANCE rate, and five `R32G32B32A32_SFLOAT` attributes: the four
+/// columns of `MeshInstance::model` at locations 5, 6, 7 and 8 (offsets 0, 16, 32, 48) and
+/// `MeshInstance::base_color` at location 9 (offset 64). For an application that builds its own
+/// pipeline: `graphics::combine` it with the mesh's layout. `invalid_request` for a `source` that
+/// is not an enumerator.
+[[nodiscard]] auto meshInstanceVertexLayout(MeshInstanceSource source,
+                                            std::uint32_t binding = mesh_instance_default_binding)
+    -> terreate::Result<graphics::VertexLayout>;
+
+/// The descriptor set layout of the instanced shaders for `source`: binding 0
+/// (`mesh_frame_descriptor_binding`), a uniform buffer, count 1, stages vertex and fragment, and
+/// nothing else (no per-draw binding). Plain data: edit it before
+/// `graphics::createDescriptorSetLayout` if needed. `invalid_request` for a `source` that is not
+/// an enumerator.
+[[nodiscard]] auto meshInstancedFrameDescriptorSetLayoutDescription(MeshInstanceSource source)
+    -> terreate::Result<graphics::DescriptorSetLayoutDescription>;
+
+/// `graphics::PipelineLayoutDescription` for the instanced shaders: NO push-constant range of the
+/// helper's (the whole `max_push_constants_size` is free) followed by the application's own
+/// ranges, checked as `meshPipelineLayoutDescription` checks them (a non-empty stage mask, a size
+/// above 0, offset and size multiples of 4, within the limit, no stage shared between two ranges:
+/// `MeshDrawError::invalid_push_range`). `invalid_request` for a `source` that is not an
+/// enumerator.
+[[nodiscard]] auto meshInstancedPipelineLayoutDescription(
+    MeshInstanceSource source, std::span<const vk::PushConstantRange> application_ranges = {},
+    std::uint32_t max_push_constants_size = 128)
+    -> terreate::Result<graphics::PipelineLayoutDescription>;
+
+/// What `meshInstancedPipelineDescription` needs from the application: `MeshPipelineRequest`
+/// without a `placement` (an instanced draw has none) and with the instance source and binding.
+struct MeshInstancedPipelineRequest {
+  /// Where the per-instance data comes from: required, 0 is invalid. Selects the vertex input of
+  /// the description and, for `meshInstancedVertexShaderFor`, the shader blob.
+  MeshInstanceSource source{};
+  /// The preset, as in `MeshPipelineRequest`.
+  MeshShading shading = MeshShading::unlit;
+  /// Whether the shader reads the mesh's colour (location 3), as in `MeshPipelineRequest`.
+  bool vertex_color = false;
+  /// The format of colour attachment 0; undefined is refused.
+  vk::Format color_format = vk::Format::eUndefined;
+  /// The depth attachment format, or `eUndefined` for none.
+  vk::Format depth_format = vk::Format::eUndefined;
+  /// The blend and depth-write preset.
+  MeshBlend blend = MeshBlend::opaque;
+  /// Which faces are not drawn (see `MeshPipelineRequest`).
+  vk::CullModeFlags cull_mode = vk::CullModeFlagBits::eBack;
+  /// The depth convention of the View (see `MeshPipelineRequest`).
+  bool reversed_z = false;
+  /// The vertex binding number of the instance buffer; must differ from the mesh's binding.
+  std::uint32_t instance_binding = mesh_instance_default_binding;
+};
+
+/// A partly filled `graphics::GraphicsPipelineDescription` for an instanced draw: everything
+/// `meshPipelineDescription` sets, with the vertex input being the mesh's binding and attributes
+/// followed by the instance binding (per-INSTANCE rate, stride `mesh_instance_bytes`) and the
+/// attributes at locations 5 to 9 (`meshInstanceVertexLayout`). The shader modules are
+/// `meshInstancedVertexShaderFor(shading, vertex_color, source)` and
+/// `meshFragmentShaderFor(shading)`; the pipeline layout from
+/// `meshInstancedPipelineLayoutDescription`. Errors: `invalid_request` (undefined colour format,
+/// a request member that is not an enumerator, an `instance_binding` equal to the mesh's binding),
+/// `invalid_mesh_info` (also for a mesh attribute at a location from 5 to 9, which the instance
+/// attributes use), then those of `validateMeshForPreset`.
+[[nodiscard]] auto meshInstancedPipelineDescription(const graphics::MeshDrawInfo &mesh,
+                                                    const MeshInstancedPipelineRequest &request)
+    -> terreate::Result<graphics::GraphicsPipelineDescription>;
+
+/// The description of the buffer for `instance_capacity` instances of `source`: size
+/// `instance_capacity * mesh_instance_bytes`, usage `eVertexBuffer` (the usage a future
+/// `storage_buffer` source adds `eStorageBuffer` to), host-writable memory. One buffer per frame in
+/// flight when the instances change every frame: a buffer the GPU still reads must not be
+/// rewritten. `invalid_request` for a zero capacity, an overflow or a `source` that is not an
+/// enumerator.
+[[nodiscard]] auto meshInstanceBufferDescription(MeshInstanceSource source,
+                                                 std::uint64_t instance_capacity)
+    -> terreate::Result<graphics::BufferDescription>;
+
+/// Copies `instances` into `buffer` as the elements `first_instance`, ... through its host
+/// mapping (`packMeshInstances`) and flushes that range, with the mapping rules of
+/// `writeMeshFrameUniforms`. The GPU must not be reading the buffer. Errors:
+/// `buffer_range_out_of_bounds`, `null_resource` and the `graphics::BufferError` values of `map`
+/// and `flush` unchanged. An empty `instances` writes nothing.
+[[nodiscard]] auto writeMeshInstances(graphics::Buffer &buffer, std::uint64_t first_instance,
+                                      std::span<const MeshInstance> instances)
+    -> terreate::Result<void>;
+
+/// Everything `recordMeshInstancedDraw` needs; borrowed for the call only, no hidden defaults (a
+/// default-constructed value is refused by `validateMeshInstancedDraw`).
+struct MeshInstancedDrawParams {
+  /// A pipeline made from `meshInstancedPipelineDescription(*mesh, ...)`.
+  const graphics::GraphicsPipeline *pipeline = nullptr;
+  /// The layout the pipeline was created with (`meshInstancedPipelineLayoutDescription`): set 0 =
+  /// the set layout of `meshInstancedFrameDescriptorSetLayoutDescription`.
+  const graphics::PipelineLayout *layout = nullptr;
+  /// The set written by `updateMeshFrameDescriptor` for this frame's uniform buffer.
+  const graphics::DescriptorSet *frame_set = nullptr;
+  /// The mesh's counts, index type and vertex layout.
+  const graphics::MeshDrawInfo *mesh = nullptr;
+  /// The mesh's vertex buffer, offset and optional index buffer, as in `MeshDrawParams`.
+  const graphics::Buffer *vertex_buffer = nullptr;
+  vk::DeviceSize vertex_offset = 0;
+  const graphics::Buffer *index_buffer = nullptr;
+  vk::DeviceSize index_offset = 0;
+  /// Where the per-instance data comes from: the source the pipeline's shaders were made for.
+  /// REQUIRED: 0 is invalid (`invalid_request`).
+  MeshInstanceSource source{};
+  /// The instance buffer (`eVertexBuffer` usage) holding `MeshInstance` elements.
+  const graphics::Buffer *instance_buffer = nullptr;
+  /// Byte offset of ELEMENT 0 of the instances in `instance_buffer`; a multiple of 4. The draw
+  /// reads the elements `first_instance` to `first_instance + instance_count - 1` counted from
+  /// there.
+  vk::DeviceSize instance_offset = 0;
+  /// The binding number the pipeline's instance stream uses (`instance_binding` of the request).
+  std::uint32_t instance_binding = mesh_instance_default_binding;
+  /// The index of the first instance drawn (Vulkan's `firstInstance`): an element index, not a
+  /// byte offset. A storage-buffer source would see it as the start of `gl_InstanceIndex`, so a
+  /// draw that uses it today keeps its meaning.
+  std::uint32_t first_instance = 0;
+  /// How many instances to draw: at least 1 (`invalid_request` for 0: do not record an empty
+  /// draw).
+  std::uint32_t instance_count = 0;
+};
+
+/// Pure CPU validation, no device: every pointer non-null and valid (`null_resource`), `source`
+/// an enumerator and `instance_count` at least 1 (`invalid_request`), the mesh info and buffers
+/// (as `validateMeshDraw`: `invalid_mesh_info`, `unsupported_topology`, `buffer_usage`,
+/// `buffer_range_out_of_bounds`, `index_buffer_mismatch`), the instance buffer (`eVertexBuffer`
+/// usage: `buffer_usage`; `instance_offset` a multiple of 4 and
+/// `instance_offset + (first_instance + instance_count) * mesh_instance_bytes <= size`, computed
+/// without overflow: `buffer_range_out_of_bounds`), an `instance_binding` that differs from the
+/// mesh's, the pipeline's effective vertex input equal to the mesh's binding and attributes plus
+/// the instance stream of `meshInstanceVertexLayout(source, instance_binding)`, and its topology
+/// (`pipeline_vertex_input_mismatch`), and the layout (`layout_mismatch`: binding 0 of set 0 the
+/// frame uniform buffer and no binding 1; no push-constant range is required, the application's
+/// own are fine).
+[[nodiscard]] auto validateMeshInstancedDraw(const MeshInstancedDrawParams &params)
+    -> terreate::Result<void>;
+
+/// Records the draw of `instance_count` instances of the mesh into `command`, inside `scope`,
+/// through the stateful Graphics recorders, in order and nothing else:
+/// `graphics::recordBindPipeline`, `graphics::recordBindDescriptorSets` (set 0 = the frame set, no
+/// dynamic offset), `graphics::recordBindVertexBuffers` for the mesh's binding (`vertex_offset`)
+/// and for the instance binding (`instance_offset`), then for an indexed mesh
+/// `graphics::recordBindIndexBuffer` and `graphics::recordDrawIndexed` (`index_count`,
+/// `instance_count`, first index 0, vertex offset 0, `first_instance`), otherwise
+/// `graphics::recordDraw` (`vertex_count`, `instance_count`, first vertex 0, `first_instance`). No
+/// push constants are recorded. Same ownership, state and error rules as `recordMeshDraw`:
+/// `validateMeshInstancedDraw` first, the recorders' errors unchanged.
+[[nodiscard]] auto recordMeshInstancedDraw(const graphics::Device &device,
+                                           const graphics::CommandBuffer &command,
+                                           const graphics::RenderingScope &scope,
+                                           const MeshInstancedDrawParams &params)
+    -> terreate::Result<void>;
 
 } // namespace terreate::integration::rendering_graphics
 

@@ -668,6 +668,351 @@ void placementValidation(gpu_loop::DeviceRun &gpu) {
                      MeshDrawError::buffer_range_out_of_bounds, "a slot beyond the buffer");
 }
 
+// Instanced draws with real objects: the four instanced vertex blobs and the pipelines made from
+// the descriptions are accepted by the device (validation layer on), the instance buffer round
+// trip, and every validateMeshInstancedDraw check. What gets drawn is the test example.mesh_scene.
+void instancedValidation(gpu_loop::DeviceRun &gpu) {
+  auto &device = gpu.device;
+  constexpr auto source = rg::MeshInstanceSource::vertex_buffer;
+  const graphics::MeshDrawInfo info = quadInfo();
+
+  for (const rg::MeshShader shader :
+       {rg::MeshShader::vertex_unlit_instanced, rg::MeshShader::vertex_unlit_color_instanced,
+        rg::MeshShader::vertex_lambert_instanced, rg::MeshShader::vertex_lambert_color_instanced})
+    context.succeeded(rg::createMeshShaderModule(device, shader),
+                      "createMeshShaderModule instanced " +
+                          std::to_string(static_cast<int>(shader)));
+
+  auto vertex_module = rg::createMeshShaderModule(
+      device, rg::meshInstancedVertexShaderFor(rg::MeshShading::unlit, false, source));
+  auto fragment_module =
+      rg::createMeshShaderModule(device, rg::meshFragmentShaderFor(rg::MeshShading::unlit));
+  auto lambert_vertex = rg::createMeshShaderModule(
+      device, rg::meshInstancedVertexShaderFor(rg::MeshShading::lambert, false, source));
+  auto lambert_fragment =
+      rg::createMeshShaderModule(device, rg::meshFragmentShaderFor(rg::MeshShading::lambert));
+  auto plain_vertex = rg::createMeshShaderModule(device, rg::MeshShader::vertex_unlit);
+  if (!context.succeeded(vertex_module, "instanced vertex module") ||
+      !context.succeeded(fragment_module, "fragment module") ||
+      !context.succeeded(lambert_vertex, "instanced lambert vertex module") ||
+      !context.succeeded(lambert_fragment, "lambert fragment module") ||
+      !context.succeeded(plain_vertex, "plain vertex module"))
+    return;
+
+  auto set_layout = graphics::createDescriptorSetLayout(
+      device, *rg::meshInstancedFrameDescriptorSetLayoutDescription(source));
+  if (!context.succeeded(set_layout, "instanced set layout"))
+    return;
+  const std::array<const graphics::DescriptorSetLayout *, 1> set_layouts{&*set_layout};
+  auto layout = graphics::createPipelineLayout(device, set_layouts,
+                                               *rg::meshInstancedPipelineLayoutDescription(source));
+  if (!context.succeeded(layout, "instanced pipeline layout"))
+    return;
+  // The application's own push constants next to the (absent) helper range: a layout the device
+  // accepts and the recorder will take.
+  const std::array<vk::PushConstantRange, 2> own{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 64},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 64, 64}};
+  auto own_layout = graphics::createPipelineLayout(
+      device, set_layouts, *rg::meshInstancedPipelineLayoutDescription(source, own));
+  context.succeeded(own_layout, "instanced pipeline layout with the application's ranges");
+  auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
+  if (!context.succeeded(pool_description, "pool description"))
+    return;
+  auto pool = graphics::createDescriptorPool(device, *pool_description);
+  if (!context.succeeded(pool, "descriptor pool"))
+    return;
+  auto set = pool->allocate(*set_layout);
+  if (!context.succeeded(set, "descriptor set"))
+    return;
+  auto frame =
+      makeBuffer(gpu, rg::mesh_frame_uniform_bytes, vk::BufferUsageFlagBits::eUniformBuffer,
+                 graphics::BufferMemoryIntent::host_sequential_write);
+  if (!frame || !context.succeeded(rg::updateMeshFrameDescriptor(device, *set_layout, *set, *frame),
+                                   "updateMeshFrameDescriptor"))
+    return;
+
+  rg::MeshInstancedPipelineRequest request;
+  request.source = source;
+  request.color_format = vk::Format::eR8G8B8A8Unorm;
+  const auto description = rg::meshInstancedPipelineDescription(info, request);
+  if (!context.succeeded(description, "meshInstancedPipelineDescription"))
+    return;
+  auto pipeline = graphics::createGraphicsPipeline(device, *layout, *vertex_module,
+                                                   *fragment_module, *description);
+  if (!context.succeeded(pipeline, "the instanced unlit pipeline"))
+    return;
+  // Other presets are accepted by the device: lambert, alpha-blended with depth, another binding.
+  rg::MeshInstancedPipelineRequest lit = request;
+  lit.shading = rg::MeshShading::lambert;
+  lit.blend = rg::MeshBlend::alpha_blended;
+  lit.depth_format = vk::Format::eD16Unorm;
+  if (const auto lit_description = rg::meshInstancedPipelineDescription(info, lit);
+      context.succeeded(lit_description, "lambert instanced description"))
+    context.succeeded(graphics::createGraphicsPipeline(device, *layout, *lambert_vertex,
+                                                       *lambert_fragment, *lit_description),
+                      "the lambert alpha-blended instanced pipeline");
+  rg::MeshInstancedPipelineRequest elsewhere = request;
+  elsewhere.instance_binding = 3;
+  auto elsewhere_pipeline = [&]() -> std::optional<graphics::GraphicsPipeline> {
+    const auto elsewhere_description = rg::meshInstancedPipelineDescription(info, elsewhere);
+    if (!context.succeeded(elsewhere_description, "description with instance binding 3"))
+      return std::nullopt;
+    auto made = graphics::createGraphicsPipeline(device, *layout, *vertex_module, *fragment_module,
+                                                 *elsewhere_description);
+    if (!context.succeeded(made, "the pipeline with instance binding 3"))
+      return std::nullopt;
+    return std::move(*made);
+  }();
+
+  // The instance buffer: description, then the round trip.
+  const auto instance_description = rg::meshInstanceBufferDescription(source, 10);
+  if (!context.succeeded(instance_description, "meshInstanceBufferDescription"))
+    return;
+  auto instances = graphics::createBuffer(gpu.allocator, *instance_description);
+  if (!context.succeeded(instances, "an instance buffer"))
+    return;
+  std::array<rg::MeshInstance, 3> three{};
+  for (std::size_t i = 0; i < three.size(); ++i) {
+    three[i].model[12] = static_cast<float>(i) + 0.5F;
+    three[i].base_color = {static_cast<float>(i), 0.5F, 0.25F, 1.0F};
+  }
+  context.check(!instances->mapped(), "the new instance buffer is not mapped");
+  if (context.succeeded(rg::writeMeshInstances(*instances, 2, three), "write instances 2 to 4")) {
+    context.check(!instances->mapped(), "a buffer that was not mapped is unmapped again");
+    const auto mapped = instances->map();
+    if (context.succeeded(mapped, "map to read back")) {
+      std::array<rg::MeshInstance, 3> read{};
+      std::memcpy(read.data(), static_cast<const std::byte *>(*mapped) + (std::size_t{2} * 80),
+                  sizeof(read));
+      context.check(read[0].model == three[0].model && read[1].base_color == three[1].base_color &&
+                        read[2].model == three[2].model,
+                    "the bytes written are the instances, from element 2");
+      context.succeeded(instances->unmap(), "unmap");
+    }
+    // A buffer the application mapped stays mapped.
+    if (context.succeeded(instances->map(), "map")) {
+      context.succeeded(rg::writeMeshInstances(*instances, 0, std::span{three}.first(1)),
+                        "write into a mapped buffer");
+      context.check(instances->mapped(), "a buffer the application mapped stays mapped");
+      context.succeeded(instances->unmap(), "unmap");
+    }
+  }
+  context.failedWith(rg::writeMeshInstances(*instances, 8, three),
+                     rg::MeshDrawError::buffer_range_out_of_bounds, "instances beyond the buffer");
+  context.succeeded(rg::writeMeshInstances(*instances, 10, {}), "an empty write at the end");
+  graphics::Buffer moved = std::move(*instances);
+  context.failedWith(rg::writeMeshInstances(*instances, 0, three), rg::MeshDrawError::null_resource,
+                     "a moved-from instance buffer");
+  instances.emplace(std::move(moved));
+
+  auto vertex =
+      makeBuffer(gpu, 4 * 32 + 16,
+                 vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                 graphics::BufferMemoryIntent::device_local);
+  auto index = makeBuffer(
+      gpu, 6 * 2 + 4, vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+      graphics::BufferMemoryIntent::device_local);
+  if (!vertex || !index)
+    return;
+
+  rg::MeshInstancedDrawParams params;
+  params.pipeline = &*pipeline;
+  params.layout = &*layout;
+  params.frame_set = &*set;
+  params.mesh = &info;
+  params.vertex_buffer = &*vertex;
+  params.index_buffer = &*index;
+  params.source = source;
+  params.instance_buffer = &*instances;
+  params.instance_count = 10;
+  context.succeeded(rg::validateMeshInstancedDraw(params), "the matching arguments");
+
+  // Ranges: the elements first_instance .. first_instance + count - 1 counted from the offset.
+  rg::MeshInstancedDrawParams ranged = params;
+  ranged.instance_offset = 4;
+  ranged.instance_count = 9;
+  context.succeeded(rg::validateMeshInstancedDraw(ranged), "nine instances from offset 4 fit");
+  ranged.instance_count = 10;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged),
+                     rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "ten instances from offset 4 run past the buffer");
+  ranged = params;
+  ranged.instance_count = 11;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged),
+                     rg::MeshDrawError::buffer_range_out_of_bounds, "eleven instances of ten");
+  ranged.first_instance = 5;
+  ranged.instance_count = 5;
+  context.succeeded(rg::validateMeshInstancedDraw(ranged), "first_instance 5 and five instances");
+  ranged.instance_count = 6;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged),
+                     rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "first_instance 5 and six instances: the elements before it must exist");
+  ranged.first_instance = 0xFFFFFFFFU;
+  ranged.instance_count = 0xFFFFFFFFU;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged),
+                     rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "the largest first_instance and count do not overflow the check");
+  ranged = params;
+  ranged.instance_offset = 2;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged),
+                     rg::MeshDrawError::buffer_range_out_of_bounds,
+                     "an instance offset that is not a multiple of 4");
+  ranged = params;
+  ranged.instance_count = 0;
+  context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
+                     "no instances");
+  ranged = params;
+  ranged.source = std::bit_cast<rg::MeshInstanceSource>(std::uint8_t{0});
+  context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
+                     "no instance source");
+  ranged.source = std::bit_cast<rg::MeshInstanceSource>(std::uint8_t{2});
+  context.failedWith(rg::validateMeshInstancedDraw(ranged), rg::MeshDrawError::invalid_request,
+                     "the reserved storage_buffer value");
+
+  // Nulls.
+  for (std::size_t i = 0; i < 6; ++i) {
+    rg::MeshInstancedDrawParams missing = params;
+    switch (i) {
+    case 0:
+      missing.pipeline = nullptr;
+      break;
+    case 1:
+      missing.layout = nullptr;
+      break;
+    case 2:
+      missing.frame_set = nullptr;
+      break;
+    case 3:
+      missing.mesh = nullptr;
+      break;
+    case 4:
+      missing.vertex_buffer = nullptr;
+      break;
+    default:
+      missing.instance_buffer = nullptr;
+      break;
+    }
+    context.failedWith(rg::validateMeshInstancedDraw(missing), rg::MeshDrawError::null_resource,
+                       "a null member " + std::to_string(i));
+  }
+  context.failedWith(rg::validateMeshInstancedDraw({}), rg::MeshDrawError::null_resource,
+                     "a default MeshInstancedDrawParams");
+
+  // The instance buffer's usage, and the mesh's own buffers as for a non-instanced draw.
+  if (auto no_usage = makeBuffer(gpu, 800, vk::BufferUsageFlagBits::eTransferDst,
+                                 graphics::BufferMemoryIntent::device_local)) {
+    rg::MeshInstancedDrawParams usage = params;
+    usage.instance_buffer = &*no_usage;
+    context.failedWith(rg::validateMeshInstancedDraw(usage), rg::MeshDrawError::buffer_usage,
+                       "an instance buffer without eVertexBuffer");
+    usage = params;
+    usage.vertex_buffer = &*no_usage;
+    context.failedWith(rg::validateMeshInstancedDraw(usage), rg::MeshDrawError::buffer_usage,
+                       "a vertex buffer without eVertexBuffer");
+  }
+  rg::MeshInstancedDrawParams no_index = params;
+  no_index.index_buffer = nullptr;
+  context.failedWith(rg::validateMeshInstancedDraw(no_index),
+                     rg::MeshDrawError::index_buffer_mismatch,
+                     "an indexed mesh without an index buffer");
+
+  // The instance binding.
+  rg::MeshInstancedDrawParams binding = params;
+  binding.instance_binding = 0;
+  context.failedWith(rg::validateMeshInstancedDraw(binding), rg::MeshDrawError::invalid_request,
+                     "the instance binding is the mesh's binding");
+  binding.instance_binding = 3;
+  context.failedWith(rg::validateMeshInstancedDraw(binding),
+                     rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                     "the pipeline's instance binding is 1, the params say 3");
+  if (elsewhere_pipeline) {
+    binding.pipeline = &*elsewhere_pipeline;
+    context.succeeded(rg::validateMeshInstancedDraw(binding),
+                      "a pipeline made for instance binding 3");
+    binding.instance_binding = 1;
+    context.failedWith(rg::validateMeshInstancedDraw(binding),
+                       rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                       "a pipeline made for binding 3 with params saying 1");
+  }
+
+  // The pipeline: a non-instanced pipeline, or one for another mesh, is refused.
+  rg::MeshPipelineRequest plain_request;
+  plain_request.placement = rg::MeshDataPlacement::push_full;
+  plain_request.color_format = vk::Format::eR8G8B8A8Unorm;
+  const auto plain_description = rg::meshPipelineDescription(info, plain_request);
+  auto plain_set_layout = graphics::createDescriptorSetLayout(
+      device, *rg::meshFrameDescriptorSetLayoutDescription(rg::MeshDataPlacement::push_full));
+  if (context.succeeded(plain_description, "plain description") &&
+      context.succeeded(plain_set_layout, "plain set layout")) {
+    const std::array<const graphics::DescriptorSetLayout *, 1> plain_layouts{&*plain_set_layout};
+    auto plain_layout = graphics::createPipelineLayout(
+        device, plain_layouts,
+        *rg::meshPipelineLayoutDescription(rg::MeshDataPlacement::push_full));
+    if (context.succeeded(plain_layout, "plain pipeline layout")) {
+      auto plain_pipeline = graphics::createGraphicsPipeline(device, *plain_layout, *plain_vertex,
+                                                             *fragment_module, *plain_description);
+      if (context.succeeded(plain_pipeline, "a non-instanced pipeline")) {
+        rg::MeshInstancedDrawParams plain = params;
+        plain.pipeline = &*plain_pipeline;
+        context.failedWith(rg::validateMeshInstancedDraw(plain),
+                           rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                           "a pipeline without the instance stream");
+        // The layout of the push_full placement has only binding 0 in set 0, so it is accepted
+        // (its push-constant range is the application's business here).
+        plain = params;
+        plain.layout = &*plain_layout;
+        context.succeeded(rg::validateMeshInstancedDraw(plain),
+                          "a layout with binding 0 and a push-constant range");
+      }
+    }
+  }
+  graphics::MeshDrawInfo other = info;
+  other.attributes.pop_back();
+  rg::MeshInstancedDrawParams other_mesh = params;
+  other_mesh.mesh = &other;
+  context.failedWith(rg::validateMeshInstancedDraw(other_mesh),
+                     rg::MeshDrawError::pipeline_vertex_input_mismatch,
+                     "a mesh whose vertex input is not the pipeline's");
+  graphics::MeshDrawInfo clashing = info;
+  clashing.attributes.push_back({7, 0, vk::Format::eR32Sfloat, 28});
+  other_mesh.mesh = &clashing;
+  context.failedWith(rg::validateMeshInstancedDraw(other_mesh),
+                     rg::MeshDrawError::invalid_mesh_info,
+                     "a mesh attribute at location 7, which the instance stream uses");
+
+  // The layout: the one of the `uniform` placement has binding 1; the application's ranges are
+  // fine.
+  auto uniform_set_layout = graphics::createDescriptorSetLayout(
+      device, *rg::meshFrameDescriptorSetLayoutDescription(rg::MeshDataPlacement::uniform));
+  if (context.succeeded(uniform_set_layout, "uniform set layout")) {
+    const std::array<const graphics::DescriptorSetLayout *, 1> uniform_layouts{
+        &*uniform_set_layout};
+    auto uniform_layout = graphics::createPipelineLayout(
+        device, uniform_layouts,
+        *rg::meshPipelineLayoutDescription(rg::MeshDataPlacement::uniform));
+    if (context.succeeded(uniform_layout, "uniform pipeline layout")) {
+      rg::MeshInstancedDrawParams uniform = params;
+      uniform.layout = &*uniform_layout;
+      context.failedWith(rg::validateMeshInstancedDraw(uniform), rg::MeshDrawError::layout_mismatch,
+                         "the layout of the uniform placement (binding 1) is not an instanced one");
+    }
+  }
+  auto empty_layout = graphics::createPipelineLayout(device, {}, {});
+  if (context.succeeded(empty_layout, "a pipeline layout without sets")) {
+    rg::MeshInstancedDrawParams empty = params;
+    empty.layout = &*empty_layout;
+    context.failedWith(rg::validateMeshInstancedDraw(empty), rg::MeshDrawError::layout_mismatch,
+                       "a layout without set 0");
+  }
+  if (own_layout) {
+    rg::MeshInstancedDrawParams with_own = params;
+    with_own.layout = &*own_layout;
+    context.succeeded(rg::validateMeshInstancedDraw(with_own),
+                      "a layout with the application's own push-constant ranges");
+  }
+}
+
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   const int failures_before = context.failures;
   shaderModules(run);
@@ -675,6 +1020,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
   drawValidation(run);
   pipelineAndLayoutMismatch(run);
   placementValidation(run);
+  instancedValidation(run);
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
 }

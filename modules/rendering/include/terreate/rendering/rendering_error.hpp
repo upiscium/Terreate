@@ -40,6 +40,9 @@ enum class RenderingError : std::uint8_t {
   /// A light direction is unusable: not of unit length within `light_direction_tolerance`, or a
   /// placement matrix whose third column is zero so there is no direction to derive.
   invalid_light_direction,
+  /// An index handed to a draw-order function (`sortByDepth`) does not name an element of the
+  /// depth array.
+  index_out_of_range,
 };
 
 /// The category of RenderingError codes (name "terreate.rendering").

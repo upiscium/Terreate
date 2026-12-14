@@ -10,10 +10,12 @@ and the draw recorder). The walk-through of the code is "Drawing meshes" in
 
 ```sh
 terreate_example_mesh                      # run until the window is closed
+terreate_example_mesh --instances --glass  # + a grid of boxes in one instanced draw, + sorted panes
 terreate_example_mesh --frames 90 --resize-at 30 --require-validation --require-resize
 ```
 
-The options are those of the other examples: `--frames N` presents N frames and exits,
+`--instances` adds a grid of twelve boxes drawn with ONE instanced draw, and `--glass` adds two more see-through panes
+to the one in front; neither changes the default scene. The options below are those of the other examples: `--frames N` presents N frames and exits,
 `--resize-at K` asks the window system to resize the window at frame K (K must be smaller than N),
 `--require-validation` fails unless the validation layer is present and silent, and
 `--require-resize` (needs `--resize-at`) reports SKIP, never PASS, when the window system does not
@@ -35,6 +37,8 @@ On a dark blue-grey background, in the order of the draws:
 | ground plane | lambert, grey, drawn after the box: the depth test is what hides the ground behind the box |
 | quad (above the middle) | unlit with a vertex colour: red, green, blue and yellow corners |
 | quad (in front) | unlit, red at half alpha, drawn last: alpha-blended, no depth write, so what is behind it shows through |
+| grid (`--instances`) | twelve lambert boxes (two rows, three on each side) in ONE instanced draw: the model matrix and colour of each travel in a second vertex binding with per-instance rate, packed with `meshInstance` and rewritten every frame (they turn with the time) |
+| panes (`--glass`) | the red pane plus a blue one behind it and a green one in front, listed out of depth order: each frame the application computes `rendering::viewDepth` of each and `rendering::sortByDepth` (back to front) and draws them in that order |
 
 The box turns by the frame number (1/60 s per presented frame), so a scripted run is deterministic.
 Resize the window: the aspect of the camera follows the new extent.
@@ -58,6 +62,10 @@ draws themselves need neither: the scene records no barrier, sets no viewport or
 nothing and waits for nothing except the one upload before the frame loop. The image layout
 transitions of the colour and depth attachments are the application's (`imageBarrier`,
 `recordBarriers`).
+
+## Instancing and the draw order
+
+The instanced grid and the sorted panes are the whole of #287 part 2 in this example: `Scene::updateFrame` packs one `MeshInstance` per cell and writes them with `writeMeshInstances`, sorts the see-through items by view-space depth, and `Scene::recordDraws` draws the opaque items, then the grid with one `recordMeshInstancedDraw`, then the panes far to near. The grid has its own set layout and pipeline layout (an instanced draw has no per-draw data of the placement), over the same frame uniform buffer. `SceneOptions::grid = GridDraw::separate` draws the same boxes as twelve ordinary draws; the offscreen CTest compares the two. Grouping draws into instanced draws is the application's job (there is no batching API); see "Instanced draws" in [Rendering-Graphics Integration](../../docs/architecture/rendering_graphics.md).
 
 ## Where the per-draw data lives
 

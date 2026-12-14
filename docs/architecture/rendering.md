@@ -156,6 +156,54 @@ consumer yet, and they are two calls to `std::cos` that the consumer of the rend
 a GPU or std140 layout; the glTF attenuation `clamp(1 - (d / range)^4, 0, 1) / d^2` and the spot angular falloff (the
 renderer evaluates them); shadows.
 
+## Draw order: view-space depth and a stable sort (#287 part 2)
+
+`<terreate/rendering/depth_sort.hpp>` gives the numbers and the one sort that a draw order needs, and nothing else. The
+application owns the objects, their bounds, the culling and the draw order; Rendering owns no list and sorts only an
+index array the application hands in. CPU only, no state, no allocation of its own except the temporary buffer of a
+stable sort.
+
+```cpp
+std::vector<float> depth(objects.size());
+for (std::size_t i = 0; i < objects.size(); ++i)
+  depth[i] = rendering::viewDepth(view, objects[i].world_bounds);   // Aabb, Sphere or a point
+std::vector<std::uint32_t> order = /* the indices of the visible see-through objects */;
+const auto nan_keys = rendering::sortByDepth(order, depth, rendering::DepthSortOrder::back_to_front);
+for (const std::uint32_t i : order) draw(objects[i]);
+```
+
+**The key.** `viewDepth(view, point)` is the VIEW-SPACE depth: the distance in front of the camera measured along the
+viewing direction, `-z_view` of the point (the view space is right-handed and looks down -z). Positive in front of the
+camera, 0 on its plane, negative behind it, larger is farther. It is the third row of `view.view` applied to the point, in
+binary64 and rounded once. Consequences that are pinned by `rendering.depth_sort`:
+
+- It is the distance along the forward axis, not the Euclidean distance to the eye. A point at the side of the picture is
+  nearer in depth than its distance suggests, which is what the depth test compares.
+- It does not read `view.projection` or `view.options`. A perspective, an orthographic, a reversed-Z, an infinite-far and
+  an OpenGL-range `View` of the same `view` matrix give the same key, and sorting by it gives the same order that the
+  clip-space depth gives for every `ProjectionOptions` (the clip depth grows with the key for standard Z and shrinks for
+  reversed Z; the key is the convention-free one). The bottom row of the view matrix is not read (a view matrix is affine).
+- The `Aabb` and `Sphere` overloads use the CENTRE only (`(min + max) / 2` in binary64, so a box from -3e38 to 3e38 has
+  the centre 0): the extent and the radius play no part. Choose the bounds (or the reference point) the application wants
+  to order by; two objects that interpenetrate or surround each other have no correct order by any single key.
+
+**The sort.** `sortByDepth(indices, depth, order)` reorders `indices` so that `depth[indices[k]]` runs from the largest
+to the smallest (`DepthSortOrder::back_to_front`, for see-through objects: each is blended over what lies behind it) or
+from the smallest to the largest (`front_to_back`, for opaque ones: early depth rejection). `DepthSortOrder` is
+required: there is no default and 0 is `invalid_option`. It is STABLE: equal keys (`-0` equals `+0`) keep the order they
+had in `indices`, so the result is deterministic and the application breaks ties by ordering the array first. `indices`
+may be a subset and may repeat an index; `depth` is never changed.
+
+**Degenerate input is explicit.** `viewDepth` never fails: NaN in the point, the bounds or the view matrix gives NaN, an
+infinite coordinate gives an infinite key (NaN when infinities cancel), a result beyond `float` becomes infinity.
+`sortByDepth` treats infinities as ordinary values and moves every NaN key to the END, in both orders, keeping their
+relative order, and returns how many there were (the application may drop them or report a broken transform). An index
+not below `depth.size()` is `index_out_of_range` and an `order` that is not an enumerator is `invalid_option`; both are
+checked before anything moves, so `indices` is untouched on error.
+
+This is not batching: grouping the draws of one mesh and one pipeline into one instanced draw is the application's job
+(see [Rendering-Graphics Integration](rendering_graphics.md)), and indirect-draw batching is #357.
+
 ## Numerics
 
 - Public values are `float`; internal sums, products, determinants and the depth coefficients are binary64, rounded to
@@ -186,6 +234,7 @@ renderer evaluates them); shadows.
 | `invalid_matrix` | 7 | `makeView`: the view matrix is not affine. |
 | `invalid_light_value` | 8 | A light value is out of range: a colour component outside 0..1, a negative intensity, a range not above 0, cone angles that break `0 <= inner < outer <= pi / 2` (`validate`, the light builders). |
 | `invalid_light_direction` | 9 | A light direction is not unit length within `light_direction_tolerance` (1e-3), or a placement matrix has a zero third column so no direction exists. |
+| `index_out_of_range` | 10 | `sortByDepth`: an index is not below the size of the depth array. |
 
 `inverseViewProjection` returns Geometry's errors unchanged (`GeometryError::non_finite_input`,
 `GeometryError::singular_matrix`): Rendering does not translate another module's error. A `Result` error carries the
@@ -203,7 +252,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 | Work | Relation |
 | --- | --- |
 | #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
-| #287 (mesh rendering) | Implemented as the separate [Rendering-Graphics Integration](rendering_graphics.md), a consumer of `Transform`, `View` and `DirectionalLight`. |
+| #287 (mesh rendering) | Implemented as the separate [Rendering-Graphics Integration](rendering_graphics.md), a consumer of `Transform`, `View` and `DirectionalLight`. Part 2 adds the CPU draw-order helpers of this module (`viewDepth`, `sortByDepth`, see "Draw order"). |
 | #289 (PBR) | Future consumer and co-resident of this module. |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
 | Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3, the separate [Asset-Rendering Integration](asset_rendering.md). |
@@ -219,7 +268,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 ## What is not covered
 
 Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; walking a `ModelData` hierarchy to world matrices (the application owns it; see [Asset-Rendering Integration](asset_rendering.md)); GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
-frustum); a camera or controller type; transform hierarchies; the inverse or interpolation of a `Transform`
+frustum); a camera or controller type; a scene or a draw list (the draw-order helpers sort an index array the application owns); transform hierarchies; the inverse or interpolation of a `Transform`
 (use `geometry::invertAffine` on `toMatrix`); concurrency tests.
 
 ## Tests
@@ -229,4 +278,4 @@ frustum); a camera or controller type; transform hierarchies; the inverse or int
 for all eight depth combinations, depth mapping of near and far, error paths, `View`, golden hash), `rendering.integration`
 (for every depth range x reversed Z x finite / infinite far: Geometry's `extractFrustum` classifies known points, and
 `screenToRay` gives rays through known pixels, with the y flip and handedness checked end to end; an orthographic case; a
-model-space `P * V * M` frustum), `rendering.light` (hand-computed directions for rotated, scaled, mirrored and flipped placements, an independent quaternion formula, every validation error and its order, the builders, degenerate inputs, a golden hash of the arithmetic-only `lightPosition` and `lightDirection`). Each test links Rendering only.
+model-space `P * V * M` frustum), `rendering.light` (hand-computed directions for rotated, scaled, mirrored and flipped placements, an independent quaternion formula, every validation error and its order, the builders, degenerate inputs, a golden hash of the arithmetic-only `lightPosition` and `lightDirection`). `rendering.depth_sort` (hand-computed depths for axis-aligned cameras, the planar-not-Euclidean rule, the Aabb and Sphere centres, NaN and infinite input, the same key and the clip-depth direction for eight projection options, both orders, stable ties, subsets, NaN keys last and counted, the two errors leaving the array untouched, a 500-key reference). Each test links Rendering only.
