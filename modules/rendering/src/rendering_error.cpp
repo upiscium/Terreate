@@ -30,6 +30,10 @@ public:
       return "a light direction is not usable";
     case RenderingError::index_out_of_range:
       return "an index is outside the array it refers to";
+    case RenderingError::invalid_material_value:
+      return "a material value is out of range";
+    case RenderingError::invalid_texture_slot:
+      return "a texture slot does not fit its place in the material";
     }
     return "unknown rendering error";
   }
