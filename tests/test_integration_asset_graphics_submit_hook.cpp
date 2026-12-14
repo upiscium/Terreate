@@ -61,7 +61,7 @@ constexpr std::uint64_t wait_ns = 10'000'000'000;
 static_assert(std::is_trivially_copyable_v<ag::UploadSubmitHookView>);
 static_assert(!static_cast<bool>(ag::UploadSubmitHookView{}));
 
-enum class Mode { submit, fail, throw_exception };
+enum class Mode : std::uint8_t { submit, fail, throw_exception };
 
 // The application's side: a queue lock and a callable that submits under it.
 struct Probe {
