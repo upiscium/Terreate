@@ -175,12 +175,13 @@ private:
 /// (a nested error is delivered once more, see above, without deadlock) and they may destroy the
 /// Runtime on its thread; they must not block waiting for another thread that may itself be
 /// delivering a GLFW error or destroying the Runtime, because that thread would wait for this
-/// delivery to finish; likewise a thread must not hold a mutex the sink takes while it calls into Platform or
-/// GLFW. The sink gets a copy of GLFW's description, valid after the Runtime is destroyed. Destruction first
-/// waits for an error being delivered on another thread and stops the forwarding, then calls glfwTerminate, so
-/// no callback uses the Runtime afterwards; errors raised by glfwTerminate reach only the earlier callback.
-/// createRuntime and destruction change GLFW's error callback, which is not thread-safe: do not run them while
-/// other threads call GLFW directly.
+/// delivery to finish; likewise a thread must not hold a mutex the sink takes while it calls into
+/// Platform or GLFW. The sink gets a copy of GLFW's description, valid after the Runtime is
+/// destroyed. Destruction first waits for an error being delivered on another thread and stops the
+/// forwarding, then calls glfwTerminate, so no callback uses the Runtime afterwards; errors raised
+/// by glfwTerminate reach only the earlier callback. createRuntime and destruction change GLFW's
+/// error callback, which is not thread-safe: do not run them while other threads call GLFW
+/// directly.
 [[nodiscard]] auto createRuntime(const RuntimeDescription &description = {},
                                  terreate::DiagnosticSinkView sink = {})
     -> terreate::Result<Runtime>;
