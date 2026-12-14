@@ -364,15 +364,19 @@ int serializationTest() {
   if (!check(waitFor(sink, [](auto &s) { return s.entered == 1; }), "the worker reached the sink"))
     return EXIT_FAILURE;
   std::atomic<bool> overlapped{false};
+  std::atomic<bool> about_to_raise{false};
   std::thread helper([&] {
     // The wait is only a bound: the check is that the second delivery has not
     // entered the sink while the first is held.
+    while (!about_to_raise)
+      std::this_thread::yield();
     std::unique_lock lock{sink.mutex};
     overlapped = sink.changed.wait_for(lock, std::chrono::milliseconds(200),
                                        [&] { return sink.entered > 1; });
     lock.unlock();
     sink.release();
   });
+  about_to_raise = true;
   raiseGlfwError();
   helper.join();
   worker.join();
@@ -411,7 +415,8 @@ int serializationTest() {
           "the destructor waited for the callback in flight");
     check(previous_callback_calls == 1 && !sink.first_message.empty() &&
               previous_description == sink.first_message,
-          "the earlier callback ran before the destructor returned, with an intact description");
+          "the earlier callback ran before the destructor returned, and the earlier callback ran "
+          "before it returned");
   }
   releaser.join();
   blocked_thread.join();
@@ -420,7 +425,9 @@ int serializationTest() {
 
   // 3. The sink destroys the Runtime on its own thread: no self-deadlock, and
   // the rest of that delivery uses no freed state: the earlier callback still
-  // receives the intact description although the Runtime and GLFW are gone.
+  // receives the description the sink saw although the Runtime and GLFW are gone (only weakly
+  // checked: stale storage may still hold the text; a sanitizer build is what catches a missing
+  // copy).
   {
     std::optional<Runtime> owner;
     struct Destroyer {
