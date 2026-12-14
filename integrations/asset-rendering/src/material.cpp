@@ -138,7 +138,7 @@ auto toMaterial(const asset::MaterialData &m) -> Result<MaterialConversion> {
   }
   if (auto valid = rendering::validate(material); !valid)
     return std::unexpected(std::move(valid.error()));
-  return MaterialConversion{std::move(material), ignoredExtensions(m)};
+  return MaterialConversion{material, ignoredExtensions(m)};
 }
 
 } // namespace terreate::integration::asset_rendering
