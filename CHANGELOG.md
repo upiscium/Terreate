@@ -403,10 +403,10 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   callback now takes one process-wide lock around the sink and the earlier GLFW callback. A thread that posts an empty
   event (or calls GLFW directly) and the Runtime thread can no longer be inside the sink at once, so the sink target
   need not be thread-safe for Platform's sake (a target shared with a Graphics Instance still must be). `~Runtime`
-  clears the callback's target under the same lock, so it blocks until a delivery running on another thread has
-  finished and no later callback can use a freed Runtime. A sink may still call GLFW/Runtime functions and destroy
+  stops the forwarding under the same lock, so it blocks until a delivery running on another thread has finished, and
+  only then calls `glfwTerminate`; no later callback can use a freed Runtime, and the description passed on is a copy. A sink may still call GLFW/Runtime functions and destroy
   its own Runtime on the Runtime thread (nested errors do not retake the lock, the destructor does not wait for
-  itself); it must not block on a thread that can raise a GLFW error or destroy the Runtime. Behaviour change: a
+  itself); it must not block on a thread that can raise a GLFW error or destroy the Runtime, and no thread may hold a mutex the sink takes while calling into Platform/GLFW. Behaviour change: a
   second error now waits for a running sink instead of running it concurrently. Decision recorded in
   [Platform runtime](docs/architecture/platform_runtime.md#threading-of-the-diagnostic-sink).
 

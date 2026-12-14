@@ -64,18 +64,31 @@ Rules that follow:
 - A sink or earlier callback may call GLFW and Runtime functions on the thread it runs on. A nested error on that
   thread does not take the lock again (a `thread_local` depth says it is already held) and is delivered once more,
   bounded as described under Errors and diagnostics.
-- It may destroy the Runtime if it is on the Runtime thread. The destruction does not wait for itself; the callback
-  in progress keeps copies of the sink and the earlier callback, so it never reads the freed Runtime afterwards.
+- It may destroy the Runtime if it is on the Runtime thread. The destruction does not wait for itself. The
+  callback in progress keeps copies of the sink, the earlier callback and the error description (GLFW may free the
+  storage the description points into at `glfwTerminate`; when the copy cannot be allocated a fixed message is
+  passed instead), so it never reads the freed Runtime or GLFW state afterwards. Destroying a Window inside a
+  callback that is on the stack of a GLFW call using that Window is implementation-dependent; Terreate does not
+  promise it.
 - It must **not block on another thread that can raise or deliver a GLFW error or destroy the Runtime** (for example
   waiting for the Runtime thread to finish a `pollEvents`): that thread would wait for this delivery, and neither
   proceeds. Anything the sink needs from another thread must be non-blocking (queue the event).
 - The Runtime thread may block in a GLFW error delivery for as long as a sink on another thread takes. Keep the
   sink short.
+- The lock is held while the sink runs, so a thread must not hold a mutex that the sink takes while it calls into
+  Platform or GLFW: if that call raises an error, the thread waits for the delivery lock while the sink waits for the
+  mutex, and neither proceeds.
 
-Destruction (#519): `~Runtime` clears the callback target under the same lock, so it blocks until a delivery
-running on another thread has finished, and a callback that starts afterwards finds no target and does nothing.
-The rule that `postEmptyEvent` needs the Runtime alive during the call still holds: the call itself reads the
-Runtime, which the destructor does not guard. The per-window GLFW callbacks store plain values and call no
+Destruction (#519): `~Runtime` first takes the same lock, clears the callback target and restores the earlier GLFW callback,
+and only then calls `glfwTerminate`. Taking the lock blocks until a delivery running on another thread (sink and earlier
+callback included) has finished, and a callback that starts afterwards finds no target and does nothing. Errors raised
+by `glfwTerminate` itself reach the restored earlier callback only, not the sink, and without Terreate's lock. What is
+not waited for: a thread that is inside `postEmptyEvent` itself but has not raised an error (the rule that the
+Runtime stays alive during that call still holds), and any thread that calls GLFW directly outside an error delivery.
+`createRuntime` and `~Runtime` install and restore GLFW's error callback, which GLFW does not make thread-safe and
+reads without Terreate's lock, so they must not run concurrently with other threads calling GLFW directly; the
+destructor restores the earlier callback over anything installed after the Runtime was created (as before).
+The per-window GLFW callbacks store plain values and call no
 application code. Process-wide state is the atomic `runtime_alive`, `delivery_lock` with the target it guards,
 a `thread_local` depth counter, and an atomic window id counter.
 
@@ -223,7 +236,7 @@ that window. This is documented, not detected.
 - `wrong_thread` for every operation from another thread;
 - a GLFW error, triggered through the native handle, reaching the sink as a
   `PLATFORM` event;
-- the sink never running on two threads at once (a worker thread raises an error while the Runtime thread is inside the sink; a second error waits), `~Runtime` waiting for a delivery in flight on another thread, and a sink destroying its own Runtime (the worker errors are raised by a native call with an invalid enum, the path `postEmptyEvent` takes when GLFW fails; a real `postEmptyEvent` failure cannot be forced on the null backend);
+- the sink never running on two threads at once (a worker thread is inside the sink while the Runtime thread raises an error; the second error waits), `~Runtime` waiting for a delivery in flight on another thread with the earlier callback still receiving an intact description, and a sink destroying its own Runtime (errors are raised by a native `glfwGetKeyName` call with an out-of-range key, the path `postEmptyEvent` takes when GLFW fails; a real `postEmptyEvent` failure cannot be forced on the null backend; the wait is bounded by a 200 ms poll, not a barrier inside the destructor);
 - an error callback installed earlier still receiving errors and being restored,
   and errors raised during delivery (by that callback or by the sink) being
   delivered once more without recursing;

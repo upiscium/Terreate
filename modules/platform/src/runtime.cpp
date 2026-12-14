@@ -155,14 +155,24 @@ void forwardError(int code, const char *description) noexcept {
   if (target == nullptr)
     return;
   // Copy what is needed after the sink returns: the sink may destroy the
-  // Runtime (on this thread, which is allowed), which frees *target.
+  // Runtime (on this thread, which is allowed), which frees *target and runs
+  // glfwTerminate, which frees the storage `description` points into. The
+  // copy cannot fail the noexcept callback: when it cannot be allocated the
+  // earlier callback and the sink get a fixed message instead.
   const auto sink = target->sink;
   const auto previous = target->previous_error_callback;
+  std::string owned;
+  const char *text = "GLFW error description unavailable (out of memory)";
+  try {
+    owned = description == nullptr ? std::string{} : std::string{description};
+    text = owned.c_str();
+  } catch (const std::bad_alloc &) {
+  }
   ++delivery_depth;
-  emitError(sink, code, description);
+  emitError(sink, code, text);
   // Keep a callback the application or another GLFW user installed working.
   if (!nested && previous != nullptr)
-    previous(code, description);
+    previous(code, text);
   --delivery_depth;
 }
 
@@ -319,15 +329,19 @@ Runtime::Runtime(Runtime &&other) noexcept = default;
 Runtime::~Runtime() {
   if (implementation_ == nullptr)
     return;
-  glfwTerminate();
   {
-    // Waits for an error that another thread is delivering right now. When
-    // this thread is itself inside the sink it already holds the lock and does
-    // not wait; the callback in progress uses copies, not the Runtime.
+    // First stop Terreate's error forwarding, and only then tear GLFW down.
+    // Taking the lock waits for an error that another thread is delivering
+    // right now (sink and earlier callback included), and a callback that
+    // starts afterwards finds no target. When this thread is itself inside the
+    // sink it already holds the lock and does not wait; the callback in
+    // progress uses copies, not the Runtime. Errors raised by glfwTerminate
+    // itself go to the restored earlier callback only, not to the sink.
     StateLock lock;
-    glfwSetErrorCallback(implementation_->previous_error_callback);
     error_target = nullptr;
+    glfwSetErrorCallback(implementation_->previous_error_callback);
   }
+  glfwTerminate();
   runtime_alive.store(false, std::memory_order_release);
 }
 
