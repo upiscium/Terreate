@@ -87,8 +87,10 @@ application shares the queue between threads there are two ways (#520):
 A hook that returns an error (or throws, which becomes `UploadSubmitHookError::hook_threw`) must not have submitted anything. The
 helper then destroys everything it created (fence, pool, command buffer and the image or buffers and staging), returns the hook's
 error unchanged, and the caller owns nothing of the upload; the queue is as the hook left it. A hook that submits and then reports an
-error leaves the GPU using destroyed resources, which the library cannot detect (a contract violation like any early destruction).
-The hook must not wait on the fence or reuse it, and must not call a helper of this component. After a timed-out or failed wait the helper pushes its fence, pool and submission onto a lock-free
+error leaves the GPU using destroyed resources, which the library cannot detect (a contract violation like any early destruction). The same applies to a hook that submits and then throws: an exception is taken to mean nothing was submitted.
+The hook must not wait on the fence or reuse it, and must not call a helper of this component.
+
+After a timed-out or failed wait the helper pushes its fence, pool and submission onto a lock-free
 stack (`std::atomic<Helpers *> abandoned`, one per helper, `compare_exchange_weak` on push, never read or freed): concurrent
 calls may push safely, and the leak is by design ([ownership](ownership.md#not-covered-exceptions)). A leaked fence and
 pool keep their `VkDevice` handle, so destroying the Device afterwards is a lifetime violation of the application, on any thread.

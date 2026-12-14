@@ -90,8 +90,11 @@ struct UploadSubmitRequest {
 ///   buffers, staging), which is right only because the GPU never saw the work; it returns the
 ///   error unchanged (an exception becomes `UploadSubmitHookError::hook_threw`). A hook that
 ///   submits and then reports an error leaves the GPU using resources that are destroyed, which
-///   is undefined behavior the library cannot detect. After a hook error the caller owns nothing
-///   of the upload: no image, no buffers, no fence; the Queue is as the hook left it.
+///   is undefined behavior the library cannot detect. The same holds for a hook that submits and
+///   then throws (for example from its own logging): an exception is treated as "nothing was
+///   submitted", so throw only before the submit, and catch everything after it. After a hook error
+///   the caller owns nothing of the upload: no image, no buffers, no fence; the Queue is as the
+///   hook left it.
 /// - It must not run the fence wait; the helper does, outside the hook, with no lock held on its
 ///   behalf.
 class UploadSubmitHookView {

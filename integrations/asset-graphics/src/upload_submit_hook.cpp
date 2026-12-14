@@ -23,11 +23,11 @@ public:
 };
 
 // Error construction allocates; on exhaustion a code-only Error is returned.
-terreate::Error hookThrew(const std::string &detail) {
+terreate::Error hookThrew(const char *detail) noexcept {
   const auto code = make_error_code(UploadSubmitHookError::hook_threw);
   try {
-    return terreate::Error{code, "UploadSubmitHookView::submit", detail};
-  } catch (const std::bad_alloc &) {
+    return terreate::Error{code, "UploadSubmitHookView::submit", std::string{detail}};
+  } catch (...) {
     return terreate::Error{code};
   }
 }

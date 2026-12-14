@@ -395,10 +395,11 @@ int gpuTest() {
   std::thread reader([&] {
     reader_running.store(true);
     while (!reader_stop.load()) {
-      if (first_const.retired())
+      if (first_const.retired()) {
         reader_saw_retired.store(true);
-      else
-        reader_saw_unretired.store(true);
+        break;
+      }
+      reader_saw_unretired.store(true);
     }
   });
   while (!reader_running.load())
@@ -406,9 +407,8 @@ int gpuTest() {
   auto second = createSwapchain(*instance, *device, *surface, next_description);
   reader_stop.store(true);
   reader.join();
-  check(reader_saw_unretired.load() || reader_saw_retired.load(),
-        "a concurrent reader observed retired() during the creation");
-  check(!reader_saw_retired.load() || first->retired(), "retired() never goes back to false");
+  check(reader_saw_retired.load(),
+        "a concurrent reader observed retired() turn true during the creation");
   if (check(second.has_value(), "createSwapchain with an old Swapchain")) {
     check(second->lineage() == 2 && second->generation() != first->generation() &&
               second->configuration()->requested.old_swapchain == nullptr,
