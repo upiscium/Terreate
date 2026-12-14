@@ -420,10 +420,17 @@ bool validBlend(MeshBlend blend) noexcept {
 }
 
 // What every mesh pipeline description has, instanced or not (the vertex input of `mesh` only).
-graphics::GraphicsPipelineDescription
-basePipelineDescription(const graphics::MeshDrawInfo &mesh, vk::Format color_format,
-                        vk::Format depth_format, MeshBlend blend, vk::CullModeFlags cull_mode,
-                        bool reversed_z) {
+struct BaseRequest {
+  vk::Format color_format;
+  vk::Format depth_format;
+  MeshBlend blend;
+  vk::CullModeFlags cull_mode;
+  bool reversed_z;
+};
+
+graphics::GraphicsPipelineDescription basePipelineDescription(const graphics::MeshDrawInfo &mesh,
+                                                              const BaseRequest &request) {
+  const auto [color_format, depth_format, blend, cull_mode, reversed_z] = request;
   graphics::GraphicsPipelineDescription description;
   description.vertex_entry_point = mesh_shader_entry_point;
   description.fragment_entry_point = mesh_shader_entry_point;
@@ -461,8 +468,8 @@ auto meshPipelineDescription(const graphics::MeshDrawInfo &mesh, const MeshPipel
         fail(MeshDrawError::invalid_request, operation, "blend is not an enumerator"));
   if (const auto valid = validateMeshForPreset(mesh, request.shading, request.vertex_color); !valid)
     return std::unexpected(valid.error());
-  return basePipelineDescription(mesh, request.color_format, request.depth_format, request.blend,
-                                 request.cull_mode, request.reversed_z);
+  return basePipelineDescription(mesh, {request.color_format, request.depth_format, request.blend,
+                                        request.cull_mode, request.reversed_z});
 }
 
 auto meshFrameBufferDescription() -> graphics::BufferDescription {
@@ -786,7 +793,7 @@ auto meshInstanceVertexLayout(MeshInstanceSource source, std::uint32_t binding)
   if (!validSource(source))
     return std::unexpected(badSource("meshInstanceVertexLayout"));
   constexpr std::uint32_t column_bytes = 16;
-  static_assert(offsetof(MeshInstance, model) + (4 * column_bytes) ==
+  static_assert(offsetof(MeshInstance, model) + (std::size_t{4} * column_bytes) ==
                     offsetof(MeshInstance, base_color),
                 "the colour follows the four columns of the model matrix");
   std::array<graphics::VertexAttributeData, 5> attributes{};
@@ -842,8 +849,9 @@ auto meshInstancedPipelineDescription(const graphics::MeshDrawInfo &mesh,
   auto input = instancedVertexInput(mesh, request.source, request.instance_binding, operation);
   if (!input)
     return std::unexpected(input.error());
-  auto description = basePipelineDescription(mesh, request.color_format, request.depth_format,
-                                             request.blend, request.cull_mode, request.reversed_z);
+  auto description =
+      basePipelineDescription(mesh, {request.color_format, request.depth_format, request.blend,
+                                     request.cull_mode, request.reversed_z});
   description.vertex_bindings = std::move(input->bindings);
   description.vertex_attributes = std::move(input->attributes);
   return description;
