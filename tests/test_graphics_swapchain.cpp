@@ -22,11 +22,20 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
 using namespace terreate::graphics;
 using Error = SwapchainError;
+
+// #520: making the retired flag atomic must not change what a Swapchain is.
+static_assert(!std::is_copy_constructible_v<Swapchain> && !std::is_copy_assignable_v<Swapchain>);
+static_assert(std::is_nothrow_move_constructible_v<Swapchain> &&
+              std::is_nothrow_move_assignable_v<Swapchain>);
+static_assert(noexcept(std::declval<const Swapchain &>().retired()));
 
 const char *test_name = "graphics.swapchain.cpu";
 int failures = 0;
@@ -374,7 +383,32 @@ int gpuTest() {
   // application's to destroy; its images are not owned by the new one.
   auto next_description = *swapchain_description;
   next_description.old_swapchain = &*first;
+  // #520: retired() is an atomic flag, so a reader of the `const Swapchain &` that is being named
+  // as the old Swapchain by a creation does not race with the creation's write. The reader spins
+  // through the creation; a data race would be reported by a sanitizer run, and here it must at
+  // least observe the flag change (false -> true) and nothing else.
+  std::atomic<bool> reader_stop{false};
+  std::atomic<bool> reader_saw_unretired{false};
+  std::atomic<bool> reader_saw_retired{false};
+  std::atomic<bool> reader_running{false};
+  const Swapchain &first_const = *first;
+  std::thread reader([&] {
+    reader_running.store(true);
+    while (!reader_stop.load()) {
+      if (first_const.retired()) {
+        reader_saw_retired.store(true);
+        break;
+      }
+      reader_saw_unretired.store(true);
+    }
+  });
+  while (!reader_running.load())
+    std::this_thread::yield();
   auto second = createSwapchain(*instance, *device, *surface, next_description);
+  reader_stop.store(true);
+  reader.join();
+  check(reader_saw_retired.load(),
+        "a concurrent reader observed retired() turn true during the creation");
   if (check(second.has_value(), "createSwapchain with an old Swapchain")) {
     check(second->lineage() == 2 && second->generation() != first->generation() &&
               second->configuration()->requested.old_swapchain == nullptr,
@@ -386,10 +420,50 @@ int gpuTest() {
     check(hasError(createSwapchain(*instance, *device, *surface, next_description),
                    Error::old_swapchain_retired),
           "a retired Swapchain cannot be passed as old_swapchain again");
+    // #520: the flag lives in the state the move transfers (it is atomic, so it is never moved
+    // itself): a retired Swapchain stays retired through a move, and the moved-from one is empty.
+    {
+      auto moved_old = Swapchain{std::move(*first)};
+      check(moved_old.retired() && !first->valid() && !first->retired(),
+            "a retired Swapchain is still retired after a move, the moved-from one is not");
+      *first = std::move(moved_old);
+      check(first->retired() && first->valid(), "move assignment keeps the retired flag");
+    }
     auto stale = Swapchain{std::move(*second)};
     check(!second->valid() && second->images().empty() && !second->owns(stale.images().front()) &&
               second->generation() == 0,
           "a moved-from Swapchain observes nothing");
+    // #520: the same reader-versus-recreation pattern, repeated along a chain of recreations, so a
+    // sanitizer run (ThreadSanitizer) sees many unsynchronized-looking pairs. Bounded: 24 rounds,
+    // each reader stops as soon as it has seen the flag turn true (or when the creation returns).
+    {
+      auto link = std::move(stale);
+      bool chain_ok = true;
+      for (int round = 0; round < 24 && chain_ok; ++round) {
+        auto round_description = *swapchain_description;
+        round_description.old_swapchain = &link;
+        const Swapchain &observed = link;
+        std::atomic<bool> stop{false};
+        std::atomic<bool> running{false};
+        std::atomic<bool> saw_retired{false};
+        std::thread poller([&] {
+          running.store(true);
+          while (!stop.load() && !saw_retired.load()) {
+            if (observed.retired())
+              saw_retired.store(true);
+          }
+        });
+        while (!running.load())
+          std::this_thread::yield();
+        auto next = createSwapchain(*instance, *device, *surface, round_description);
+        stop.store(true);
+        poller.join();
+        chain_ok = next.has_value() && link.retired() && !next->retired();
+        if (chain_ok)
+          link = std::move(*next);
+      }
+      check(chain_ok, "24 recreations, each observed by a concurrent retired() reader");
+    }
   }
 
   // A transfer-only Swapchain (a blit or readback target) has no image view,

@@ -78,7 +78,7 @@ and A0 does not invent an arbitrary maximum binding index or resource total.
 Unusually sparse, high binding indices may nevertheless incur
 implementation-dependent resource costs; acceptance is not a cost guarantee.
 
-`createDescriptorSetLayout(Device&, description)` repeats validation using
+`createDescriptorSetLayout(const Device&, description)` (it only reads the Device; #520 relaxed the parameter from `Device&`, source compatible) repeats validation using
 `device.plan()->capabilities().properties.limits`. The resulting
 `DescriptorSetLayoutConfiguration` contains independent, identical `requested`
 and `effective` descriptions and a pointer-free `limits` snapshot of those

@@ -124,12 +124,14 @@ There is no architecture page for the Swapchain itself; its statement is here an
   ("recreating one Swapchain touches no other Swapchain, Surface or Device"), and the only state they share is the atomic
   generation counter that makes identities unique.
 - **Observers.** `configuration()`, `images()`, `owns()`, `generation()`, `lineage()`, `nativeHandle()` and `correlatedWith()`
-  only read state fixed at creation and may overlap each other. **`retired()` is the exception:** `createSwapchain` (and so
-  `recreateSwapchain`) sets the flag of the *old* Swapchain before the native `vkCreateSwapchainKHR` call (and so also when that call fails) although it takes that Swapchain by `const` reference
-  (`swapchain.cpp`, `description.old_swapchain->implementation_->retired = true`). A `const Swapchain &` is therefore **not** safe
-  to read while a creation that names it as the old Swapchain runs. Vulkan already requires `oldSwapchain` to be externally
-  synchronized, so an application that serializes creation with every other use of the old Swapchain is correct; the `const`
-  in the signature is what is misleading.
+  only read state fixed at creation and may overlap each other. **`retired()` is the one observer that may overlap a recreation:** `createSwapchain` (and so
+  `recreateSwapchain`) sets the flag of the *old* Swapchain before the native `vkCreateSwapchainKHR` call (and so also when that call
+  fails) although it takes that Swapchain by `const` reference. The flag is a `std::atomic<bool>` (#520: release store, acquire load),
+  so reading `retired()` of a `const Swapchain &` while a creation names it as the old Swapchain is not a data race. The atomic fixes
+  only the flag. Vulkan requires `oldSwapchain` to be externally synchronized, which the atomic does not provide: the application
+  serializes a recreation with every other use of the old Swapchain's native handle (`acquireNextImage`, `presentImage`, destruction,
+  a second creation that names it). The signatures keep `const Swapchain &`. A move transfers the pointer to the state, never the
+  atomic, so `Swapchain` is still nothrow move-only.
 - **`SwapchainImage`.** A copyable value; reading it is safe. It dies with its Swapchain, from any thread.
 - **`SwapchainRetirementQueue`.** Externally synchronized like `RetirementQueue` ([retirement](gpu_retirement.md#threading)),
   including its const observers. `collect()` destroys the released Swapchains on the calling thread.

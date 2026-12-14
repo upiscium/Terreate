@@ -189,9 +189,15 @@ struct SwapchainConfiguration {
 /// Swapchain as `old_swapchain`, recreateSwapchain, move and destruction must not
 /// overlap on one Swapchain. The observers (configuration(), images(), owns(), generation(),
 /// lineage(), nativeHandle(), correlatedWith()) only read state fixed at creation and may
-/// overlap each other. retired() is different: createSwapchain and recreateSwapchain write
-/// the flag of the *old* Swapchain although they take it by `const` reference, so a
-/// `const Swapchain &` is not safe to read while a recreation that names it runs; the
+/// overlap each other. retired() is the one observer that may also overlap a recreation:
+/// createSwapchain and recreateSwapchain write the flag of the *old* Swapchain although they take
+/// it by `const` reference, so the flag is a `std::atomic<bool>` (release store, acquire load) and
+/// reading retired() concurrently with a creation that names this Swapchain as `old_swapchain` is
+/// not a data race (#520). That is all the atomic does: Vulkan still requires `oldSwapchain` (the
+/// native handle) to be externally synchronized, so the application serializes a recreation with
+/// every other use of the old Swapchain's handle (acquire, present, destruction, a second creation
+/// that names it); the `const` in the signature does not mean the handle is safe to use during a
+/// recreation. Moving a Swapchain moves its pointer to the state, never the atomic. The
 /// generation counter that makes identities unique is a process-wide atomic, so Swapchains
 /// may be created concurrently for different Surfaces without sharing anything else.
 class Swapchain final {

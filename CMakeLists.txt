@@ -3561,6 +3561,21 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.compressed_plan: plan=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
 
+    # #520: the optional submit hook of the blocking upload helpers.
+    add_executable(terreate_integration_asset_graphics_submit_hook_tests
+      tests/test_integration_asset_graphics_submit_hook.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_submit_hook_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_submit_hook_tests)
+    add_test(NAME integration.asset_graphics.submit_hook
+      COMMAND terreate_integration_asset_graphics_submit_hook_tests)
+    set_tests_properties(integration.asset_graphics.submit_hook PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.submit_hook: submit_hook=PASS validation-layer=PASS"
+      SKIP_REGULAR_EXPRESSION "integration\\.asset_graphics\\.submit_hook: submit_hook=SKIP"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
     add_executable(terreate_integration_asset_graphics_compressed_tests
       tests/test_integration_asset_graphics_compressed.cpp)
     target_link_libraries(terreate_integration_asset_graphics_compressed_tests PRIVATE

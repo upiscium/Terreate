@@ -198,13 +198,18 @@ The pages above say each of these; this list is the short form for a reader who 
 - **A diagnostic sink is not called on a thread you chose.** The Graphics messenger callback can run on any thread that
   calls Vulkan, concurrently; the Platform error callback runs on the posting thread for an error inside `postEmptyEvent` (Platform serializes its own deliveries, #519).
 - **A `Queue` is not synchronized**, aliases included: `submit`, `submitFenced`, `presentImage`, queue labels and every
-  `...Blocking` upload helper use the `VkQueue`. A helper cannot take your lock, so hold it for the whole call, wait included.
+  `...Blocking` upload helper use the `VkQueue`. The blocking upload helpers are for single-threaded queue use and take no lock of
+  their own: on a shared queue use the non-blocking `submit...Upload`, or pass the optional submit hook
+  (`UploadSubmitHookView`, [asset_graphics](asset_graphics.md#threading)), which makes the one submit under your lock and releases
+  it before the helper waits. Without a hook, hold your lock for the whole call, wait included.
 - **A command pool and its command buffers are one domain**: recording into two buffers of one pool from two threads is not
   allowed; use a pool per recording thread. The same holds for a `DescriptorPool` (`allocate`, `free`, `reset`).
 - **`RetirementQueue`, `SwapchainRetirementQueue` and the transient pools are not thread-safe**, their const observers
   included; `collect` destroys owners on the calling thread.
-- **A `const Swapchain &` is not read-only during a recreation**: `retired()` is written through the `const` reference by
-  `createSwapchain` / `recreateSwapchain`.
+- **A `const Swapchain &` still names an object that a recreation changes**: `createSwapchain` / `recreateSwapchain` set the
+  `retired` flag of the old Swapchain through the `const` reference. The flag is a `std::atomic<bool>` (#520), so reading
+  `retired()` while a recreation runs is not a data race; Vulkan still requires the old swapchain *handle* to be externally
+  synchronized, so serialize a recreation with every other use of that Swapchain (acquire, present, destruction).
 - **`tryCopyCompletedReadbackBatch` and `Buffer::map` are exclusive** on their object although they look like observations.
 - **Moving a `Device`** while receipts, completions or a retirement queue hold its address leaves a stale pointer.
 

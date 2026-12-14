@@ -239,7 +239,8 @@ const DescriptorSetLayoutConfiguration *DescriptorSetLayout::configuration() con
   return implementation_ ? &implementation_->config : nullptr;
 }
 
-auto createDescriptorSetLayout(Device &device, const DescriptorSetLayoutDescription &description)
+auto createDescriptorSetLayout(const Device &device,
+                               const DescriptorSetLayoutDescription &description)
     -> terreate::Result<DescriptorSetLayout> {
   if (!device.valid() || !device.plan())
     return fail(DescriptorSetLayoutError::invalid_device, "live owning Device required");
