@@ -234,6 +234,12 @@ const std::error_category &glfw_error_category() noexcept {
 }
 
 namespace detail {
+
+// Test seam (#519), not part of the public API and not declared in any header:
+// the Platform test declares it itself. Called by ~Runtime right before
+// glfwTerminate, so a test can observe what has already happened by then.
+// Null in every application.
+void (*before_terminate_hook)() noexcept = nullptr;
 terreate::Error platformError(PlatformError error, const char *operation, const char *detail) {
   try {
     return terreate::Error{make_error_code(error), operation, detail == nullptr ? "" : detail};
@@ -347,6 +353,8 @@ Runtime::~Runtime() {
     error_target = nullptr;
     glfwSetErrorCallback(implementation_->previous_error_callback);
   }
+  if (const auto hook = detail::before_terminate_hook; hook != nullptr)
+    hook();
   glfwTerminate();
   runtime_alive.store(false, std::memory_order_release);
 }

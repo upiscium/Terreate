@@ -32,6 +32,12 @@
 #include <utility>
 #include <vector>
 
+// Test seam of ~Runtime (#519), defined in modules/platform/src/runtime.cpp and
+// declared in no header: called right before glfwTerminate.
+namespace terreate::platform::detail {
+extern void (*before_terminate_hook)() noexcept;
+} // namespace terreate::platform::detail
+
 namespace {
 using namespace terreate::platform;
 using Error = PlatformError;
@@ -345,6 +351,29 @@ bool waitFor(BlockingSink &sink, auto predicate) {
   return sink.changed.wait_for(lock, std::chrono::seconds(10), [&] { return predicate(sink); });
 }
 
+namespace {
+struct TerminateObservation {
+  BlockingSink *sink = nullptr;
+  bool called = false;
+  int finished_deliveries = -1;
+  std::size_t previous_calls = 0;
+  bool earlier_callback_restored = false;
+};
+TerminateObservation terminate_observation;
+
+void observeBeforeTerminate() noexcept {
+  auto &o = terminate_observation;
+  o.called = true;
+  {
+    std::lock_guard lock{o.sink->mutex};
+    o.finished_deliveries = o.sink->finished;
+  }
+  o.previous_calls = previous_callback_calls;
+  // Swapping in the earlier callback again returns what is installed now.
+  o.earlier_callback_restored = glfwSetErrorCallback(&previousCallback) == &previousCallback;
+}
+} // namespace
+
 int serializationTest() {
   test_name = "platform.runtime";
   previous_callback_calls = 0;
@@ -405,10 +434,23 @@ int serializationTest() {
     }
     sink.release();
   });
+  terminate_observation = {};
+  terminate_observation.sink = &sink;
+  terreate::platform::detail::before_terminate_hook = &observeBeforeTerminate;
   {
     Runtime destroyed = std::move(*runtime);
   }
+  terreate::platform::detail::before_terminate_hook = nullptr;
   destroy_returned = true;
+  // The order inside ~Runtime: by the time glfwTerminate is about to run, the
+  // delivery on the other thread has finished (sink and earlier callback) and
+  // the earlier callback is back. With the old order (terminate first) the
+  // delivery is still blocked at that point.
+  check(terminate_observation.called && terminate_observation.finished_deliveries == 1 &&
+            terminate_observation.previous_calls == 1 &&
+            terminate_observation.earlier_callback_restored,
+        "before glfwTerminate the in-flight delivery has finished and the earlier callback is "
+        "restored");
   {
     std::lock_guard lock{sink.mutex};
     check(!returned_early && sink.finished == 1,
