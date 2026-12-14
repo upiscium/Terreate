@@ -81,11 +81,12 @@ thread to do it.
   the `Instance` ([Instance](logical-device.md#threading-and-lifetime-operations)).
 - **Platform error callback.** GLFW calls its error callback on the thread that raised the error, and the
   Runtime forwards it, still on that thread, to the sink and then to the earlier callback. Every GLFW call
-  Terreate checks is on the Runtime thread except `postEmptyEvent` (destruction of a Runtime and its Windows is not thread-checked; it must be on the Runtime thread by contract), which any thread may call. So the sink
-  normally runs on the Runtime thread, but an error raised by `postEmptyEvent` runs it on the posting
-  thread, possibly while the Runtime thread is inside the sink
-  ([Platform runtime](platform_runtime.md#threading-of-the-diagnostic-sink)). A re-entrant error on the same thread is
-  bounded by a `thread_local` depth counter.
+  Terreate checks is on the Runtime thread except `postEmptyEvent`, which any thread may call. So the sink
+  normally runs on the Runtime thread, but an error raised by `postEmptyEvent` runs it on the posting thread
+  (#519). The Runtime serializes these deliveries with one lock, so the Platform callback never runs the sink
+  concurrently with itself; `~Runtime` waits for a delivery in progress
+  ([Platform runtime](platform_runtime.md#threading-of-the-diagnostic-sink)). A re-entrant error on the same
+  thread is bounded by a `thread_local` depth counter and does not retake the lock.
 - **Exceptions.** The Graphics callback catches everything; the Platform callback catches `std::bad_alloc` from
   building the event (the only exception that code can raise), and the sink is `noexcept`. Neither lets an
   exception out to Vulkan or GLFW. An event that cannot be built is dropped.

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <mutex>
 #include <new>
 #include <string>
 #include <utility>
@@ -88,7 +89,40 @@ public:
 // GLFW's initialization and error callback are process-global. These mirror
 // that: at most one live Runtime, and the error callback forwards to it.
 std::atomic<bool> runtime_alive{false};
-std::atomic<const Runtime::Impl *> error_target{nullptr};
+
+// The error callback's target, and the one lock that serializes everything
+// that uses it (#519). `delivery_lock` is held while the sink and the earlier
+// GLFW callback run, so (1) application code reached from the error callback
+// is never called concurrently, whichever thread raised the error, and (2) the
+// destructor, which takes the same lock to clear `error_target`, waits for an
+// error that is being delivered and no later callback sees a dead Runtime.
+std::mutex delivery_lock;
+const Runtime::Impl *error_target = nullptr; // guarded by delivery_lock
+
+// How deep this thread is inside error delivery (it then holds delivery_lock).
+// The sink or the earlier callback may call GLFW and fail again; without a
+// bound that would recurse.
+thread_local int delivery_depth = 0;
+
+// Takes delivery_lock unless this thread already holds it (it is inside the
+// sink or the earlier callback), so Platform calls made from there cannot
+// deadlock on themselves.
+class StateLock {
+public:
+  StateLock() : owns_(delivery_depth == 0) {
+    if (owns_)
+      delivery_lock.lock();
+  }
+  ~StateLock() {
+    if (owns_)
+      delivery_lock.unlock();
+  }
+  StateLock(const StateLock &) = delete;
+  StateLock &operator=(const StateLock &) = delete;
+
+private:
+  bool owns_;
+};
 
 void emitError(const terreate::DiagnosticSinkView &sink, int code,
                const char *description) noexcept {
@@ -109,21 +143,42 @@ void emitError(const terreate::DiagnosticSinkView &sink, int code,
   }
 }
 
-// How deep this thread is inside error delivery. The sink or the earlier
-// callback may call GLFW and fail again; without a bound that would recurse.
-thread_local int delivery_depth = 0;
+// A copy of GLFW's description in `owned`, or a fixed message when the copy cannot
+// be allocated.
+const char *copyDescription(std::string &owned, const char *description) noexcept {
+  try {
+    owned = description == nullptr ? std::string{} : std::string{description};
+    return owned.c_str();
+  } catch (const std::bad_alloc &) {
+    return "GLFW error description unavailable (out of memory)";
+  }
+}
 
 void forwardError(int code, const char *description) noexcept {
-  const auto *target = error_target.load(std::memory_order_acquire);
   // An error raised while delivering an error reaches the sink once more but
-  // is not passed on again; anything nested deeper is dropped.
-  if (target == nullptr || delivery_depth >= 2)
+  // is not passed on again; anything nested deeper is dropped. A nested error
+  // is on the thread that already holds delivery_lock.
+  if (delivery_depth >= 2)
     return;
+  const bool nested = delivery_depth == 1;
+  StateLock lock;
+  const auto *target = error_target;
+  if (target == nullptr)
+    return;
+  // Copy what is needed after the sink returns: the sink may destroy the
+  // Runtime (on this thread, which is allowed), which frees *target and runs
+  // glfwTerminate, which frees the storage `description` points into. The
+  // copy cannot fail the noexcept callback: when it cannot be allocated the
+  // earlier callback and the sink get a fixed message instead.
+  const auto sink = target->sink;
+  const auto previous = target->previous_error_callback;
+  std::string owned;
+  const char *text = copyDescription(owned, description);
   ++delivery_depth;
-  emitError(target->sink, code, description);
+  emitError(sink, code, text);
   // Keep a callback the application or another GLFW user installed working.
-  if (delivery_depth == 1 && target->previous_error_callback != nullptr)
-    target->previous_error_callback(code, description);
+  if (!nested && previous != nullptr)
+    previous(code, text);
   --delivery_depth;
 }
 
@@ -179,6 +234,12 @@ const std::error_category &glfw_error_category() noexcept {
 }
 
 namespace detail {
+
+// Test seam (#519), not part of the public API and not declared in any header:
+// the Platform test declares it itself. Called by ~Runtime right before
+// glfwTerminate, so a test can observe what has already happened by then.
+// Null in every application.
+void (*before_terminate_hook)() noexcept = nullptr;
 terreate::Error platformError(PlatformError error, const char *operation, const char *detail) {
   try {
     return terreate::Error{make_error_code(error), operation, detail == nullptr ? "" : detail};
@@ -248,8 +309,11 @@ auto createRuntime(const RuntimeDescription &description, terreate::DiagnosticSi
   impl->requested = description;
   impl->sink = sink;
   impl->thread = std::this_thread::get_id();
-  error_target.store(impl.get(), std::memory_order_release);
-  impl->previous_error_callback = glfwSetErrorCallback(&forwardError);
+  {
+    StateLock lock;
+    error_target = impl.get();
+    impl->previous_error_callback = glfwSetErrorCallback(&forwardError);
+  }
   glfwInitHint(GLFW_PLATFORM, platform);
   const bool initialized = glfwInit() == GLFW_TRUE;
   // Init hints are process-global too. GLFW has no getter for them, so an
@@ -257,8 +321,11 @@ auto createRuntime(const RuntimeDescription &description, terreate::DiagnosticSi
   glfwInitHint(GLFW_PLATFORM, GLFW_ANY_PLATFORM);
   if (!initialized) {
     auto error = detail::takeGlfwError(PlatformError::init_failed, operation);
-    glfwSetErrorCallback(impl->previous_error_callback);
-    error_target.store(nullptr, std::memory_order_release);
+    {
+      StateLock lock;
+      glfwSetErrorCallback(impl->previous_error_callback);
+      error_target = nullptr;
+    }
     return failure(std::move(error));
   }
   impl->backend = fromGlfw(glfwGetPlatform());
@@ -274,9 +341,21 @@ Runtime::Runtime(Runtime &&other) noexcept = default;
 Runtime::~Runtime() {
   if (implementation_ == nullptr)
     return;
+  {
+    // First stop Terreate's error forwarding, and only then tear GLFW down.
+    // Taking the lock waits for an error that another thread is delivering
+    // right now (sink and earlier callback included), and a callback that
+    // starts afterwards finds no target. When this thread is itself inside the
+    // sink it already holds the lock and does not wait; the callback in
+    // progress uses copies, not the Runtime. Errors raised by glfwTerminate
+    // itself go to the restored earlier callback only, not to the sink.
+    StateLock lock;
+    error_target = nullptr;
+    glfwSetErrorCallback(implementation_->previous_error_callback);
+  }
+  if (const auto hook = detail::before_terminate_hook; hook != nullptr)
+    hook();
   glfwTerminate();
-  glfwSetErrorCallback(implementation_->previous_error_callback);
-  error_target.store(nullptr, std::memory_order_release);
   runtime_alive.store(false, std::memory_order_release);
 }
 

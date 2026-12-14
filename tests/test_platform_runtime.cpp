@@ -16,16 +16,27 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// Test seam of ~Runtime (#519), defined in modules/platform/src/runtime.cpp and
+// declared in no header: called right before glfwTerminate.
+namespace terreate::platform::detail {
+extern void (*before_terminate_hook)() noexcept;
+} // namespace terreate::platform::detail
 
 namespace {
 using namespace terreate::platform;
@@ -57,11 +68,13 @@ template <typename T> bool hasError(const terreate::Result<T> &result, Error err
 }
 
 std::size_t previous_callback_calls = 0;
+std::string previous_description{};
 // When set, the earlier callback causes another GLFW error each time it runs,
 // which would recurse without the Runtime's nesting bound.
 GLFWwindow *reentrant_window = nullptr;
-void previousCallback(int /*code*/, const char * /*description*/) {
+void previousCallback(int /*code*/, const char *description) {
   ++previous_callback_calls;
+  previous_description = description == nullptr ? std::string{} : std::string{description};
   if (reentrant_window != nullptr)
     (void)glfwGetInputMode(reentrant_window, 0);
 }
@@ -286,6 +299,211 @@ int nullTest() {
   return EXIT_SUCCESS;
 }
 
+// Sink serialization and destruction against an in-flight callback (#519).
+// Errors are raised deterministically by a native call that GLFW rejects with
+// GLFW_INVALID_ENUM and that needs no window (glfwGetKeyName with a key out of
+// range). GLFW reports it through the error callback on the calling thread,
+// whatever the thread: the path postEmptyEvent takes when GLFW fails inside
+// it. A real postEmptyEvent failure cannot be forced on the null backend, so
+// these threads call the native function instead. The test's main thread is
+// the Runtime thread.
+void raiseGlfwError() { (void)glfwGetKeyName(GLFW_KEY_LAST + 1, 0); }
+
+struct BlockingSink {
+  std::mutex mutex{};
+  std::condition_variable changed{};
+  int active = 0;
+  int max_active = 0;
+  int entered = 0;
+  int finished = 0;
+  bool release_first = false;
+  std::string first_message{};
+  void operator()(const terreate::DiagnosticEvent &event) noexcept {
+    std::unique_lock lock{mutex};
+    ++entered;
+    ++active;
+    max_active = std::max(max_active, active);
+    if (entered == 1)
+      first_message = event.message;
+    changed.notify_all();
+    if (entered == 1)
+      changed.wait(lock, [this] { return release_first; });
+    --active;
+    ++finished;
+    changed.notify_all();
+  }
+  void release() {
+    {
+      std::lock_guard lock{mutex};
+      release_first = true;
+    }
+    changed.notify_all();
+  }
+  void reset() {
+    std::lock_guard lock{mutex};
+    active = max_active = entered = finished = 0;
+    release_first = false;
+  }
+};
+
+bool waitFor(BlockingSink &sink, auto predicate) {
+  std::unique_lock lock{sink.mutex};
+  return sink.changed.wait_for(lock, std::chrono::seconds(10), [&] { return predicate(sink); });
+}
+
+namespace {
+struct TerminateObservation {
+  BlockingSink *sink = nullptr;
+  bool called = false;
+  int finished_deliveries = -1;
+  std::size_t previous_calls = 0;
+  bool earlier_callback_restored = false;
+};
+TerminateObservation terminate_observation;
+
+void observeBeforeTerminate() noexcept {
+  auto &o = terminate_observation;
+  o.called = true;
+  {
+    std::lock_guard lock{o.sink->mutex};
+    o.finished_deliveries = o.sink->finished;
+  }
+  o.previous_calls = previous_callback_calls;
+  // Swapping in the earlier callback again returns what is installed now.
+  o.earlier_callback_restored = glfwSetErrorCallback(&previousCallback) == &previousCallback;
+}
+} // namespace
+
+int serializationTest() {
+  test_name = "platform.runtime";
+  previous_callback_calls = 0;
+  previous_description.clear();
+  glfwSetErrorCallback(&previousCallback);
+  BlockingSink sink;
+  auto runtime =
+      createRuntime({.backend = PlatformBackend::null}, terreate::DiagnosticSinkView::bind(sink));
+  if (!runtime)
+    return blocked("null-backend Runtime for the serialization test");
+
+  // 1. A worker thread is inside the sink; the Runtime thread (this one) raises
+  // an error too and must wait for the worker instead of running the sink as
+  // well. A helper releases the worker after a bounded wait and records what it
+  // saw meanwhile; without the lock the second delivery is already inside.
+  std::thread worker(raiseGlfwError);
+  if (!check(waitFor(sink, [](auto &s) { return s.entered == 1; }), "the worker reached the sink"))
+    return EXIT_FAILURE;
+  std::atomic<bool> overlapped{false};
+  std::atomic<bool> about_to_raise{false};
+  std::thread helper([&] {
+    // The wait is only a bound: the check is that the second delivery has not
+    // entered the sink while the first is held.
+    while (!about_to_raise)
+      std::this_thread::yield();
+    std::unique_lock lock{sink.mutex};
+    overlapped = sink.changed.wait_for(lock, std::chrono::milliseconds(200),
+                                       [&] { return sink.entered > 1; });
+    lock.unlock();
+    sink.release();
+  });
+  about_to_raise = true;
+  raiseGlfwError();
+  helper.join();
+  worker.join();
+  check(!overlapped && sink.entered == 2 && sink.finished == 2 && sink.max_active == 1,
+        "a second error waits while the sink runs on another thread and never overlaps it");
+
+  // 2. Destruction waits for a delivery in progress on another thread, and the
+  // earlier callback that runs at the end of that delivery still gets a valid
+  // description although the Runtime (and GLFW) is gone by then.
+  sink.reset();
+  previous_callback_calls = 0;
+  previous_description.clear();
+  std::thread blocked_thread(raiseGlfwError);
+  if (!check(waitFor(sink, [](auto &s) { return s.entered == 1; }), "the callback is in flight"))
+    return EXIT_FAILURE;
+  std::atomic<bool> destroy_returned{false};
+  std::atomic<bool> returned_early{false};
+  std::thread releaser([&] {
+    // Bounded: the destructor must still be blocked when this fires.
+    for (int i = 0; i < 200; ++i) {
+      if (destroy_returned) {
+        returned_early = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    sink.release();
+  });
+  terminate_observation = {};
+  terminate_observation.sink = &sink;
+  terreate::platform::detail::before_terminate_hook = &observeBeforeTerminate;
+  {
+    Runtime destroyed = std::move(*runtime);
+  }
+  terreate::platform::detail::before_terminate_hook = nullptr;
+  destroy_returned = true;
+  // The order inside ~Runtime: by the time glfwTerminate is about to run, the
+  // delivery on the other thread has finished (sink and earlier callback) and
+  // the earlier callback is back. With the old order (terminate first) the
+  // delivery is still blocked at that point.
+  check(terminate_observation.called && terminate_observation.finished_deliveries == 1 &&
+            terminate_observation.previous_calls == 1 &&
+            terminate_observation.earlier_callback_restored,
+        "before glfwTerminate the in-flight delivery has finished and the earlier callback is "
+        "restored");
+  {
+    std::lock_guard lock{sink.mutex};
+    check(!returned_early && sink.finished == 1,
+          "the destructor waited for the callback in flight");
+    check(previous_callback_calls == 1 && !sink.first_message.empty() &&
+              previous_description == sink.first_message,
+          "the earlier callback ran before the destructor returned, and the earlier callback ran "
+          "before it returned");
+  }
+  releaser.join();
+  blocked_thread.join();
+  check(glfwSetErrorCallback(nullptr) == &previousCallback,
+        "the earlier callback is restored after destruction");
+
+  // 3. The sink destroys the Runtime on its own thread: no self-deadlock, and
+  // the rest of that delivery uses no freed state: the earlier callback still
+  // receives the description the sink saw although the Runtime and GLFW are gone (only weakly
+  // checked: stale storage may still hold the text; a sanitizer build is what catches a missing
+  // copy).
+  {
+    std::optional<Runtime> owner;
+    struct Destroyer {
+      std::optional<Runtime> *runtime;
+      int calls = 0;
+      std::string message{};
+      void operator()(const terreate::DiagnosticEvent &event) noexcept {
+        ++calls;
+        message = event.message;
+        runtime->reset();
+      }
+    } destroyer{&owner};
+    previous_callback_calls = 0;
+    previous_description.clear();
+    glfwSetErrorCallback(&previousCallback);
+    auto created = createRuntime({.backend = PlatformBackend::null},
+                                 terreate::DiagnosticSinkView::bind(destroyer));
+    if (!created)
+      return blocked("Runtime for the in-sink destruction case");
+    owner.emplace(std::move(*created));
+    raiseGlfwError();
+    check(destroyer.calls == 1 && !owner.has_value() && previous_callback_calls == 1 &&
+              !destroyer.message.empty() && previous_description == destroyer.message,
+          "a sink may destroy the Runtime on its thread; the earlier callback still runs with an "
+          "intact description");
+    check(glfwSetErrorCallback(nullptr) == &previousCallback,
+          "the earlier callback is restored after in-sink destruction");
+  }
+  if (failures != 0)
+    return EXIT_FAILURE;
+  std::puts("platform.runtime: sink-serialization=PASS");
+  return EXIT_SUCCESS;
+}
+
 int nativeTest() {
   const char *display = std::getenv("DISPLAY");
   const char *wayland = std::getenv("WAYLAND_DISPLAY");
@@ -329,8 +547,11 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return blocked("specify null or native mode");
   const std::string_view mode{argv[1]};
-  if (mode == "null")
-    return nullTest();
+  if (mode == "null") {
+    if (const int result = nullTest(); result != EXIT_SUCCESS)
+      return result;
+    return serializationTest();
+  }
   if (mode == "native") {
     test_name = "platform.native_window";
     return nativeTest();
