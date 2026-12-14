@@ -433,6 +433,37 @@ int gpuTest() {
     check(!second->valid() && second->images().empty() && !second->owns(stale.images().front()) &&
               second->generation() == 0,
           "a moved-from Swapchain observes nothing");
+    // #520: the same reader-versus-recreation pattern, repeated along a chain of recreations, so a
+    // sanitizer run (ThreadSanitizer) sees many unsynchronized-looking pairs. Bounded: 24 rounds,
+    // each reader stops as soon as it has seen the flag turn true (or when the creation returns).
+    {
+      auto link = std::move(stale);
+      bool chain_ok = true;
+      for (int round = 0; round < 24 && chain_ok; ++round) {
+        auto round_description = *swapchain_description;
+        round_description.old_swapchain = &link;
+        const Swapchain &observed = link;
+        std::atomic<bool> stop{false};
+        std::atomic<bool> running{false};
+        std::atomic<bool> saw_retired{false};
+        std::thread poller([&] {
+          running.store(true);
+          while (!stop.load() && !saw_retired.load()) {
+            if (observed.retired())
+              saw_retired.store(true);
+          }
+        });
+        while (!running.load())
+          std::this_thread::yield();
+        auto next = createSwapchain(*instance, *device, *surface, round_description);
+        stop.store(true);
+        poller.join();
+        chain_ok = next.has_value() && link.retired() && !next->retired();
+        if (chain_ok)
+          link = std::move(*next);
+      }
+      check(chain_ok, "24 recreations, each observed by a concurrent retired() reader");
+    }
   }
 
   // A transfer-only Swapchain (a blit or readback target) has no image view,
