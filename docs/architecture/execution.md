@@ -38,7 +38,8 @@ is the one call allowed from any thread, and it wakes a `waitEvents`. The Runtim
 on that thread ([platform runtime](platform_runtime.md)). The Platform-Graphics Integration inherits this rule
 (`createWindowSurface` returns `wrong_thread` from another thread, [surface](surface.md#threading)).
 The one place Platform runs application code is the diagnostic sink, called from GLFW's error callback on the thread that raised the
-error: normally the Runtime thread, but the posting thread for an error inside `postEmptyEvent`
+error: normally the Runtime thread, but the posting thread for an error inside `postEmptyEvent`. Platform serializes these calls
+and `~Runtime` waits for one in progress (#519)
 ([sink](platform_runtime.md#threading-of-the-diagnostic-sink)).
 
 ## No hidden worker threads
@@ -101,7 +102,7 @@ The callable-taking APIs that exist are non-owning views of an application objec
 
 | Type | Called | What the docs say |
 | --- | --- | --- |
-| `terreate::DiagnosticSinkView` | `emit` | Delivery "occurs immediately on the calling thread"; the target must be non-throwing and outlive the view and every emission; no serialization or reordering. Terreate has two emit sites: the Graphics Debug Utils messenger callback, which runs on whichever thread Vulkan calls it from (any thread that issues Vulkan calls on the `Instance`, concurrently with itself; whether a layer or driver uses a thread of its own is **not established**), and the Platform GLFW error callback, which runs on the thread that raised the GLFW error (normally the Runtime thread, but the posting thread for an error raised inside `postEmptyEvent`). The target must be safe for concurrent calls or be reachable from one thread only. The Instance copies the view, so the target must outlive the `Instance` and every callback it delivers ([diagnostics](diagnostics.md#threads)). |
+| `terreate::DiagnosticSinkView` | `emit` | Delivery "occurs immediately on the calling thread"; the target must be non-throwing and outlive the view and every emission; no serialization or reordering. Terreate has two emit sites: the Graphics Debug Utils messenger callback, which runs on whichever thread Vulkan calls it from (any thread that issues Vulkan calls on the `Instance`, concurrently with itself; whether a layer or driver uses a thread of its own is **not established**), and the Platform GLFW error callback, which runs on the thread that raised the GLFW error (normally the Runtime thread, but the posting thread for an error raised inside `postEmptyEvent`) and is serialized by Platform (#519: one lock, so Platform never calls the sink concurrently with itself; the Graphics messenger is not covered by it). A target reached by both emit sites must be safe for concurrent calls or be reachable from one thread only. The Instance copies the view, so the target must outlive the `Instance` and every callback it delivers ([diagnostics](diagnostics.md#threads)). |
 | `asset::ResourceResolverView` | the glTF decoder | Header: "Synchronous only"; "a ResolveSession never calls it concurrently"; an exception becomes `ResolveError::resolver_failed`. [cgltf Adapter](asset_gltf_cgltf.md): called synchronously, one at a time, on the calling thread. |
 | `ImageDecoderView` (cgltf Adapter) | `decodeGltf` | Header: "synchronous view"; an exception becomes `GltfDecodeError::image_decoder_failed`. Called synchronously, one call at a time per `decodeGltf` call, on the thread that called `decodeGltf` ([cgltf Adapter](asset_gltf_cgltf.md#execution-authority-and-threading)). |
 | `DracoDecoderView` | `decodeGltf` | Header: an exception becomes `GltfDecodeError::draco_decoder_failed`; the target must outlive the view and every call. Called exactly like the image decoder: synchronously, one call at a time, on the thread that called `decodeGltf`, never after it returns. |
@@ -195,7 +196,7 @@ Nothing in Graphics, Asset or the Integrations is tested under concurrent use ex
 The pages above say each of these; this list is the short form for a reader who wants to know what not to do.
 
 - **A diagnostic sink is not called on a thread you chose.** The Graphics messenger callback can run on any thread that
-  calls Vulkan, concurrently; the Platform error callback runs on the posting thread for an error inside `postEmptyEvent`.
+  calls Vulkan, concurrently; the Platform error callback runs on the posting thread for an error inside `postEmptyEvent` (Platform serializes its own deliveries, #519).
 - **A `Queue` is not synchronized**, aliases included: `submit`, `submitFenced`, `presentImage`, queue labels and every
   `...Blocking` upload helper use the `VkQueue`. The blocking upload helpers are for single-threaded queue use and take no lock of
   their own: on a shared queue use the non-blocking `submit...Upload`, or pass the optional submit hook
