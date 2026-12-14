@@ -16,10 +16,15 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -286,6 +291,148 @@ int nullTest() {
   return EXIT_SUCCESS;
 }
 
+// Sink serialization and destruction against an in-flight callback (#519).
+// Errors are raised deterministically by a native call with an invalid enum
+// (glfwGetInputMode on a window); GLFW reports them through the error callback
+// on the calling thread, whatever the thread. This is the same path
+// postEmptyEvent takes when GLFW fails inside it; a real postEmptyEvent
+// failure cannot be forced on the null backend, so these threads call the
+// native function instead.
+struct BlockingSink {
+  std::mutex mutex{};
+  std::condition_variable changed{};
+  int active = 0;
+  int max_active = 0;
+  int entered = 0;
+  int finished = 0;
+  bool release_first = false;
+  void operator()(const terreate::DiagnosticEvent & /*event*/) noexcept {
+    std::unique_lock lock{mutex};
+    ++entered;
+    ++active;
+    max_active = std::max(max_active, active);
+    changed.notify_all();
+    if (entered == 1)
+      changed.wait(lock, [this] { return release_first; });
+    --active;
+    ++finished;
+    changed.notify_all();
+  }
+};
+
+bool waitFor(BlockingSink &sink, auto predicate) {
+  std::unique_lock lock{sink.mutex};
+  return sink.changed.wait_for(lock, std::chrono::seconds(10), [&] { return predicate(sink); });
+}
+
+int serializationTest() {
+  test_name = "platform.runtime";
+  BlockingSink sink;
+  auto runtime =
+      createRuntime({.backend = PlatformBackend::null}, terreate::DiagnosticSinkView::bind(sink));
+  if (!runtime)
+    return blocked("null-backend Runtime for the serialization test");
+  auto window = createWindow(*runtime, {.width = 64, .height = 64, .title = "serial"});
+  if (!window)
+    return blocked("null-backend Window for the serialization test");
+  GLFWwindow *native = window->nativeHandle();
+
+  // 1. A thread other than the Runtime's is inside the sink; the Runtime
+  // thread's own error must wait for it instead of running the sink too.
+  std::thread worker([native] { (void)glfwGetInputMode(native, 0); });
+  if (!check(waitFor(sink, [](auto &s) { return s.entered == 1; }), "the worker reached the sink"))
+    return EXIT_FAILURE;
+  std::atomic<bool> second_started{false};
+  std::thread runtime_side([&] {
+    second_started = true;
+    (void)glfwGetInputMode(native, 0);
+  });
+  while (!second_started)
+    std::this_thread::yield();
+  // Give a missing lock every chance to let the second delivery in.
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  {
+    std::lock_guard lock{sink.mutex};
+    check(sink.entered == 1 && sink.max_active == 1,
+          "a second error waits while the sink runs on another thread");
+    sink.release_first = true;
+  }
+  sink.changed.notify_all();
+  worker.join();
+  runtime_side.join();
+  check(sink.entered == 2 && sink.finished == 2 && sink.max_active == 1,
+        "both errors reach the sink and never overlap");
+
+  // 2. Destruction waits for a delivery in progress on another thread.
+  sink.entered = 0;
+  sink.finished = 0;
+  sink.release_first = false;
+  std::thread blocked_thread([native] { (void)glfwGetInputMode(native, 0); });
+  if (!check(waitFor(sink, [](auto &s) { return s.entered == 1; }), "the callback is in flight"))
+    return EXIT_FAILURE;
+  std::atomic<bool> destroying{false};
+  std::thread releaser([&] {
+    while (!destroying)
+      std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    {
+      std::lock_guard lock{sink.mutex};
+      sink.release_first = true;
+    }
+    sink.changed.notify_all();
+  });
+  {
+    Window gone = std::move(*window);
+  }
+  destroying = true;
+  {
+    Runtime destroyed = std::move(*runtime);
+  }
+  {
+    std::lock_guard lock{sink.mutex};
+    check(sink.finished == 1, "the destructor waited for the callback in flight");
+  }
+  releaser.join();
+  blocked_thread.join();
+
+  // 3. The sink destroys the Runtime on its own thread: no self-deadlock, and
+  // the rest of that delivery does not touch the destroyed Runtime.
+  {
+    std::optional<Runtime> owner;
+    std::optional<Window> owned_window;
+    struct Destroyer {
+      std::optional<Runtime> *runtime;
+      std::optional<Window> *window;
+      int calls = 0;
+      void operator()(const terreate::DiagnosticEvent & /*event*/) noexcept {
+        ++calls;
+        window->reset();
+        runtime->reset();
+      }
+    } destroyer{&owner, &owned_window};
+    previous_callback_calls = 0;
+    glfwSetErrorCallback(&previousCallback);
+    auto created = createRuntime({.backend = PlatformBackend::null},
+                                 terreate::DiagnosticSinkView::bind(destroyer));
+    if (!created)
+      return blocked("Runtime for the in-sink destruction case");
+    owner.emplace(std::move(*created));
+    auto created_window = createWindow(*owner, {.width = 64, .height = 64, .title = "self"});
+    if (!created_window)
+      return blocked("Window for the in-sink destruction case");
+    owned_window.emplace(std::move(*created_window));
+    (void)glfwGetInputMode((*owned_window).nativeHandle(), 0);
+    check(destroyer.calls == 1 && !owner.has_value() && previous_callback_calls == 1,
+          "a sink may destroy the Runtime on its thread; the earlier callback still runs");
+    check(glfwSetErrorCallback(nullptr) == &previousCallback,
+          "the earlier callback is restored after in-sink destruction");
+  }
+  if (failures != 0)
+    return EXIT_FAILURE;
+  std::puts("platform.runtime: sink-serialization=PASS");
+  return EXIT_SUCCESS;
+}
+
 int nativeTest() {
   const char *display = std::getenv("DISPLAY");
   const char *wayland = std::getenv("WAYLAND_DISPLAY");
@@ -329,8 +476,11 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return blocked("specify null or native mode");
   const std::string_view mode{argv[1]};
-  if (mode == "null")
-    return nullTest();
+  if (mode == "null") {
+    if (const int result = nullTest(); result != EXIT_SUCCESS)
+      return result;
+    return serializationTest();
+  }
   if (mode == "native") {
     test_name = "platform.native_window";
     return nativeTest();
