@@ -67,10 +67,28 @@ that buffer and its pool, [command lifecycle](command_lifecycle.md#thread-use-an
 
 The three `...Blocking` helpers (`uploadMeshBlocking`, `uploadImageBlocking`, `uploadCompressedImageBlocking`) run everything
 on the calling thread, take **no lock**, and create their own fence, command pool and command buffer per call (so concurrent
-calls do not share those). The one shared thing is the `Queue`: their submit is a use of the application's `VkQueue` that
-they cannot synchronize with the application's own submissions, so an application that shares the queue with another thread
-must hold its queue lock **for the whole call, including the fence wait**, or must not call a helper while another thread
-submits to that queue. After a timed-out or failed wait the helper pushes its fence, pool and submission onto a lock-free
+calls do not share those). The one shared thing is the `Queue`: their submit is a use of the application's `VkQueue`.
+**They are for single-threaded use of the queue** (start-up code, or a queue only the calling thread submits to). Where the
+application shares the queue between threads there are two ways (#520):
+
+- Use the non-blocking `submitMeshUpload` / `submitImageUpload` / `submitCompressedImageUpload`: the application owns the
+  command buffer, the fence, the submit (so its own lock) and the wait.
+- Pass the optional **submit hook** (`UploadSubmitHookView`, `<terreate/integration/asset_graphics/upload_submit_hook.hpp>`, the
+  last argument of each blocking helper). It is a non-owning view of an application callable bound with
+  `UploadSubmitHookView::bind(callable)`, in the style of `graphics::ShaderCompilerView`. The helper records and ends its command
+  buffer and then calls the hook once with an `UploadSubmitRequest` (device, queue, the helper's private fence, the identity and the
+  one command buffer); the hook takes the application's queue lock, performs the submit (`submitUploadRequest(request)` is the
+  `graphics::submitFenced` call with those arguments) and **releases the lock before it returns** the `SubmissionReceipt`. The
+  helper then waits on its fence **after** the hook returned, so no lock is held on its behalf for the wait, which can last up to
+  `timeout_ns`. The default is an unbound view, meaning "no hook": the helper calls `submitFenced` itself, exactly as before, and
+  the application must then hold its lock for the whole call, wait included, or not call the helper while another thread submits
+  to that queue.
+
+A hook that returns an error (or throws, which becomes `UploadSubmitHookError::hook_threw`) must not have submitted anything. The
+helper then destroys everything it created (fence, pool, command buffer and the image or buffers and staging), returns the hook's
+error unchanged, and the caller owns nothing of the upload; the queue is as the hook left it. A hook that submits and then reports an
+error leaves the GPU using destroyed resources, which the library cannot detect (a contract violation like any early destruction).
+The hook must not wait on the fence or reuse it, and must not call a helper of this component. After a timed-out or failed wait the helper pushes its fence, pool and submission onto a lock-free
 stack (`std::atomic<Helpers *> abandoned`, one per helper, `compare_exchange_weak` on push, never read or freed): concurrent
 calls may push safely, and the leak is by design ([ownership](ownership.md#not-covered-exceptions)). A leaked fence and
 pool keep their `VkDevice` handle, so destroying the Device afterwards is a lifetime violation of the application, on any thread.

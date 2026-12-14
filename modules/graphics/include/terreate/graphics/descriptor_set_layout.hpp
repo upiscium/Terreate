@@ -86,14 +86,14 @@ private:
   struct Impl;
   explicit DescriptorSetLayout(std::unique_ptr<Impl> implementation) noexcept;
   std::unique_ptr<Impl> implementation_;
-  friend auto createDescriptorSetLayout(Device &, const DescriptorSetLayoutDescription &)
+  friend auto createDescriptorSetLayout(const Device &, const DescriptorSetLayoutDescription &)
       -> terreate::Result<DescriptorSetLayout>;
 };
 
 /// Revalidates against DevicePlan capabilities and copies requested/effective
 /// descriptions identically. No input pointers survive the call. Native VkResult
 /// failures are preserved; success with a null handle is rejected.
-[[nodiscard]] auto createDescriptorSetLayout(Device &device,
+[[nodiscard]] auto createDescriptorSetLayout(const Device &device,
                                              const DescriptorSetLayoutDescription &description)
     -> terreate::Result<DescriptorSetLayout>;
 

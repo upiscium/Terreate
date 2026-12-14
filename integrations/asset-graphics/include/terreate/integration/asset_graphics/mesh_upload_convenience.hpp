@@ -14,6 +14,7 @@
 #include <terreate/graphics/synchronization.hpp>
 #include <terreate/graphics/upload_batch.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
+#include <terreate/integration/asset_graphics/upload_submit_hook.hpp>
 
 /// The beginner-oriented layer over the three explicit mesh steps (#463). Meshes
 /// only: the image convenience waits for the layout-transition opt-in (#468),
@@ -159,17 +160,32 @@ struct MeshUploadResult {
 /// Threading: no thread affinity, no thread started, and it holds no lock. The creation of the
 /// fence, pool and buffers, the recording, the submit and the fence wait all run on the calling
 /// thread. The submit is the one call on `queue`, which Vulkan requires to be externally
-/// synchronized, and the helper cannot take the application's lock for it; an application that
-/// shares `queue` with other threads must therefore hold its queue lock for the whole call,
-/// including a wait of up to `timeout_ns`, or not call this helper while another thread submits
-/// to that queue. `allocator` is used as for createBuffer/createImage (externally synchronized by
-/// Terreate's rule). The list of leaked helpers after a timeout is a lock-free stack with
-/// an atomic head (one per upload kind, not shared between them): concurrent calls may push to it
-/// safely, nothing reads it, and nothing ever frees it.
+/// synchronized.
+///
+/// These helpers are for single-threaded use of the queue (start-up code, or a queue only this
+/// thread submits to). Where the application submits itself, and shares the queue with other
+/// threads, use the non-blocking `submit...Upload` function of the same header: the application
+/// owns the submit, the lock and the wait. If you want the helper but have a shared queue, pass a
+/// `submit_hook` (upload_submit_hook.hpp): the helper then calls the hook for the one
+/// submit, once, after the command buffer is ended; the hook takes the application's queue lock,
+/// submits (`submitUploadRequest` does the submit) and releases the lock before it returns, and
+/// the helper waits on its private fence AFTER the hook returned, so no lock is held on its
+/// behalf for the wait. With the default (an unbound view, "no hook") the helper calls
+/// `graphics::submitFenced` itself, as before, and the application must hold its lock for the
+/// whole call, the wait included, or not call it while another thread submits to that queue.
+/// A hook that returns an error (or throws, which becomes `UploadSubmitHookError::hook_threw`)
+/// has submitted nothing: the helper destroys the fence, pool, command buffer and the resources
+/// it created, returns the error unchanged, and the caller owns nothing of the upload (see
+/// `UploadSubmitHookView` for the hook's own obligations). `allocator` is used as for
+/// createBuffer/createImage (externally synchronized by Terreate's rule). The list of leaked
+/// helpers after a timeout is a lock-free stack with an atomic head (one per upload kind, not
+/// shared between them): concurrent calls may push to it safely, nothing reads it, and nothing ever
+/// frees it.
 [[nodiscard]] auto uploadMeshBlocking(const graphics::Device &device,
                                       const graphics::Allocator &allocator, graphics::Queue queue,
                                       const asset::MeshData &mesh, std::uint64_t timeout_ns,
-                                      const MeshUploadDescription &description = {})
+                                      const MeshUploadDescription &description = {},
+                                      UploadSubmitHookView submit_hook = {})
     -> terreate::Result<MeshUploadResult>;
 
 } // namespace terreate::integration::asset_graphics

@@ -22,6 +22,13 @@ static_assert(!std::is_copy_assignable_v<DescriptorSetLayout>);
 static_assert(std::is_nothrow_move_constructible_v<DescriptorSetLayout>);
 static_assert(std::is_nothrow_move_assignable_v<DescriptorSetLayout>);
 static_assert(std::is_nothrow_destructible_v<DescriptorSetLayout>);
+// #520: the Device is only read, so a const Device is accepted (and the old non-const call still
+// compiles, since a non-const lvalue binds to const &).
+static_assert(std::is_invocable_r_v<terreate::Result<DescriptorSetLayout>,
+                                    decltype(createDescriptorSetLayout), const Device &,
+                                    const DescriptorSetLayoutDescription &>);
+static_assert(std::is_invocable_v<decltype(createDescriptorSetLayout), Device &,
+                                  const DescriptorSetLayoutDescription &>);
 static_assert(std::is_aggregate_v<DescriptorSetLayoutBindingDescription>);
 static_assert(std::is_trivially_copyable_v<DescriptorSetLayoutBindingDescription>);
 static_assert(std::copy_constructible<DescriptorSetLayoutDescription>);

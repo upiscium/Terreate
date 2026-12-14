@@ -63,10 +63,12 @@ auto planMeshUploadWithDefaults(const asset::MeshData &mesh,
   return plan;
 }
 
-auto submitMeshUpload(const graphics::Device &device, const graphics::Allocator &allocator,
-                      graphics::Queue queue, graphics::CommandBuffer &command,
-                      const graphics::Fence &fence, graphics::CompletionIdentity identity,
-                      const asset::MeshData &mesh, const MeshUploadDescription &description)
+static auto submitMeshUploadWith(const graphics::Device &device,
+                                 const graphics::Allocator &allocator, graphics::Queue queue,
+                                 graphics::CommandBuffer &command, const graphics::Fence &fence,
+                                 graphics::CompletionIdentity identity, const asset::MeshData &mesh,
+                                 const MeshUploadDescription &description,
+                                 UploadSubmitHookView submit_hook)
     -> terreate::Result<MeshUploadSubmission> {
   auto plan = planMeshUploadWithDefaults(mesh, description);
   if (!plan)
@@ -86,17 +88,25 @@ auto submitMeshUpload(const graphics::Device &device, const graphics::Allocator 
   if (auto ended = command.end(); !ended)
     return std::unexpected(ended.error());
   const std::array<const graphics::CommandBuffer *, 1> commands{&command};
-  auto receipt =
-      graphics::submitFenced(device, queue, fence, identity, {.command_buffers = commands});
+  auto receipt = submit_hook.submit(UploadSubmitRequest{device, queue, fence, identity, commands});
   if (!receipt)
     return std::unexpected(receipt.error());
   return MeshUploadSubmission{std::move(*plan), std::move(*buffers), std::move(*staging), *receipt};
 }
 
+auto submitMeshUpload(const graphics::Device &device, const graphics::Allocator &allocator,
+                      graphics::Queue queue, graphics::CommandBuffer &command,
+                      const graphics::Fence &fence, graphics::CompletionIdentity identity,
+                      const asset::MeshData &mesh, const MeshUploadDescription &description)
+    -> terreate::Result<MeshUploadSubmission> {
+  return submitMeshUploadWith(device, allocator, queue, command, fence, identity, mesh, description,
+                              {});
+}
+
 auto uploadMeshBlocking(const graphics::Device &device, const graphics::Allocator &allocator,
                         graphics::Queue queue, const asset::MeshData &mesh,
-                        std::uint64_t timeout_ns, const MeshUploadDescription &description)
-    -> terreate::Result<MeshUploadResult> {
+                        std::uint64_t timeout_ns, const MeshUploadDescription &description,
+                        UploadSubmitHookView submit_hook) -> terreate::Result<MeshUploadResult> {
   auto fence = graphics::createFence(device, {});
   if (!fence)
     return std::unexpected(fence.error());
@@ -113,8 +123,8 @@ auto uploadMeshBlocking(const graphics::Device &device, const graphics::Allocato
 
   // The identity only has to be valid and unique for this private fence.
   static constexpr int domain = 0;
-  auto submission =
-      submitMeshUpload(device, allocator, queue, *command, *fence, {&domain, 1}, mesh, description);
+  auto submission = submitMeshUploadWith(device, allocator, queue, *command, *fence, {&domain, 1},
+                                         mesh, description, submit_hook);
   if (!submission)
     return std::unexpected(submission.error());
 

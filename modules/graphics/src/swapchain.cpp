@@ -178,7 +178,13 @@ struct Swapchain::Impl {
   std::uint64_t generation = 0;
   SwapchainConfiguration configuration{};
   std::vector<SwapchainImage> images{};
-  bool retired = false;
+  // Atomic so that retired() may be read while a creation that names this Swapchain as the old one
+  // writes it through a `const Swapchain &` (#520). The store is release and the load acquire: a
+  // reader that sees `true` also sees what the retiring thread did before. It does not
+  // synchronize the native handle: Vulkan still requires `oldSwapchain` to be externally
+  // synchronized, which stays the application's job. The Impl lives on the heap behind a
+  // unique_ptr, so moving a Swapchain never moves the atomic.
+  std::atomic<bool> retired{false};
 
   ~Impl() {
     for (const auto &image : images)
@@ -215,7 +221,9 @@ std::span<const SwapchainImage> Swapchain::images() const noexcept {
     return {};
   return implementation_->images;
 }
-bool Swapchain::retired() const noexcept { return implementation_ && implementation_->retired; }
+bool Swapchain::retired() const noexcept {
+  return implementation_ && implementation_->retired.load(std::memory_order_acquire);
+}
 bool Swapchain::owns(const SwapchainImage &image) const noexcept {
   return implementation_ && image.valid() && image.generation() == implementation_->generation;
 }
@@ -315,7 +323,7 @@ auto createSwapchain(const Instance &instance, const Device &device, const Surfa
     // Vulkan retires `oldSwapchain` as soon as vkCreateSwapchainKHR is called with it,
     // even when the creation fails, so record that before the native call.
     if (description.old_swapchain != nullptr)
-      description.old_swapchain->implementation_->retired = true;
+      description.old_swapchain->implementation_->retired.store(true, std::memory_order_release);
     auto result = create(native_device, &info, nullptr, &created);
     if (result != VK_SUCCESS)
       return std::unexpected(

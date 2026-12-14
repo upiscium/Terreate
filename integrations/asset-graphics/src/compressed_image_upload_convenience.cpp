@@ -51,14 +51,13 @@ auto planCompressedImageUploadWithDefaults(
   return planCompressedImageUpload(image, toCompressedImageUploadDescription(description));
 }
 
-auto submitCompressedImageUpload(const graphics::Device &device,
-                                 const graphics::Allocator &allocator, graphics::Queue queue,
-                                 graphics::CommandBuffer &command, const graphics::Fence &fence,
-                                 graphics::CompletionIdentity identity,
-                                 const asset::CompressedImageData &image_data,
-                                 const graphics::FormatProperties &format_properties,
-                                 const CompressedImageUploadConvenienceDescription &description)
-    -> terreate::Result<CompressedImageUploadSubmission> {
+static auto submitCompressedImageUploadWith(
+    const graphics::Device &device, const graphics::Allocator &allocator, graphics::Queue queue,
+    graphics::CommandBuffer &command, const graphics::Fence &fence,
+    graphics::CompletionIdentity identity, const asset::CompressedImageData &image_data,
+    const graphics::FormatProperties &format_properties,
+    const CompressedImageUploadConvenienceDescription &description,
+    UploadSubmitHookView submit_hook) -> terreate::Result<CompressedImageUploadSubmission> {
   auto plan = planCompressedImageUploadWithDefaults(image_data, description);
   if (!plan)
     return std::unexpected(plan.error());
@@ -100,12 +99,23 @@ auto submitCompressedImageUpload(const graphics::Device &device,
   if (auto ended = command.end(); !ended)
     return std::unexpected(ended.error());
   const std::array<const graphics::CommandBuffer *, 1> commands{&command};
-  auto receipt =
-      graphics::submitFenced(device, queue, fence, identity, {.command_buffers = commands});
+  auto receipt = submit_hook.submit(UploadSubmitRequest{device, queue, fence, identity, commands});
   if (!receipt)
     return std::unexpected(receipt.error());
   return CompressedImageUploadSubmission{std::move(*plan), std::move(*image), std::move(*staging),
                                          *receipt};
+}
+
+auto submitCompressedImageUpload(const graphics::Device &device,
+                                 const graphics::Allocator &allocator, graphics::Queue queue,
+                                 graphics::CommandBuffer &command, const graphics::Fence &fence,
+                                 graphics::CompletionIdentity identity,
+                                 const asset::CompressedImageData &image_data,
+                                 const graphics::FormatProperties &format_properties,
+                                 const CompressedImageUploadConvenienceDescription &description)
+    -> terreate::Result<CompressedImageUploadSubmission> {
+  return submitCompressedImageUploadWith(device, allocator, queue, command, fence, identity,
+                                         image_data, format_properties, description, {});
 }
 
 auto uploadCompressedImageBlocking(const graphics::Device &device,
@@ -113,7 +123,8 @@ auto uploadCompressedImageBlocking(const graphics::Device &device,
                                    const asset::CompressedImageData &image_data,
                                    const graphics::FormatProperties &format_properties,
                                    std::uint64_t timeout_ns,
-                                   const CompressedImageUploadConvenienceDescription &description)
+                                   const CompressedImageUploadConvenienceDescription &description,
+                                   UploadSubmitHookView submit_hook)
     -> terreate::Result<CompressedImageUploadResult> {
   // The support decision is checked before the helper fence, pool and command buffer exist, so a
   // refusal creates nothing at all (submitCompressedImageUpload checks again, which is cheap).
@@ -139,8 +150,8 @@ auto uploadCompressedImageBlocking(const graphics::Device &device,
   // The identity only has to be valid and unique for this private fence.
   static constexpr int domain = 0;
   auto submission =
-      submitCompressedImageUpload(device, allocator, queue, *command, *fence, {&domain, 1},
-                                  image_data, format_properties, description);
+      submitCompressedImageUploadWith(device, allocator, queue, *command, *fence, {&domain, 1},
+                                      image_data, format_properties, description, submit_hook);
   if (!submission)
     return std::unexpected(submission.error());
 

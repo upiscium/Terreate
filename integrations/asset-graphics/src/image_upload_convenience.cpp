@@ -51,11 +51,13 @@ auto planImageUploadWithDefaults(const asset::ImageData &image,
   return planImageUpload(image, toImageUploadDescription(description));
 }
 
-auto submitImageUpload(const graphics::Device &device, const graphics::Allocator &allocator,
-                       graphics::Queue queue, graphics::CommandBuffer &command,
-                       const graphics::Fence &fence, graphics::CompletionIdentity identity,
-                       const asset::ImageData &image_data,
-                       const ImageUploadConvenienceDescription &description)
+static auto submitImageUploadWith(const graphics::Device &device,
+                                  const graphics::Allocator &allocator, graphics::Queue queue,
+                                  graphics::CommandBuffer &command, const graphics::Fence &fence,
+                                  graphics::CompletionIdentity identity,
+                                  const asset::ImageData &image_data,
+                                  const ImageUploadConvenienceDescription &description,
+                                  UploadSubmitHookView submit_hook)
     -> terreate::Result<ImageUploadSubmission> {
   // The convenience cannot query the format for a linear blit (it has no physical device) and
   // records no mip blit: the explicit steps (recordImageMipBlit) are the way to use gpu_blit.
@@ -100,18 +102,27 @@ auto submitImageUpload(const graphics::Device &device, const graphics::Allocator
   if (auto ended = command.end(); !ended)
     return std::unexpected(ended.error());
   const std::array<const graphics::CommandBuffer *, 1> commands{&command};
-  auto receipt =
-      graphics::submitFenced(device, queue, fence, identity, {.command_buffers = commands});
+  auto receipt = submit_hook.submit(UploadSubmitRequest{device, queue, fence, identity, commands});
   if (!receipt)
     return std::unexpected(receipt.error());
   return ImageUploadSubmission{std::move(*plan), std::move(*image), std::move(*staging), *receipt};
 }
 
+auto submitImageUpload(const graphics::Device &device, const graphics::Allocator &allocator,
+                       graphics::Queue queue, graphics::CommandBuffer &command,
+                       const graphics::Fence &fence, graphics::CompletionIdentity identity,
+                       const asset::ImageData &image_data,
+                       const ImageUploadConvenienceDescription &description)
+    -> terreate::Result<ImageUploadSubmission> {
+  return submitImageUploadWith(device, allocator, queue, command, fence, identity, image_data,
+                               description, {});
+}
+
 auto uploadImageBlocking(const graphics::Device &device, const graphics::Allocator &allocator,
                          graphics::Queue queue, const asset::ImageData &image_data,
                          std::uint64_t timeout_ns,
-                         const ImageUploadConvenienceDescription &description)
-    -> terreate::Result<ImageUploadResult> {
+                         const ImageUploadConvenienceDescription &description,
+                         UploadSubmitHookView submit_hook) -> terreate::Result<ImageUploadResult> {
   auto fence = graphics::createFence(device, {});
   if (!fence)
     return std::unexpected(fence.error());
@@ -128,8 +139,8 @@ auto uploadImageBlocking(const graphics::Device &device, const graphics::Allocat
 
   // The identity only has to be valid and unique for this private fence.
   static constexpr int domain = 0;
-  auto submission = submitImageUpload(device, allocator, queue, *command, *fence, {&domain, 1},
-                                      image_data, description);
+  auto submission = submitImageUploadWith(device, allocator, queue, *command, *fence, {&domain, 1},
+                                          image_data, description, submit_hook);
   if (!submission)
     return std::unexpected(submission.error());
 
