@@ -196,9 +196,12 @@ void testNonFinite() {
       std::optional<TextureSlot> *slots[] = {&m.base_color_texture, &m.metallic_roughness_texture,
                                              &m.normal_texture, &m.occlusion_texture,
                                              &m.emissive_texture};
-      TextureTransform t;
-      (*slots[field])->transform = t;
-      TextureTransform &tt = *(*slots[field])->transform;
+      const TextureRole roles[] = {TextureRole::srgb_color, TextureRole::linear_data,
+                                   TextureRole::normal_map, TextureRole::linear_data,
+                                   TextureRole::srgb_color};
+      TextureSlot &target = slots[field]->emplace(slot(roles[field]));
+      target.transform = TextureTransform{};
+      TextureTransform &tt = *target.transform;
       tt.offset[1] = v;
       check(hasError(validate(m), nf), "transform offset of every slot");
       tt.offset[1] = 0.0F;

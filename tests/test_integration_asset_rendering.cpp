@@ -413,8 +413,8 @@ void testErrors() {
 
 using bridge::IgnoredExtension;
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a texture index and a set, named at each
-// call.
+// a texture index and a set, named at each call
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 asset::TextureRef ref(std::size_t texture, std::uint32_t texcoord) {
   asset::TextureRef r;
   r.texture = texture;
