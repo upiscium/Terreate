@@ -517,7 +517,7 @@ void testMaterialAlphaModes() {
     check(converted && converted->material.alpha_mode == to, "alpha mode mapped");
   }
   asset::MaterialData unnamed;
-  unnamed.alpha_mode = static_cast<asset::MaterialAlphaMode>(9);
+  unnamed.alpha_mode = std::bit_cast<asset::MaterialAlphaMode>(std::uint8_t{9});
   check(hasError(bridge::toMaterial(unnamed), RenderingError::invalid_option),
         "an unnamed alpha mode is invalid_option (asset: invalid_enum)");
 }
@@ -683,14 +683,14 @@ void testMaterialErrors() {
         "an infinite transform scale");
   // A non-finite value comes before an unnamed alpha mode and before a range error.
   check(hasError(with([](asset::MaterialData &m) {
-                   m.alpha_mode = static_cast<asset::MaterialAlphaMode>(7);
+                   m.alpha_mode = std::bit_cast<asset::MaterialAlphaMode>(std::uint8_t{7});
                    m.metallic_factor = 5.0F;
                    m.normal_scale = kNaN;
                  }),
                  nf),
         "the order of Rendering's validate");
   check(hasError(with([](asset::MaterialData &m) {
-                   m.alpha_mode = static_cast<asset::MaterialAlphaMode>(7);
+                   m.alpha_mode = std::bit_cast<asset::MaterialAlphaMode>(std::uint8_t{7});
                    m.metallic_factor = 5.0F;
                  }),
                  RenderingError::invalid_option),

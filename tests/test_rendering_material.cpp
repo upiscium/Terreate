@@ -6,6 +6,7 @@
 #include <terreate/rendering/rendering_error.hpp>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -236,7 +237,7 @@ void testSlotRoles() {
   // A role that is not a named value (0, or a stray number) is invalid_option.
   for (const std::uint8_t raw : {std::uint8_t{0}, std::uint8_t{4}, std::uint8_t{255}}) {
     Material m = defaultMaterial();
-    m.normal_texture = slot(static_cast<TextureRole>(raw));
+    m.normal_texture = slot(std::bit_cast<TextureRole>(raw));
     check(hasError(validate(m), RenderingError::invalid_option), "an unnamed role");
   }
   Material none = defaultMaterial();
@@ -246,7 +247,7 @@ void testSlotRoles() {
   // An unnamed alpha mode.
   for (const std::uint8_t raw : {std::uint8_t{0}, std::uint8_t{4}, std::uint8_t{200}}) {
     Material m = defaultMaterial();
-    m.alpha_mode = static_cast<AlphaMode>(raw);
+    m.alpha_mode = std::bit_cast<AlphaMode>(raw);
     check(hasError(validate(m), RenderingError::invalid_option), "an unnamed alpha mode");
   }
 }
