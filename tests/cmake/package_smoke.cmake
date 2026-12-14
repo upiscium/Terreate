@@ -105,7 +105,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light)|rendering_graphics/(mesh_shaders|mesh_draw)|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light)|rendering_graphics/(mesh_shaders|mesh_draw)|asset_graphics/(mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -2781,10 +2781,13 @@ terreate_build_consumer(geometry_only_runtime "${geometry_only_PREFIX}" Geometry
 terreate_package_configure_and_install(rendering_only OFF OFF OFF ON ON)
 set(_rendering_source [=[
 #include <terreate/rendering/rendering_error.hpp>
+#include <terreate/rendering/depth_sort.hpp>
 #include <terreate/rendering/light.hpp>
 #include <terreate/rendering/transform.hpp>
 #include <terreate/rendering/view.hpp>
 
+#include <array>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <system_error>
@@ -2806,6 +2809,12 @@ int main() {
   if (!spot || spot->position[2] != 3.0F || spot->direction[2] != -1.0F) return 4;
   const auto bad_light = rendering::makePointLight(transform, {2.0F, 1.0F, 1.0F}, 1.0F, std::nullopt);
   if (bad_light || bad_light.error().code() != rendering::make_error_code(rendering::RenderingError::invalid_light_value)) return 5;
+  const auto depth_view = rendering::makeView(*look, terreate::geometry::identity(), {.depth = terreate::geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false});
+  if (!depth_view || rendering::viewDepth(*depth_view, terreate::geometry::Vec3{0.0F, 0.0F, 0.0F}) != 5.0F) return 6;
+  std::array<std::uint32_t, 2> order{0, 1};
+  const std::array<float, 2> depths{1.0F, 2.0F};
+  const auto nan_keys = rendering::sortByDepth(order, depths, rendering::DepthSortOrder::back_to_front);
+  if (!nan_keys || *nan_keys != 0 || order[0] != 1) return 7;
   std::puts("package.rendering: types=PASS");
   return 0;
 }
