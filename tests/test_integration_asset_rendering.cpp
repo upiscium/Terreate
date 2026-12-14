@@ -413,6 +413,8 @@ void testErrors() {
 
 using bridge::IgnoredExtension;
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a texture index and a set, named at each
+// call.
 asset::TextureRef ref(std::size_t texture, std::uint32_t texcoord) {
   asset::TextureRef r;
   r.texture = texture;
@@ -550,7 +552,8 @@ void testMaterialTextureTransform() {
   asset::MaterialData plain;
   plain.emissive_texture = ref(1, 1);
   const auto p = bridge::toMaterial(plain);
-  check(p && !p->material.emissive_texture->transform, "no transform stays none");
+  check(p && p->material.emissive_texture && !p->material.emissive_texture->transform,
+        "no transform stays none");
 }
 
 void testMaterialIgnoredExtensions() {
@@ -620,6 +623,7 @@ void testMaterialIgnoredExtensions() {
               listed.back() == IgnoredExtension::diffuse_transmission,
           "listed in declaration order");
     check(converted->material.unlit && converted->material.emissive_strength == 3.0F &&
+              converted->material.base_color_texture &&
               converted->material.base_color_texture->transform,
           "the supported extensions are mapped, not ignored");
   }
@@ -700,7 +704,8 @@ void testMaterialErrors() {
   asset::MaterialData far_index;
   far_index.base_color_texture = ref(1000000, 4000000000U);
   const auto kept = bridge::toMaterial(far_index);
-  check(kept && kept->material.base_color_texture->texture == 1000000 &&
+  check(kept && kept->material.base_color_texture &&
+            kept->material.base_color_texture->texture == 1000000 &&
             kept->material.base_color_texture->texcoord == 4000000000U,
         "the texture index and set are copied unchecked");
 
