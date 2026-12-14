@@ -4,7 +4,9 @@
 //   MESH_NORMAL  reads the normal (location 1) and gives the fragment shader a world-space normal;
 //   MESH_COLOR   reads the colour (location 3) and multiplies it into the base colour;
 //   MESH_PLACEMENT_COMPACT / MESH_PLACEMENT_UNIFORM  where the per-draw data comes from (none of
-//                the two: `push_full`, see MeshDataPlacement in mesh_shaders.hpp).
+//                the two: `push_full`, see MeshDataPlacement in mesh_shaders.hpp);
+//   MESH_INSTANCE_VERTEX  an INSTANCED draw: the per-draw data is per-instance vertex input
+//                (MeshInstanceSource::vertex_buffer), see below. Overrides the placement macros.
 // WITHOUT a macro the shader does not declare, and so does not read, that attribute: a mesh that has
 // no such attribute needs the blob without it, because a vertex input that the pipeline does not
 // provide has no defined value.
@@ -21,6 +23,12 @@
 //                 upper 3x3 of the model matrix;
 //   uniform       the same 128 bytes as push_full in a uniform buffer bound with a DYNAMIC offset
 //                 (set 0, binding 1, MeshDrawUniforms); no push constants at all.
+// Per instance (MESH_INSTANCE_VERTEX, MeshInstance, 80 bytes, a second vertex binding with
+// per-INSTANCE input rate): the model matrix as four vec4 columns at locations 5 to 8 and the base
+// colour at location 9; no push constants, no per-draw block; the normal matrix is computed per
+// vertex like push_compact. A storage-buffer source would read the same 80 bytes as
+// `instances[gl_InstanceIndex]` instead (see docs/architecture/rendering_graphics.md, "Future:
+// storage-buffer instances"): only the DRAW_* macros below change.
 
 layout(location = 0) in vec3 in_position;
 #ifdef MESH_NORMAL
@@ -37,7 +45,16 @@ layout(set = 0, binding = 0, std140) uniform Frame {
   vec4 ambient;         // rgb: linear colour, w: 0
 } frame;
 
-#if defined(MESH_PLACEMENT_UNIFORM)
+#if defined(MESH_INSTANCE_VERTEX)
+layout(location = 5) in vec4 in_instance_model0;
+layout(location = 6) in vec4 in_instance_model1;
+layout(location = 7) in vec4 in_instance_model2;
+layout(location = 8) in vec4 in_instance_model3;
+layout(location = 9) in vec4 in_instance_color;
+#define DRAW_MODEL mat4(in_instance_model0, in_instance_model1, in_instance_model2, in_instance_model3)
+#define DRAW_BASE_COLOR in_instance_color
+#define DRAW_NORMAL_MATRIX transpose(inverse(mat3(DRAW_MODEL)))
+#elif defined(MESH_PLACEMENT_UNIFORM)
 layout(set = 0, binding = 1, std140) uniform Draw {
   mat4 model;
   vec4 normal_column0; // xyz: column 0 of the normal matrix, w: 0

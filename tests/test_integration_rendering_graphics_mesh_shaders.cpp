@@ -158,9 +158,10 @@ struct Blob {
   Draw draw;                      // the per-draw block it reads (push constants or uniform buffer)
 };
 
-// The expected structure of the 14 blobs: the vertex shaders (four attribute sets times the three
+// The expected structure of the 18 blobs: the vertex shaders (four attribute sets times the three
 // placements, chosen with meshVertexShaderFor) declare the frame block and a per-draw block (128
-// bytes for push_full and uniform, 80 for push_compact); the unlit fragment shader has none; the
+// bytes for push_full and uniform, 80 for push_compact), the four instanced ones the frame block
+// and the per-instance inputs at 5 to 9 and no block; the unlit fragment shader has none; the
 // lambert fragment shader has the frame block only.
 std::vector<Blob> expectedBlobs() {
   std::vector<Blob> out;
@@ -187,6 +188,21 @@ std::vector<Blob> expectedBlobs() {
       }
     }
   }
+  // The instanced vertex shaders: the per-instance attributes at 5 to 9, no per-draw block.
+  for (const MeshShading shading : {MeshShading::unlit, MeshShading::lambert}) {
+    for (const bool color : {false, true}) {
+      std::set<std::uint32_t> inputs{0, 5, 6, 7, 8, 9};
+      if (shading == MeshShading::lambert)
+        inputs.insert(1);
+      if (color)
+        inputs.insert(3);
+      out.push_back(
+          {rg::meshInstancedVertexShaderFor(shading, color, rg::MeshInstanceSource::vertex_buffer),
+           std::string("vertex_") + (shading == MeshShading::lambert ? "lambert" : "unlit") +
+               (color ? "_color" : "") + "_instanced",
+           model_vertex, inputs, true, Draw::none});
+    }
+  }
   out.push_back(
       {rg::MeshShader::fragment_unlit, "fragment_unlit", model_fragment, {}, false, Draw::none});
   out.push_back(
@@ -201,7 +217,7 @@ struct Golden {
   std::size_t words;
   std::uint64_t hash;
 };
-const std::array<Golden, 14> goldens{{
+const std::array<Golden, 18> goldens{{
     {"vertex_unlit", 351, 0x6dcc7f950fefc4ffULL},
     {"vertex_unlit_color", 380, 0x0f57d4808836f7e7ULL},
     {"vertex_lambert", 525, 0x3ca96e28cd70fa25ULL},
@@ -214,6 +230,10 @@ const std::array<Golden, 14> goldens{{
     {"vertex_unlit_color_uniform", 384, 0xcaff7eb977578801ULL},
     {"vertex_lambert_uniform", 529, 0x6f487f3c4807701dULL},
     {"vertex_lambert_color_uniform", 558, 0x0e25ed010dce8aa9ULL},
+    {"vertex_unlit_instanced", 456, 0x232ddfb73ad727b2ULL},
+    {"vertex_unlit_color_instanced", 481, 0x1686e61ac9ac7d46ULL},
+    {"vertex_lambert_instanced", 680, 0x01350222f80b9db2ULL},
+    {"vertex_lambert_color_instanced", 705, 0x7e41842df3c151c2ULL},
     {"fragment_unlit", 78, 0x1e881d59256b9532ULL},
     {"fragment_lambert", 381, 0xb179171eb6aa9b3fULL},
 }};
@@ -851,6 +871,236 @@ void checkPlacementData() {
         "MeshDrawUniforms is MeshPushConstants");
 }
 
+// ---- Instancing -----------------------------------------------------------------------------
+
+void checkInstancing() {
+  using rendering::RenderingError;
+  using rg::MeshDrawError;
+  using rg::MeshInstanceSource;
+  const auto source = MeshInstanceSource::vertex_buffer;
+  static_assert(static_cast<int>(MeshInstanceSource::vertex_buffer) == 1,
+                "the value 2 is reserved for storage_buffer, 0 is invalid");
+  static_assert(sizeof(rg::MeshInstance) == 80 && rg::mesh_instance_bytes == 80);
+  static_assert(rg::mesh_instance_model_location == 5 && rg::mesh_instance_color_location == 9);
+
+  // The selection of the instanced shaders.
+  using rg::MeshShader;
+  using rg::MeshShading;
+  check(rg::meshInstancedVertexShaderFor(MeshShading::unlit, false, source) ==
+                MeshShader::vertex_unlit_instanced &&
+            rg::meshInstancedVertexShaderFor(MeshShading::unlit, true, source) ==
+                MeshShader::vertex_unlit_color_instanced &&
+            rg::meshInstancedVertexShaderFor(MeshShading::lambert, false, source) ==
+                MeshShader::vertex_lambert_instanced &&
+            rg::meshInstancedVertexShaderFor(MeshShading::lambert, true, source) ==
+                MeshShader::vertex_lambert_color_instanced,
+        "the instanced vertex shader of each preset");
+
+  // meshInstance: the model and the base colour, finiteness only.
+  geometry::Mat4 model = geometry::identity();
+  model[12] = 3.0F;
+  const auto instance = rg::meshInstance(model, {0.1F, 0.2F, 0.3F, 0.4F});
+  if (check(bool(instance), "an instance")) {
+    check(instance->model == model &&
+              (instance->base_color == std::array<float, 4>{0.1F, 0.2F, 0.3F, 0.4F}),
+          "the instance is the model and the base colour");
+    const auto floats = floatsOf(&*instance, sizeof(*instance));
+    check(floats.size() == 20 && floats[12] == 3.0F && floats[16] == 0.1F && floats[19] == 0.4F,
+          "the base colour is at byte 64");
+  }
+  geometry::Mat4 flat = geometry::identity();
+  flat[5] = 0.0F;
+  check(bool(rg::meshInstance(flat, {1, 1, 1, 1})),
+        "a singular model is accepted (the normal matrix is computed on the GPU)");
+  geometry::Mat4 nan = geometry::identity();
+  nan[3] = std::numeric_limits<float>::quiet_NaN();
+  check(hasError(rg::meshInstance(nan, {1, 1, 1, 1}), RenderingError::non_finite_input),
+        "a NaN in the model");
+  check(hasError(rg::meshInstance(geometry::identity(),
+                                  {1.0F, std::numeric_limits<float>::infinity(), 1.0F, 1.0F}),
+                 RenderingError::non_finite_input),
+        "an infinite base colour");
+  rendering::Transform placed;
+  placed.translation = {1.0F, 2.0F, 3.0F};
+  const auto from_transform = rg::meshInstance(placed, {1, 1, 1, 1});
+  check(from_transform && from_transform->model == rendering::toMatrix(placed),
+        "a Transform gives toMatrix(transform)");
+  rendering::Transform bad_rotation;
+  bad_rotation.rotation = {0.0F, 0.0F, 0.0F, 0.0F};
+  check(hasError(rg::meshInstance(bad_rotation, {1, 1, 1, 1}), RenderingError::invalid_rotation),
+        "an invalid Transform");
+
+  // The sizes and the packing.
+  check(rg::meshInstanceBufferBytes(1) && *rg::meshInstanceBufferBytes(1) == 80 &&
+            *rg::meshInstanceBufferBytes(1000) == 80000,
+        "the bytes of an instance buffer");
+  check(hasError(rg::meshInstanceBufferBytes(0), MeshDrawError::invalid_request) &&
+            hasError(rg::meshInstanceBufferBytes(std::numeric_limits<std::uint64_t>::max()),
+                     MeshDrawError::invalid_request),
+        "a zero count or an overflowing size");
+  std::vector<std::byte> storage(std::size_t{4} * 80, std::byte{0xAB});
+  std::array<rg::MeshInstance, 2> two{};
+  two[0].model[0] = 2.0F;
+  two[0].base_color = {0.25F, 0.5F, 0.75F, 1.0F};
+  two[1].model[5] = 4.0F;
+  two[1].base_color = {1.0F, 0.0F, 0.0F, 0.5F};
+  if (check(bool(rg::packMeshInstances(storage, 1, two)), "pack two instances from element 1")) {
+    std::array<rg::MeshInstance, 2> read{};
+    std::memcpy(read.data(), storage.data() + 80, sizeof(read));
+    check(read[0].model == two[0].model && read[0].base_color == two[0].base_color &&
+              read[1].model == two[1].model && read[1].base_color == two[1].base_color,
+          "the instances are at 1 * 80 and 2 * 80, back to back, no padding");
+    check(storage[79] == std::byte{0xAB} && storage[240] == std::byte{0xAB},
+          "nothing outside the written elements is touched");
+  }
+  check(hasError(rg::packMeshInstances(storage, 3, two), MeshDrawError::buffer_range_out_of_bounds),
+        "two instances from element 3 do not fit four");
+  check(hasError(rg::packMeshInstances(storage, std::numeric_limits<std::uint64_t>::max(), two),
+                 MeshDrawError::buffer_range_out_of_bounds),
+        "a first instance whose byte offset overflows");
+  check(bool(rg::packMeshInstances(storage, 4, {})) &&
+            hasError(rg::packMeshInstances(storage, 5, {}),
+                     MeshDrawError::buffer_range_out_of_bounds),
+        "an empty write at the end is fine, beyond it is not");
+
+  // The vertex layout of the instance stream.
+  const auto layout = rg::meshInstanceVertexLayout(source);
+  if (check(bool(layout), "the instance vertex layout")) {
+    check(layout->bindings().size() == 1 &&
+              layout->bindings()[0] ==
+                  vk::VertexInputBindingDescription{1, 80, vk::VertexInputRate::eInstance},
+          "binding 1, stride 80, per-instance rate");
+    bool attributes_ok = layout->attributes().size() == 5;
+    for (std::uint32_t i = 0; attributes_ok && i < 5; ++i)
+      attributes_ok =
+          layout->attributes()[i] ==
+          vk::VertexInputAttributeDescription{5 + i, 1, vk::Format::eR32G32B32A32Sfloat, 16 * i};
+    check(attributes_ok, "five vec4 attributes at locations 5 to 9, offsets 0, 16, 32, 48, 64");
+  }
+  const auto other_binding = rg::meshInstanceVertexLayout(source, 3);
+  check(other_binding && other_binding->bindings()[0].binding == 3 &&
+            other_binding->attributes()[0].binding == 3,
+        "the binding number is the caller's");
+  check(hasError(rg::meshInstanceVertexLayout(static_cast<MeshInstanceSource>(0)),
+                 MeshDrawError::invalid_request) &&
+            hasError(rg::meshInstanceVertexLayout(static_cast<MeshInstanceSource>(2)),
+                     MeshDrawError::invalid_request),
+        "source 0 and the reserved 2 are refused");
+
+  // The descriptor set layout and the pipeline layout.
+  const auto set_layout = rg::meshInstancedFrameDescriptorSetLayoutDescription(source);
+  check(set_layout && set_layout->bindings.size() == 1 && set_layout->bindings[0].binding == 0 &&
+            set_layout->bindings[0].descriptor_type == vk::DescriptorType::eUniformBuffer &&
+            set_layout->bindings[0].stage_flags ==
+                (vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment),
+        "the instanced set layout has the frame uniform buffer only");
+  check(hasError(rg::meshInstancedFrameDescriptorSetLayoutDescription(
+                     static_cast<MeshInstanceSource>(0)),
+                 MeshDrawError::invalid_request),
+        "the set layout needs a source");
+  const auto no_ranges = rg::meshInstancedPipelineLayoutDescription(source);
+  check(no_ranges && no_ranges->push_constant_ranges.empty(),
+        "the instanced pipeline layout has no push-constant range of the helper's");
+  const std::array<vk::PushConstantRange, 2> own{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 64},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eFragment, 64, 64}};
+  const auto with_own = rg::meshInstancedPipelineLayoutDescription(source, own);
+  check(with_own && with_own->push_constant_ranges.size() == 2 &&
+            with_own->push_constant_ranges[0] == own[0] &&
+            with_own->push_constant_ranges[1] == own[1],
+        "the application's ranges are all free, in order");
+  const std::array<vk::PushConstantRange, 2> clash{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 0, 16},
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+                            16, 16}};
+  check(hasError(rg::meshInstancedPipelineLayoutDescription(source, clash),
+                 MeshDrawError::invalid_push_range),
+        "two ranges that share a stage are refused");
+  const std::array<vk::PushConstantRange, 1> beyond{
+      vk::PushConstantRange{vk::ShaderStageFlagBits::eVertex, 64, 80}};
+  check(hasError(rg::meshInstancedPipelineLayoutDescription(source, beyond),
+                 MeshDrawError::invalid_push_range) &&
+            bool(rg::meshInstancedPipelineLayoutDescription(source, beyond, 256)),
+        "a range beyond the limit is refused, within a larger limit it is fine");
+  check(hasError(rg::meshInstancedPipelineLayoutDescription(static_cast<MeshInstanceSource>(0)),
+                 MeshDrawError::invalid_request),
+        "the pipeline layout needs a source");
+
+  // The pipeline description.
+  const auto shape = shapeInfo();
+  rg::MeshInstancedPipelineRequest request;
+  request.source = source;
+  request.color_format = vk::Format::eR8G8B8A8Unorm;
+  request.depth_format = vk::Format::eD32Sfloat;
+  const auto description = rg::meshInstancedPipelineDescription(shape, request);
+  if (check(bool(description), "an instanced description")) {
+    check(description->vertex_bindings.size() == 2 &&
+              description->vertex_bindings[0] == shape.binding &&
+              description->vertex_bindings[1] ==
+                  vk::VertexInputBindingDescription{1, 80, vk::VertexInputRate::eInstance},
+          "the mesh's binding, then the instance binding with per-instance rate");
+    bool attributes_ok = description->vertex_attributes.size() == shape.attributes.size() + 5;
+    for (std::size_t i = 0; attributes_ok && i < shape.attributes.size(); ++i)
+      attributes_ok = description->vertex_attributes[i] == shape.attributes[i];
+    for (std::uint32_t i = 0; attributes_ok && i < 5; ++i)
+      attributes_ok =
+          description->vertex_attributes[shape.attributes.size() + i].location == 5 + i &&
+          description->vertex_attributes[shape.attributes.size() + i].binding == 1;
+    check(attributes_ok, "the mesh's attributes, then the instance attributes at 5 to 9");
+    check(description->topology == vk::PrimitiveTopology::eTriangleList &&
+              description->depth_test_enable && description->depth_write_enable &&
+              description->cull_mode == vk::CullModeFlagBits::eBack,
+          "topology, depth and cull are those of meshPipelineDescription");
+  }
+  request.blend = rg::MeshBlend::alpha_blended;
+  request.reversed_z = true;
+  const auto blended = rg::meshInstancedPipelineDescription(shape, request);
+  check(blended && !blended->depth_write_enable &&
+            blended->depth_compare_op == vk::CompareOp::eGreater &&
+            blended->color_blend_attachments[0].blendEnable == VK_TRUE,
+        "the blend and the depth convention are the request's");
+  request.blend = rg::MeshBlend::opaque;
+  request.reversed_z = false;
+
+  auto bad = request;
+  bad.color_format = vk::Format::eUndefined;
+  check(hasError(rg::meshInstancedPipelineDescription(shape, bad), MeshDrawError::invalid_request),
+        "an undefined colour format");
+  bad = request;
+  bad.source = static_cast<MeshInstanceSource>(0);
+  check(hasError(rg::meshInstancedPipelineDescription(shape, bad), MeshDrawError::invalid_request),
+        "no source");
+  bad = request;
+  bad.instance_binding = shape.binding.binding;
+  check(hasError(rg::meshInstancedPipelineDescription(shape, bad), MeshDrawError::invalid_request),
+        "the instance binding is the mesh's binding");
+  bad = request;
+  bad.shading = MeshShading::lambert;
+  graphics::MeshDrawInfo no_normal = shape;
+  no_normal.attributes.erase(no_normal.attributes.begin() + 1);
+  check(hasError(rg::meshInstancedPipelineDescription(no_normal, bad),
+                 MeshDrawError::missing_attribute),
+        "lambert needs the normal, as for a non-instanced draw");
+  graphics::MeshDrawInfo clash_info = shape;
+  clash_info.attributes.push_back({6, 0, vk::Format::eR32G32Sfloat, 24});
+  check(hasError(rg::meshInstancedPipelineDescription(clash_info, request),
+                 MeshDrawError::invalid_mesh_info),
+        "a mesh attribute at a location the instance attributes use");
+
+  // The instance buffer description.
+  const auto buffer = rg::meshInstanceBufferDescription(source, 10);
+  check(buffer && buffer->size == 800 && buffer->usage == vk::BufferUsageFlagBits::eVertexBuffer &&
+            (buffer->allocation.required_flags & vk::MemoryPropertyFlagBits::eHostVisible),
+        "the instance buffer is host-visible vertex storage of capacity * 80");
+  check(hasError(rg::meshInstanceBufferDescription(source, 0), MeshDrawError::invalid_request) &&
+            hasError(rg::meshInstanceBufferDescription(static_cast<MeshInstanceSource>(0), 1),
+                     MeshDrawError::invalid_request),
+        "a zero capacity or no source");
+
+  check(hasError(rg::validateMeshInstancedDraw({}), MeshDrawError::null_resource),
+        "a default MeshInstancedDrawParams has a null pipeline");
+}
+
 void checkDrawArguments() {
   check(hasError(rg::validateMeshDraw({}), rg::MeshDrawError::null_resource),
         "a default MeshDrawParams has a null pipeline");
@@ -876,6 +1126,7 @@ int main() {
   checkDescriptions();
   checkPipelineDescription();
   checkPlacementData();
+  checkInstancing();
   checkDrawArguments();
   if (failures != 0)
     return EXIT_FAILURE;

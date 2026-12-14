@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <utility>
@@ -87,6 +88,53 @@ auto meshCompactPushConstants(const rendering::Transform &model,
   if (const auto valid = rendering::validate(model); !valid)
     return std::unexpected(valid.error());
   return meshCompactPushConstants(rendering::toMatrix(model), base_color);
+}
+
+auto meshInstance(const geometry::Mat4 &model, const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshInstance> {
+  constexpr const char *operation = "meshInstance";
+  if (!geometry::isFinite(model))
+    return std::unexpected(fail(rendering::RenderingError::non_finite_input, operation,
+                                "model has a NaN or infinity"));
+  for (const float component : base_color) {
+    if (!std::isfinite(component))
+      return std::unexpected(fail(rendering::RenderingError::non_finite_input, operation,
+                                  "base_color has a NaN or infinity"));
+  }
+  MeshInstance instance;
+  instance.model = model;
+  instance.base_color = base_color;
+  return instance;
+}
+
+auto meshInstance(const rendering::Transform &model, const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshInstance> {
+  if (const auto valid = rendering::validate(model); !valid)
+    return std::unexpected(valid.error());
+  return meshInstance(rendering::toMatrix(model), base_color);
+}
+
+auto meshInstanceBufferBytes(std::uint64_t count) -> terreate::Result<std::uint64_t> {
+  if (count == 0 || count > std::numeric_limits<std::uint64_t>::max() / mesh_instance_bytes)
+    return std::unexpected(fail(MeshDrawError::invalid_request, "meshInstanceBufferBytes",
+                                "needs at least one instance, and a size that fits 64 bits"));
+  return count * mesh_instance_bytes;
+}
+
+auto packMeshInstances(std::span<std::byte> storage, std::uint64_t first_instance,
+                       std::span<const MeshInstance> instances) -> terreate::Result<void> {
+  constexpr const char *operation = "packMeshInstances";
+  constexpr std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
+  if (first_instance > max / mesh_instance_bytes)
+    return std::unexpected(fail(MeshDrawError::buffer_range_out_of_bounds, operation,
+                                "the byte offset of the first instance does not fit 64 bits"));
+  const std::uint64_t offset = first_instance * mesh_instance_bytes;
+  if (offset > storage.size() || instances.size() > (storage.size() - offset) / mesh_instance_bytes)
+    return std::unexpected(fail(MeshDrawError::buffer_range_out_of_bounds, operation,
+                                "the instances do not lie inside the storage"));
+  if (!instances.empty())
+    std::memcpy(storage.data() + offset, instances.data(), instances.size_bytes());
+  return {};
 }
 
 auto meshDrawUniformSlotBytes(std::uint32_t min_uniform_buffer_offset_alignment)

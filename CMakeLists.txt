@@ -2026,7 +2026,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
   # Vulkan or GLFW. They are compiled with -ffp-contract=off like the library, so that the golden
   # hashes do not depend on the contraction default of the compiler.
   if(TERREATE_BUILD_RENDERING)
-    foreach(_terreate_rendering_test IN ITEMS transform view integration light)
+    foreach(_terreate_rendering_test IN ITEMS transform view integration light depth_sort)
       add_executable(terreate_rendering_${_terreate_rendering_test}_tests
         tests/test_rendering_${_terreate_rendering_test}.cpp)
       target_link_libraries(terreate_rendering_${_terreate_rendering_test}_tests PRIVATE Terreate::Rendering)
@@ -2042,7 +2042,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
 
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_rendering_header_sources "")
-    foreach(_terreate_rendering_header IN ITEMS rendering_error transform view light)
+    foreach(_terreate_rendering_header IN ITEMS rendering_error transform view light depth_sort)
       set(_terreate_rendering_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/rendering_header_check/${_terreate_rendering_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_rendering_header_source}"

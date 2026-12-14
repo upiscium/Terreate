@@ -17,6 +17,8 @@ add_library(terreate_rendering STATIC
   src/light.cpp
   src/transform.cpp
   src/view.cpp
+  src/depth_sort.cpp
+  include/terreate/rendering/depth_sort.hpp
   include/terreate/rendering/light.hpp
   include/terreate/rendering/rendering_error.hpp
   include/terreate/rendering/transform.hpp

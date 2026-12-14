@@ -41,6 +41,10 @@
 //   --require-validation  fail unless the validation layer is present and silent
 //   --require-resize      needs --resize-at; reports SKIP, never PASS, when the window system does
 //                         not resize the window
+// Scene options (any run):
+//   --instances           add a grid of twelve boxes drawn with ONE instanced draw
+//   --glass               add two see-through panes; the three panes are drawn far to near, sorted
+//                         each frame by rendering::viewDepth and rendering::sortByDepth
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
@@ -95,6 +99,8 @@ namespace me = mesh_example;
 namespace rg = terreate::integration::rendering_graphics;
 
 struct Options {
+  bool instances = false;
+  bool glass = false;
   bool require_validation = false;
   bool require_resize = false;
   std::optional<std::size_t> frames{};
@@ -216,6 +222,10 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (argument == "--resize-at") {
       if (!number(options.resize_at))
         return false;
+    } else if (argument == "--instances") {
+      options.instances = true;
+    } else if (argument == "--glass") {
+      options.glass = true;
     } else if (argument == "--require-validation") {
       options.require_validation = true;
     } else if (argument == "--require-resize") {
@@ -442,6 +452,12 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   scene_options.max_push_constants_size = limits.maxPushConstantsSize;
   scene_options.uniform_offset_alignment =
       static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment);
+  // Instancing and the sorted see-through panes are options of the scene: one instanced draw of a
+  // grid of boxes (a second vertex binding, per-instance), and three panes sorted far to near.
+  if (options.instances)
+    scene_options.grid = me::GridDraw::instanced;
+  if (options.glass)
+    scene_options.panes = me::Panes::three;
   auto scene = me::Scene::create(*device, *allocator, queue, pipeline_format, depth_format,
                                  frame_slots, scene_options);
   if (!scene)
@@ -919,7 +935,7 @@ int main(int argc, char **argv) {
   Options options;
   if (!parseOptions(argc, argv, options)) {
     std::fprintf(stderr, "usage: terreate_example_mesh [--frames N] [--resize-at K] "
-                         "[--require-validation] [--require-resize]"
+                         "[--require-validation] [--require-resize] [--instances] [--glass]"
                          "   (K must be smaller than N)\n");
     return EXIT_FAILURE;
   }

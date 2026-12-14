@@ -68,11 +68,11 @@ enum class MeshDataPlacement : std::uint8_t {
   uniform,
 };
 
-/// The SPIR-V blobs: twelve vertex shaders (one source; the normal and the colour attribute and the
-/// placement of the per-draw data each switched by a macro) and one fragment shader per preset.
-/// A separate blob per variant (not specialization constants) keeps every shader free of branches
-/// and every pipeline a plain `graphics::createGraphicsPipeline` of two modules. The names without
-/// a suffix are the `push_full` placement.
+/// The SPIR-V blobs: sixteen vertex shaders (one source; the normal and the colour attribute and
+/// the source of the per-draw data each switched by a macro) and one fragment shader per preset. A
+/// separate blob per variant (not specialization constants) keeps every shader free of branches and
+/// every pipeline a plain `graphics::createGraphicsPipeline` of two modules. The names without a
+/// suffix are the `push_full` placement.
 enum class MeshShader : std::uint8_t {
   /// position only; outputs the base colour.
   vertex_unlit,
@@ -96,6 +96,14 @@ enum class MeshShader : std::uint8_t {
   vertex_unlit_color_uniform,
   vertex_lambert_uniform,
   vertex_lambert_color_uniform,
+  /// The four vertex shaders above for instanced draws (`MeshInstanceSource::vertex_buffer`): the
+  /// model matrix and the base colour come from the per-INSTANCE vertex attributes at locations 5
+  /// to 9 (`MeshInstance`), the normal matrix is computed per vertex like `push_compact`. They read
+  /// no push constants and no per-draw block. Appended: the values above are unchanged.
+  vertex_unlit_instanced,
+  vertex_unlit_color_instanced,
+  vertex_lambert_instanced,
+  vertex_lambert_color_instanced,
 };
 
 /// The two presets.
@@ -153,6 +161,44 @@ inline constexpr const char *mesh_shader_entry_point = "main";
 [[nodiscard]] constexpr auto meshFragmentShaderFor(MeshShading shading) noexcept -> MeshShader {
   return shading == MeshShading::lambert ? MeshShader::fragment_lambert
                                          : MeshShader::fragment_unlit;
+}
+
+/// Where the per-INSTANCE data (the model matrix and the base colour of every instance of an
+/// instanced draw) comes from. The application chooses: there is NO default and the value 0 is
+/// invalid. Instancing replaces `MeshDataPlacement` for a draw: all data that varies per draw
+/// varies per instance here, and the per-frame data (view-projection, light) stays in the frame
+/// uniform block exactly as before.
+///
+/// Only `vertex_buffer` exists today. The value 2 is RESERVED for `storage_buffer` (a storage
+/// buffer indexed by `gl_InstanceIndex`, which the owner of the library intends to switch to);
+/// see "Future: storage-buffer instances" in docs/architecture/rendering_graphics.md for what
+/// that adds. It is deliberately not an enumerator yet, so a `switch` over this enum stays
+/// exhaustive today and the new value is an addition, not a change.
+enum class MeshInstanceSource : std::uint8_t {
+  /// A second vertex binding with per-INSTANCE input rate (`MeshInstance`, stride 80, attribute
+  /// locations 5 to 9). The instance buffer needs `eVertexBuffer` usage.
+  vertex_buffer = 1,
+};
+
+/// The shader locations of the per-instance attributes of `MeshInstanceSource::vertex_buffer`:
+/// the four columns of the model matrix at 5, 6, 7 and 8 (each `vec4`), the base colour at 9. The
+/// mesh's own attributes (0 to 4 for the default bindings) must not use them.
+inline constexpr std::uint32_t mesh_instance_model_location = 5;
+inline constexpr std::uint32_t mesh_instance_color_location = 9;
+
+/// The vertex shader of an instanced preset, as `meshVertexShaderFor` but for the per-instance
+/// data of `source`: `unlit` reads position (and colour with `vertex_color`), `lambert` position
+/// and normal (and colour). A value of `source` that is not an enumerator gives the
+/// `vertex_buffer` shader (the pipeline and layout descriptions refuse it). The fragment shader is
+/// `meshFragmentShaderFor(shading)`, the same as for a non-instanced draw.
+[[nodiscard]] constexpr auto meshInstancedVertexShaderFor(MeshShading shading, bool vertex_color,
+                                                          MeshInstanceSource /*source*/) noexcept
+    -> MeshShader {
+  if (shading == MeshShading::lambert)
+    return vertex_color ? MeshShader::vertex_lambert_color_instanced
+                        : MeshShader::vertex_lambert_instanced;
+  return vertex_color ? MeshShader::vertex_unlit_color_instanced
+                      : MeshShader::vertex_unlit_instanced;
 }
 
 // ---- The push constants of one draw ---------------------------------------------------------
@@ -283,6 +329,68 @@ inline constexpr std::uint32_t mesh_draw_uniform_bytes = sizeof(MeshDrawUniforms
 /// `slot_bytes` is smaller than a block.
 [[nodiscard]] auto packMeshDrawUniformSlot(std::span<std::byte> storage, std::uint32_t slot_index,
                                            std::uint32_t slot_bytes, const MeshDrawUniforms &draw)
+    -> terreate::Result<void>;
+
+// ---- The data of one instance ---------------------------------------------------------------
+
+/// The data of ONE instance of an instanced draw, 80 bytes: the model matrix (column-major, offset
+/// 0) and the base colour (linear RGBA, straight alpha, offset 64). It is the same data as
+/// `MeshCompactPushConstants`, and for the same reason there is no normal matrix: the instanced
+/// vertex shader computes it per vertex as the inverse transpose of the model's upper 3x3 (a 3x3
+/// inverse per vertex for a lambert draw, nothing for unlit; the result can differ from the CPU
+/// `rendering::normalMatrix` in the last bits, a singular model gives a non-finite normal instead
+/// of an error). Keeping the normal matrix out keeps the stream at 80 bytes per instance instead
+/// of 128, which is what a large instance count pays for in memory bandwidth; an application that
+/// would rather spend the bytes and refuse a singular model on the CPU writes its own shader.
+///
+/// The struct is the layout of an ARRAY ELEMENT with no padding: `mat4` and `vec4` are 16-byte
+/// aligned and 80 is a multiple of 16, so the same bytes are a std430 (and std140) array of
+/// `{ mat4 model; vec4 base_color; }` in a storage buffer. The vertex attribute layout that reads
+/// it today (`meshInstanceVertexLayout`: five `vec4` attributes at locations 5 to 9, offsets 0,
+/// 16, 32, 48 and 64) is a separate description of these bytes, not part of the type, so that
+/// `MeshInstanceSource::storage_buffer` can read the same packed instances.
+struct MeshInstance {
+  /// The model matrix, column-major: world = model * local.
+  std::array<float, 16> model{};
+  /// The base colour: linear RGBA, straight alpha, multiplied into the vertex colour.
+  std::array<float, 4> base_color{1.0F, 1.0F, 1.0F, 1.0F};
+};
+
+static_assert(sizeof(MeshInstance) == 80, "MeshInstance is 80 bytes");
+static_assert(alignof(MeshInstance) == 4);
+static_assert(offsetof(MeshInstance, model) == 0);
+static_assert(offsetof(MeshInstance, base_color) == 64);
+static_assert(std::is_trivially_copyable_v<MeshInstance>);
+static_assert(std::is_standard_layout_v<MeshInstance>);
+
+/// The size of `MeshInstance` in bytes: the stride of the instance binding.
+inline constexpr std::uint32_t mesh_instance_bytes = sizeof(MeshInstance);
+
+/// One instance placed by `model` (a world matrix, for example `rendering::toMatrix(transform)`)
+/// and tinted by `base_color` (linear RGBA). Only finiteness is checked (`non_finite_input` for a
+/// NaN or infinity in `model` or `base_color`, `rendering::RenderingError` unchanged): the normal
+/// matrix is computed on the GPU, so a singular model is not an error here (a lambert draw of it
+/// has a non-finite normal; unlit does not read it).
+[[nodiscard]] auto meshInstance(const geometry::Mat4 &model, const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshInstance>;
+
+/// The same for a `rendering::Transform` (`rendering::validate` first, error unchanged).
+[[nodiscard]] auto meshInstance(const rendering::Transform &model,
+                                const std::array<float, 4> &base_color)
+    -> terreate::Result<MeshInstance>;
+
+/// The bytes of `count` instances (`count * mesh_instance_bytes`): the size of the instance
+/// buffer. `MeshDrawError::invalid_request` for a zero count or a size that does not fit 64 bits.
+[[nodiscard]] auto meshInstanceBufferBytes(std::uint64_t count) -> terreate::Result<std::uint64_t>;
+
+/// Copies `instances` into `storage` (the mapped memory of the instance buffer, or any byte range)
+/// as the array elements `first_instance`, `first_instance + 1`, ...: at the byte offset
+/// `first_instance * mesh_instance_bytes`. Pure memory copy, independent of how the shader reads
+/// the bytes (vertex attributes today, a storage buffer later). An empty `instances` is valid and
+/// writes nothing. `MeshDrawError::buffer_range_out_of_bounds` when the elements do not lie inside
+/// `storage` (or the offset does not fit 64 bits).
+[[nodiscard]] auto packMeshInstances(std::span<std::byte> storage, std::uint64_t first_instance,
+                                     std::span<const MeshInstance> instances)
     -> terreate::Result<void>;
 
 // ---- The uniform block of one frame ---------------------------------------------------------

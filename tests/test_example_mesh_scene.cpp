@@ -521,6 +521,294 @@ int maxDifference(const Image &a, const Image &b) {
   return largest;
 }
 
+// ---- Instancing and the draw order of see-through panes ---------------------------------------
+
+/// The centres of the faces of a grid cell that look at the camera, and the top face, checked
+/// against the CPU twin of the lambert shader: the colour of each cell, and the per-instance
+/// normal matrix (the box has a non-uniform scale and a yaw), are in the numbers.
+void checkGrid(const Image &image, const rendering::View &view, float seconds,
+               const std::string &device) {
+  const Mat4 vp = rendering::viewProjection(view);
+  const auto uniforms = me::Scene::frameUniforms(view);
+  if (!context.succeeded(uniforms, "frameUniforms"))
+    return;
+  const auto cells = me::gridCells(seconds);
+  context.check(cells.size() == me::grid_count, device + ": the grid has its cells");
+  const std::array<Vec3, 5> faces{{{0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}}};
+  std::size_t checked = 0;
+  for (std::size_t i = 0; i < cells.size(); ++i) {
+    const auto model = rendering::toMatrix(cells[i].transform);
+    for (const Vec3 &local : faces) {
+      const Vec3 normal = worldNormal(cells[i].transform, local);
+      const Vec3 centre = terreate::geometry::transformPoint(
+          model, {local[0] * 0.5F, local[1] * 0.5F, local[2] * 0.5F});
+      const Vec3 to_eye{me::camera_eye[0] - centre[0], me::camera_eye[1] - centre[1],
+                        me::camera_eye[2] - centre[2]};
+      const float length =
+          std::sqrt((to_eye[0] * to_eye[0]) + (to_eye[1] * to_eye[1]) + (to_eye[2] * to_eye[2]));
+      const float facing =
+          ((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / length;
+      if (facing <= 0.35F)
+        continue; // a back face, or one seen too edge-on to pick a pixel safely
+      ++checked;
+      expectAt(image, vp, centre, rg_lambert(*uniforms, cells[i].base_color, normal),
+               device + ": grid cell " + std::to_string(i) + " face " + std::to_string(local[0]) +
+                   "," + std::to_string(local[1]) + "," + std::to_string(local[2]));
+    }
+  }
+  context.check(checked >= me::grid_count,
+                device + ": at least the top face of every cell was checked");
+}
+
+/// The scene with a grid, drawn at `seconds`, checked as the scene is (the other items) and for
+/// the grid; returns the image.
+std::optional<Image> gridCase(Rig &rig, const me::SceneOptions &options, const std::string &label,
+                              float seconds) {
+  auto scene = me::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue, target_format,
+                                 rig.depth_format, 1, options);
+  if (!context.succeeded(scene, "Scene::create " + label))
+    return std::nullopt;
+  rig.scene = std::make_unique<me::Scene>(std::move(*scene));
+  rig.scene->setTime(seconds);
+  const auto view = me::sceneView(static_cast<float>(width) / static_cast<float>(height));
+  if (!context.succeeded(view, "sceneView"))
+    return std::nullopt;
+  const std::string device =
+      rig.gpu.device_name + " [" + label + ", t=" + std::to_string(seconds) + "]";
+  auto image = renderFrame(rig, *view);
+  if (image) {
+    checkPicture(*image, *rig.scene, *view, device);
+    checkGrid(*image, *view, seconds, device);
+  }
+  rig.scene.reset();
+  return image;
+}
+
+/// ONE instanced draw of twelve boxes against the same twelve boxes as twelve separate draws, in
+/// the standard `uniform` placement and in `push_full`, with and without an application push
+/// range, at two times (so the per-frame instance upload is exercised). The per-instance normal
+/// matrix is computed per vertex on the GPU and the separate draws use the CPU's, so the two agree
+/// within the tolerance of push_compact against push_full, not exactly.
+void instancingCases(Rig &rig, const me::SceneOptions &uniform, const Image &without_grid) {
+  using Placement = terreate::integration::rendering_graphics::MeshDataPlacement;
+  me::SceneOptions separate = uniform;
+  separate.grid = me::GridDraw::separate;
+  me::SceneOptions instanced = uniform;
+  instanced.grid = me::GridDraw::instanced;
+  me::SceneOptions instanced_full = instanced;
+  instanced_full.placement = Placement::push_full;
+  me::SceneOptions instanced_own = instanced;
+  instanced_own.application_push_range = vk::PushConstantRange{
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 32};
+
+  for (const float seconds : {0.0F, 2.0F}) {
+    const auto reference = gridCase(rig, separate, "separate draws", seconds);
+    const auto one_draw = gridCase(rig, instanced, "one instanced draw", seconds);
+    const auto with_push = gridCase(rig, instanced_full, "one instanced draw, push_full", seconds);
+    const auto with_own =
+        gridCase(rig, instanced_own, "one instanced draw + application range", seconds);
+    if (!reference || !one_draw)
+      continue;
+    const int difference = maxDifference(*reference, *one_draw);
+    std::printf("%s: measure device=%s t=%.0f instanced-vs-separate max-difference=%d/255\n",
+                test_name, rig.gpu.device_name.c_str(), seconds, difference);
+    context.check(difference <= 3, rig.gpu.device_name +
+                                       ": one instanced draw agrees with twelve separate draws "
+                                       "within 3/255, the largest difference is " +
+                                       std::to_string(difference));
+    if (seconds == 0.0F)
+      context.check(maxDifference(*one_draw, without_grid) > 40,
+                    rig.gpu.device_name + ": the grid is on the picture (it differs from the "
+                                          "scene without it)");
+    if (with_push)
+      context.check(maxDifference(*one_draw, *with_push) == 0,
+                    rig.gpu.device_name +
+                        ": the placement of the other items does not change the instanced "
+                        "boxes");
+    if (with_own)
+      context.check(maxDifference(*one_draw, *with_own) == 0,
+                    rig.gpu.device_name +
+                        ": an application push range does not change the picture (instanced)");
+  }
+}
+
+struct Corner {
+  float x;
+  float y;
+};
+
+/// The pixel (as floats) a point projects to, or nothing behind the camera.
+std::optional<Corner> projectF(const Mat4 &view_projection, const Vec3 &point) {
+  std::array<float, 4> clip{};
+  const std::array<float, 4> p{point[0], point[1], point[2], 1.0F};
+  for (std::size_t row = 0; row < 4; ++row)
+    for (std::size_t column = 0; column < 4; ++column)
+      clip[row] += view_projection[(column * 4) + row] * p[column];
+  if (!(clip[3] > 0.0F))
+    return std::nullopt;
+  return Corner{(clip[0] / clip[3] * 0.5F + 0.5F) * static_cast<float>(width),
+                (clip[1] / clip[3] * 0.5F + 0.5F) * static_cast<float>(height)};
+}
+
+/// The smallest distance of (x, y) to the edges of the convex quad `quad`, positive inside.
+float insideDistance(const std::array<Corner, 4> &quad, float x, float y) {
+  // The quad is convex; the sign of the orientation tells which side is inside.
+  float area = 0.0F;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const Corner &a = quad[i];
+    const Corner &b = quad[(i + 1) % 4];
+    area += (a.x * b.y) - (b.x * a.y);
+  }
+  const float orientation = area >= 0.0F ? 1.0F : -1.0F;
+  float smallest = 1.0e9F;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const Corner &a = quad[i];
+    const Corner &b = quad[(i + 1) % 4];
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float length = std::sqrt((dx * dx) + (dy * dy));
+    const float cross = ((dx * (y - a.y)) - (dy * (x - a.x))) * orientation;
+    smallest = std::min(smallest, cross / length);
+  }
+  return smallest;
+}
+
+std::array<float, 4> overOpaque(const std::array<float, 4> &source,
+                                const std::array<float, 4> &destination_255) {
+  // Straight alpha over an 8-bit destination, rounded to 8 bits as the UNORM target does.
+  std::array<float, 4> out{};
+  for (std::size_t c = 0; c < 3; ++c)
+    out[c] =
+        std::round((source[c] * source[3] * 255.0F) + (destination_255[c] * (1.0F - source[3])));
+  out[3] = 255.0F;
+  return out;
+}
+
+/// Three overlapping see-through panes, listed in an order that is NOT their depth order: the
+/// picture is the blend far to near that the per-frame sort computes, not the listed order.
+/// What lies behind them comes from the same scene without any pane (read back, so the ground's
+/// own shading is not recomputed here).
+void panesCases(Rig &rig, const me::SceneOptions &uniform) {
+  me::SceneOptions none = uniform;
+  none.panes = me::Panes::none;
+  me::SceneOptions three = uniform;
+  three.panes = me::Panes::three;
+  const auto view = me::sceneView(static_cast<float>(width) / static_cast<float>(height));
+  if (!context.succeeded(view, "sceneView"))
+    return;
+  const auto render = [&](const me::SceneOptions &options, const char *label) {
+    auto scene = me::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue, target_format,
+                                   rig.depth_format, 1, options);
+    std::optional<Image> image;
+    if (context.succeeded(scene, std::string("Scene::create ") + label)) {
+      rig.scene = std::make_unique<me::Scene>(std::move(*scene));
+      rig.scene->setTime(0.0F);
+      image = renderFrame(rig, *view);
+      if (image && options.panes == me::Panes::three) {
+        // The order the scene drew them in: far to near by the view-space depth.
+        const auto order = rig.scene->alphaOrder();
+        context.check(order.size() == 3, "three see-through items");
+        if (order.size() == 3) {
+          const auto &items = rig.scene->items();
+          const auto depth = [&](std::uint32_t i) {
+            return rendering::viewDepth(*view, items[i].transform.translation);
+          };
+          context.check(depth(order[0]) >= depth(order[1]) && depth(order[1]) >= depth(order[2]),
+                        "the see-through items are drawn far to near");
+          // blue (z 0.9), red (z 1.5), green (z 2.0): the listed order is red, blue, green.
+          context.check(items[order[0]].base_color[2] == 1.0F &&
+                            items[order[1]].base_color[0] == 1.0F &&
+                            items[order[2]].base_color[1] == 0.90F,
+                        "the order is blue, red, green although the items are listed red, blue, "
+                        "green");
+        }
+      }
+      rig.scene.reset();
+    }
+    return image;
+  };
+  const auto behind = render(none, "no panes");
+  const auto panes = render(three, "three panes");
+  if (!behind || !panes)
+    return;
+
+  // The panes as the scene lists them (red first, then blue, then green).
+  const auto items = me::sceneItems(0.0F, me::Panes::three, false);
+  std::vector<me::Item> listed;
+  for (const me::Item &item : items) {
+    if (item.look == me::Look::unlit_alpha)
+      listed.push_back(item);
+  }
+  if (!context.check(listed.size() == 3, "three panes are listed"))
+    return;
+  const Mat4 vp = rendering::viewProjection(*view);
+  std::array<std::array<Corner, 4>, 3> quads{};
+  for (std::size_t i = 0; i < 3; ++i) {
+    const Vec3 c = listed[i].transform.translation;
+    const std::array<Vec3, 4> corners{{{c[0] - 0.4F, c[1] + 0.3F, c[2]},
+                                       {c[0] + 0.4F, c[1] + 0.3F, c[2]},
+                                       {c[0] + 0.4F, c[1] - 0.3F, c[2]},
+                                       {c[0] - 0.4F, c[1] - 0.3F, c[2]}}};
+    for (std::size_t k = 0; k < 4; ++k) {
+      const auto p = projectF(vp, corners[k]);
+      if (!p) {
+        context.check(false, "a pane corner is in front of the camera");
+        return;
+      }
+      quads[i][k] = *p;
+    }
+  }
+  // The pixel deepest inside all three.
+  float best = -1.0e9F;
+  std::uint32_t best_x = 0;
+  std::uint32_t best_y = 0;
+  for (std::uint32_t y = 0; y < height; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const float px = static_cast<float>(x) + 0.5F;
+      const float py = static_cast<float>(y) + 0.5F;
+      const float depth =
+          std::min({insideDistance(quads[0], px, py), insideDistance(quads[1], px, py),
+                    insideDistance(quads[2], px, py)});
+      if (depth > best) {
+        best = depth;
+        best_x = x;
+        best_y = y;
+      }
+    }
+  }
+  if (!context.check(best > 3.0F, "the three panes overlap on the image by more than 3 pixels (" +
+                                      std::to_string(best) + ")"))
+    return;
+
+  const Rgba8 behind_pixel = behind->at(best_x, best_y);
+  const std::array<float, 4> behind_255{static_cast<float>(behind_pixel[0]),
+                                        static_cast<float>(behind_pixel[1]),
+                                        static_cast<float>(behind_pixel[2]), 255.0F};
+  // far to near: blue (listed 1), red (listed 0), green (listed 2); and the listed order.
+  const auto composite = [&](const std::array<std::size_t, 3> &order) {
+    std::array<float, 4> colour = behind_255;
+    for (const std::size_t i : order)
+      colour = overOpaque(listed[i].base_color, colour);
+    return colour;
+  };
+  const auto sorted = composite({1, 0, 2});
+  const auto unsorted = composite({0, 1, 2});
+  const Rgba8 got = panes->at(best_x, best_y);
+  std::printf("%s: measure device=%s pane-pixel=(%u,%u) got=%s sorted=%s unsorted=%s\n", test_name,
+              rig.gpu.device_name.c_str(), best_x, best_y, show(got).c_str(), show(sorted).c_str(),
+              show(unsorted).c_str());
+  context.check(near(got, sorted), rig.gpu.device_name + ": three panes at (" +
+                                       std::to_string(best_x) + "," + std::to_string(best_y) +
+                                       ") are the far-to-near blend " + show(sorted) + ", got " +
+                                       show(got));
+  context.check(!near(got, unsorted), rig.gpu.device_name +
+                                          ": the picture is not the blend in the listed order " +
+                                          show(unsorted) + " (the sort is what makes it right)");
+  // Nothing else changed: far from the panes the two pictures are identical.
+  context.check(panes->at(0, 0) == behind->at(0, 0),
+                "the corner is the same with and without panes");
+}
+
 /// The same scene in the three placements of the per-draw data: every one is correct on its own,
 /// push_full and uniform (the same arithmetic, the same shader code) give identical pixels, and
 /// push_compact (the normal matrix computed per vertex on the GPU) agrees within a small tolerance.
@@ -579,6 +867,11 @@ void sceneCases(Rig &rig) {
     context.check(maxDifference(*uniform_image, *uniform_own_image) == 0,
                   rig.gpu.device_name +
                       ": an application range does not change the picture (uniform)");
+
+  // Instancing and the sorted see-through panes, with the standard placement.
+  if (uniform_image)
+    instancingCases(rig, uniform, *uniform_image);
+  panesCases(rig, uniform);
 }
 
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run) {
