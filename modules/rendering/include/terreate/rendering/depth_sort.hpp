@@ -53,9 +53,10 @@ enum class DepthSortOrder : std::uint8_t {
 /// `makeView` checks). `view.projection` and `view.options` are not read.
 ///
 /// Degenerate input is NOT an error and has a defined result: a NaN component of `point` or of
-/// the view matrix gives NaN; an infinite `point` gives +-infinity (or NaN when the infinities
-/// cancel); a result beyond the range of `float` becomes +-infinity. `sortByDepth` places NaN keys
-/// last; check with `std::isnan` when the application wants to drop such an object.
+/// the view matrix gives NaN; an infinite coordinate gives +-infinity, or NaN when it meets a zero
+/// entry of the view matrix row (0 * infinity) or infinities cancel; a result beyond the range of
+/// `float` becomes +-infinity. `sortByDepth` places NaN keys last; check with `std::isnan` when the
+/// application wants to drop such an object.
 [[nodiscard]] auto viewDepth(const View &view, const geometry::Vec3 &point) noexcept -> float;
 
 /// The view-space depth of the CENTRE of `box`, `(min + max) / 2` formed in binary64 (so a box

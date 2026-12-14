@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 
 #include "make_error.hpp"
@@ -14,7 +15,14 @@ namespace {
 auto depthOf(const Mat4 &view, double x, double y, double z) noexcept -> float {
   const double z_view = (static_cast<double>(view[2]) * x) + (static_cast<double>(view[6]) * y) +
                         (static_cast<double>(view[10]) * z) + static_cast<double>(view[14]);
-  return static_cast<float>(-z_view);
+  const double depth = -z_view;
+  // A double beyond the range of float would be undefined to convert: clamp to infinity first.
+  constexpr double largest = static_cast<double>(std::numeric_limits<float>::max());
+  if (depth > largest)
+    return std::numeric_limits<float>::infinity();
+  if (depth < -largest)
+    return -std::numeric_limits<float>::infinity();
+  return static_cast<float>(depth);
 }
 
 auto center(float low, float high) noexcept -> double {

@@ -131,6 +131,8 @@ void testDegenerateDepth() {
   check(std::isnan(viewDepth(view, geometry::Vec3{0.0F, 0.0F, kNaN})), "NaN z gives NaN");
   check(viewDepth(view, geometry::Vec3{0.0F, 0.0F, -kInf}) == kInf, "z = -inf is +inf deep");
   check(viewDepth(view, geometry::Vec3{0.0F, 0.0F, kInf}) == -kInf, "z = +inf is -inf deep");
+  check(std::isnan(viewDepth(view, geometry::Vec3{kInf, 0.0F, 0.0F})),
+        "x = inf meets a zero row entry: NaN (documented)");
   check(std::isnan(viewDepth(view, geometry::Aabb{{kNaN, 0.0F, 0.0F}, {1.0F, 1.0F, 1.0F}})),
         "a NaN corner gives NaN");
   // The sum of the two infinite corners is NaN-free in binary64 only when they differ; the
