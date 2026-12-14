@@ -143,6 +143,17 @@ void emitError(const terreate::DiagnosticSinkView &sink, int code,
   }
 }
 
+// A copy of GLFW's description in `owned`, or a fixed message when the copy cannot
+// be allocated.
+const char *copyDescription(std::string &owned, const char *description) noexcept {
+  try {
+    owned = description == nullptr ? std::string{} : std::string{description};
+    return owned.c_str();
+  } catch (const std::bad_alloc &) {
+    return "GLFW error description unavailable (out of memory)";
+  }
+}
+
 void forwardError(int code, const char *description) noexcept {
   // An error raised while delivering an error reaches the sink once more but
   // is not passed on again; anything nested deeper is dropped. A nested error
@@ -162,12 +173,7 @@ void forwardError(int code, const char *description) noexcept {
   const auto sink = target->sink;
   const auto previous = target->previous_error_callback;
   std::string owned;
-  const char *text = "GLFW error description unavailable (out of memory)";
-  try {
-    owned = description == nullptr ? std::string{} : std::string{description};
-    text = owned.c_str();
-  } catch (const std::bad_alloc &) {
-  }
+  const char *text = copyDescription(owned, description);
   ++delivery_depth;
   emitError(sink, code, text);
   // Keep a callback the application or another GLFW user installed working.
