@@ -12,9 +12,11 @@ add_library(terreate_integration_asset_rendering STATIC
   src/transform.cpp
   src/light.cpp
   src/material.cpp
+  src/world.cpp
   include/terreate/integration/asset_rendering/transform.hpp
   include/terreate/integration/asset_rendering/light.hpp
-  include/terreate/integration/asset_rendering/material.hpp)
+  include/terreate/integration/asset_rendering/material.hpp
+  include/terreate/integration/asset_rendering/world.hpp)
 target_include_directories(terreate_integration_asset_rendering
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

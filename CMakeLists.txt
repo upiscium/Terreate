@@ -2069,7 +2069,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "integration\\.asset_rendering: (assertion=FAIL|.*BLOCKED)")
 
     set(_terreate_asset_rendering_header_sources "")
-    foreach(_terreate_asset_rendering_header IN ITEMS transform light material)
+    foreach(_terreate_asset_rendering_header IN ITEMS transform light material world)
       set(_terreate_asset_rendering_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/asset_rendering_header_check/${_terreate_asset_rendering_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_asset_rendering_header_source}"

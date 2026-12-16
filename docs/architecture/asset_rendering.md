@@ -2,7 +2,7 @@
 
 `Terreate::IntegrationAssetRendering` (`terreate::integration::asset_rendering`) converts Asset's node transforms and
 punctual lights and materials into [Rendering](rendering.md)'s `Transform`, `Mat4`, `Light` and `Material`. Its headers are
-`<terreate/integration/asset_rendering/transform.hpp>`, `light.hpp` and `material.hpp`. It is CPU
+`<terreate/integration/asset_rendering/transform.hpp>`, `light.hpp`, `material.hpp` and `world.hpp`. It is CPU
 only: no Vulkan include, no GPU object, no third-party dependency.
 
 ## Responsibility and non-goals
@@ -11,7 +11,7 @@ Asset describes a loaded model and Rendering holds the values a renderer reads. 
 depends on this Integration, which is the one place that knows both and uses only their public APIs. It converts values;
 it keeps no state and makes no allocation of its own beyond the returned `Result`.
 
-Non-goals: it does **not** walk a `ModelData` node hierarchy and does not compute world matrices. A node's transform is
+Non-goals: it keeps no node hierarchy of its own and has no update step. A node's transform is
 relative to its parent, and the application owns the hierarchy and when it is updated (the library has no hidden update
 step). It reads no mesh (#287), and it touches no GPU. A material is converted by value (`toMaterial`); it does not resolve a texture index to an image or upload anything.
 
@@ -131,15 +131,43 @@ auto light = ar::toLight(model.lights[*node.light], world);
 if (!light) { /* light.error().code() is a RenderingError */ }
 ```
 
-## Possible later helper
+## World matrices of a scene
 
-Computing the world matrices of a `ModelData` hierarchy (a depth-first pass with `geometry::multiply`) is deliberately not
-here; if an application-independent form proves useful it can be a separate helper.
+`worldPlacements(const asset::ModelData &)` (`<terreate/integration/asset_rendering/world.hpp>`) walks ONE scene
+depth-first and returns, for every node that carries a mesh, one `WorldPrimitive` per primitive: the node, the glTF mesh
+(`ModelData::model_meshes`), the primitive (`ModelData::primitives`), the geometry (`ModelData::meshes`), the optional material
+index and the world `geometry::Mat4`. A node that carries a light gives one `WorldLight` (node, light index, world matrix) to
+pass to `toLight(light, world)`; the walk neither converts nor validates lights.
+
+- **Scene.** `default_scene` when set, else `scenes[0]`, else (no scenes) every node that is nobody's child, in index order.
+  `WorldPlacements::scene` says which one was walked. Another scene is another call.
+- **Order.** Pre-order: a node, then its children in `ModelNode::children` order; roots in the scene's order. A mesh's
+  primitives keep the order of `ModelMesh::primitives`.
+- **Accumulation.** `world = geometry::multiply(parent_world, toMat4(node.transform))`, always as a `Mat4`: a matrix node may
+  hold a shear, which a `Transform` composition cannot represent. The roots start from the identity. The result is the plain
+  product (the same arithmetic as `multiply`, so it is reproducible); it is not checked for finiteness or for being affine.
+- **Instancing.** Two nodes with the same mesh give two sets of entries with equal `model_mesh`, `primitive` and `mesh` and
+  different matrices. Nothing is merged or deduplicated.
+- **Explicit stack.** The walk does not recurse, so a deep hierarchy cannot overflow the call stack. It relies on a model that
+  `asset::validate` accepts (single parent, no cycle) but never reads out of range on one that is not: an index that is out of
+  range (`default_scene`, a root, a child, a node's mesh or light, a mesh's primitive, a primitive's mesh or material) gives
+  `ModelDataError::index_out_of_range`, and a node that would be visited twice (a second parent, a cycle reached from a root, a
+  repeated root) gives `ModelDataError::multiple_parents`. A cycle with no parentless node and no scene has no root, so nothing
+  is walked.
+- **Timing.** The application owns when it runs: once after a decode, or again after it changes a node transform. The function
+  reads the model and keeps no state; there is no update schedule, cache or dirty flag.
+
+```cpp
+const auto placed = asset_rendering::worldPlacements(model);   // Result<WorldPlacements>
+for (const auto &draw : placed->primitives) {
+  // draw.world, model.meshes[draw.mesh], draw.material (index into model.materials, or none)
+}
+```
 
 ## Tests
 
 `integration.asset_rendering` (the material conversion: every field, every slot and role, alpha modes, `KHR_texture_transform`, each ignored extension and all together, the errors; exact round trips of the TRS, matrix and node conversions, a hand-computed `T * R * S`,
 every `LightType` with range none and some, the cone limits, every reported error and the order of placement errors, a
-glTF-like node whose rotation gives the expected world direction); there is no golden hash because the conversions are
+glTF-like node whose rotation gives the expected world direction; `worldPlacements`: hand-computed hierarchies with TRS, a sheared matrix node, nesting, an instanced mesh, no scenes, `default_scene`, a 200000-node chain, the order and every error); there is no golden hash because the conversions are
 copies and calls of already pinned Rendering functions. The installed headers and the dependency set are checked in
 `cmake.package_smoke`, and the include rules in the include-boundary self-test.

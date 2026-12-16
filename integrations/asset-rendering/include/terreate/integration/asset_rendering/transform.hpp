@@ -15,8 +15,9 @@ namespace terreate::integration::asset_rendering {
 /// so every conversion here is a member-by-member copy or Rendering's `toMatrix`; nothing is
 /// reordered, rounded or normalised. None of them validates (they are for the per-frame path):
 /// `asset::validate(ModelData)` checks a model once, and `rendering::validate(Transform)` checks a
-/// converted transform. Nothing here walks a node hierarchy: a node's transform is relative to its
-/// parent, and the application owns the hierarchy and when the world matrices are computed.
+/// converted transform. These conversions do not walk a node hierarchy (`worldPlacements` in
+/// world.hpp does): a node's transform is relative to its parent, and the application owns when the
+/// world matrices are computed.
 
 /// The TRS as a `rendering::Transform`, member by member (the bits are identical). Exact.
 [[nodiscard]] auto toTransform(const asset::TrsTransform &trs) noexcept -> rendering::Transform;
