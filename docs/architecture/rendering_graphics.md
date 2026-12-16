@@ -1,4 +1,4 @@
-# Rendering-Graphics Integration: drawing meshes (#287 parts 1 and 2)
+# Rendering-Graphics Integration: drawing meshes (#287 parts 1 and 2) and the PBR preset (#289 part 2)
 
 `Terreate::IntegrationRenderingGraphics` (`terreate::integration::rendering_graphics`) draws a mesh that is already
 on the GPU with [Rendering](rendering.md)'s values (`Transform`, `View`, `DirectionalLight`) through
@@ -16,7 +16,7 @@ renderer; native Vulkan stays available at every step.
 
 | It does | It does not |
 | --- | --- |
-| Two shader presets as offline SPIR-V (`unlit`, `lambert`) | Compile shaders at build or run time; PBR, textures, normal maps (#289) |
+| Three shader presets as offline SPIR-V (`unlit`, `lambert`, and the `pbr` preset of #289, see "The PBR preset") | Compile shaders at build or run time; a scene or material system, load a model, upload a texture implicitly |
 | Describe the descriptor set layout, the push-constant range, the pipeline layout and the pipeline for a mesh | Create a layout, pipeline, pool, set or buffer except `createMeshShaderModule` |
 | Pack the per-draw push constants and the per-frame uniform block from `Transform`/`Mat4`, `View` and `DirectionalLight` | Own a camera, a scene graph, an ECS or a transform hierarchy |
 | Record one mesh, or ONE instanced draw of many copies of it, into the application's own rendering scope | Batch, cull or choose the draw order |
@@ -329,6 +329,173 @@ usage and the layout's binding 1 instead of the instance stream. Not covered by 
 what the descriptor range covers, so `first_instance + instance_count` elements must lie inside the bound range, the same
 rule as today. Nothing of this is implemented.
 
+## The PBR preset (#289 part 2)
+
+`pbr_shaders.hpp` and `pbr_draw.hpp` add a third shader preset: the glTF metallic-roughness material lit by ONE
+directional light and image-based lighting, drawn with the same explicit style as the two presets above (editable
+descriptions, a pipeline the application creates, ONE validated recorder, no owner, no implicit upload). The CPU value
+that describes the material is `rendering::Material` ([Rendering](rendering.md#materials-289-part-1)); this Integration
+packs it into a uniform block (`packPbrMaterial`) and binds textures the application made. It includes no Asset header:
+the textures arrive as Graphics objects (see "Textures from Asset" for the helpers that make them).
+
+### What it does and what it leaves out
+
+| Supported | Not shaded (the Asset-Rendering bridge reports them as ignored) |
+| --- | --- |
+| base colour, metallic, roughness, normal (with scale), occlusion (with strength), emissive (with `emissive_strength`) and their factors | `clearcoat`, `sheen`, `transmission`, `volume`, `ior`, `specular`, `iridescence`, `anisotropy`, `dispersion`, `diffuse_transmission` |
+| `KHR_texture_transform` (offset, rotation, scale) on every slot, `KHR_materials_emissive_strength`, `KHR_materials_unlit` | more than one light, punctual lights other than the directional one, shadows |
+| alpha modes `opaque`, `mask` (discard below the cutoff) and `blend` (the straight-alpha blend preset; sorting stays the application's job) | texture coordinate sets above 0 (the shader reads `TEXCOORD_0`; `packPbrMaterial` refuses a slot that names another set instead of sampling it wrongly) |
+| `double_sided` (no culling and the normal of a back face is flipped), vertex colour (explicit, as for the other presets) | the `push_full` and `push_compact` placements and instancing (see below) |
+
+**Placement.** The preset supports `MeshDataPlacement::uniform` ONLY: the vertex shaders read the per-draw block
+(`MeshDrawUniforms`: model, normal matrix, a base-colour tint) from set 0, binding 1 with a dynamic offset, and the
+push constants stay entirely the application's. `push_full`, `push_compact` and the value 0 are refused with
+`PbrError::unsupported_placement` by `pbrPipelineDescription` and `validatePbrDraw`. Instancing is not offered for the
+preset (no instanced vertex blob, no instance attributes): it does not fall out of the design for free, because the
+shader reads the per-draw block from a uniform buffer.
+
+### Descriptor sets
+
+| set | binding | type | stages | content |
+| --- | --- | --- | --- | --- |
+| 0 | 0 | uniform buffer | vertex, fragment | `PbrFrameUniforms`, 128 bytes: `MeshFrameUniforms` (view-projection, light, ambient) and the camera position |
+| 0 | 1 | dynamic uniform buffer | vertex | `MeshDrawUniforms` (128 bytes per draw) |
+| 1 | 0 | uniform buffer | fragment | `PbrMaterialUniforms`, 320 bytes |
+| 1 | 1 to 5 | combined image sampler | fragment | base colour, metallic-roughness, normal, occlusion, emissive (`PbrSlot` order) |
+| 2 | 0 | uniform buffer | fragment | `PbrIblUniforms`, 208 bytes |
+| 2 | 1 | combined image sampler | fragment | the prefiltered specular cube (an `eCube` view over every mip) |
+| 2 | 2 | combined image sampler | fragment | the BRDF lookup table |
+
+**Edited layouts.** `validatePbrDraw` requires every binding of the three descriptions to be in the layout with the same type and count and at least the same stages; extra bindings and wider stages are accepted (a custom shader may add some). It cannot see whether `layout` is the layout the pipeline was created with.
+
+**The normal map and its transform.** The tangent frame is built from the untransformed `TEXCOORD_0`; a texture transform on the normal slot moves the sampling position only and does not rotate the frame.
+
+Set 0 is the layout of the `uniform` placement of the other presets, unchanged: only the frame buffer is larger because
+the specular term needs the eye (`pbrFrameBufferDescription`; the buffer of a `MeshFrameUniforms` is too small for the
+block). The material set is one per material, the environment set one per environment, the frame set one per frame in
+flight. Everything is data the application edits: `pbrMaterialDescriptorSetLayoutDescription()` and the others return
+plain `graphics::DescriptorSetLayoutDescription` values, `pbrPipelineLayoutDescription` has NO push-constant range of
+its own, and a custom shader may add bindings or sets and keep using the blocks and the writes. The shader data goes in
+uniform blocks (the repository's rule); there are no push constants.
+
+### The blocks (std140)
+
+`PbrMaterialUniforms` (set 1, binding 0), 320 bytes; the offsets are `static_assert`ed and the GPU test reads them back
+through the shader:
+
+| offset | member | content |
+| --- | --- | --- |
+| 0 | `vec4 base_color_factor` | `Material::base_color_factor` |
+| 16 | `vec4 emissive` | `emissive_factor * emissive_strength` (rgb, so it can exceed 1) |
+| 32 | `vec4 factors` | metallic, roughness, normal scale, occlusion strength |
+| 48 | `vec4 alpha` | x: `alpha_cutoff` |
+| 64 | `uvec4 modes` | alpha mode (1, 2, 3), `double_sided`, `unlit`: information for a custom shader; the preset reads the specialization constants |
+| 80 + 48 i | `Slot slots[5]` | `uvec4 info` (x: has a texture, y: texcoord set), `vec4 row0`, `vec4 row1` |
+
+A slot's texture transform is the 2x3 matrix `M = T(offset) R(rotation) S(scale)` of `KHR_texture_transform` (the
+rotation is counter-clockwise about the origin, as `rendering::TextureTransform` defines it): `row0 = (cos r * sx, -sin r
+* sy, tx)`, `row1 = (sin r * sx, cos r * sy, ty)`, and the shader samples at `(row0 . (u, v, 1), row1 . (u, v, 1))`. The
+"has a texture" flags are in this block and not in specialization constants on purpose: a material that has or lacks a
+texture needs no other pipeline (the default texture a slot without one is bound to is correct to sample anyway, and the
+flag lets the shader skip the fetch and the tangent frame), so the number of pipelines is the number of `PbrVariant`s,
+not 2^5 times that.
+
+`PbrIblUniforms` (set 2, binding 0), 208 bytes: `vec4 sh[9]` at 0 (the cosine-convolved irradiance `E(n)`, the layout of
+`asset_graphics::GpuSh9`), the three rows of `IblData::rotation` at 144, 160, 176 (`d_env = R * d_world`), and at 192
+`vec4 params`: x the intensity, y the number of specular mips. `PbrFrameUniforms` is `MeshFrameUniforms` (0 to 112) and
+`vec4 camera_position` at 112.
+
+### Specialization constants and variants
+
+One fragment blob and four vertex blobs (the colour at location 3 and the tangent at location 4 each switch an input
+declaration, and a vertex input the pipeline does not provide has no defined value, which a specialization constant cannot
+fix: this is the one place where the preset has more than one blob per stage). The fragment shader's variants are
+specialization constants, set in `GraphicsPipelineDescription::fragment_specialization` by `pbrSpecialization` (editable
+data):
+
+| id | name | meaning |
+| --- | --- | --- |
+| 0 | `ALPHA_MODE` | 1 opaque (alpha written as 1), 2 mask (discard below the cutoff, alpha 1), 3 blend (alpha written as it is) |
+| 1 | `DOUBLE_SIDED` | flip the normal and the tangent frame of a back face (the pipeline description also removes culling) |
+| 2 | `UNLIT` | write base colour times vertex colour, no lighting, no emission |
+| 3 | `HAS_TANGENT` | the normal map's tangent frame comes from the vertex tangent; otherwise from screen-space derivatives |
+
+`PbrVariant` (`pbrVariantOf(material, tangent, vertex_color)`) is these four plus the vertex colour. **Unlit** is an
+in-shader branch on a constant, not the existing unlit preset: an unlit glTF material still samples its base colour
+texture, which the unlit preset does not. A pipeline is needed per distinct variant, vertex layout and attachment
+format; whether a material fits the pipeline's variant is the application's to keep (`recordPbrDraw` cannot see it).
+The generated SPIR-V is SPIR-V 1.5 (`glslangValidator --target-env vulkan1.2`) for the fragment shader: with `vulkan1.3`
+glslang turns `discard` into `OpDemoteToHelperInvocation`, which needs a device feature, and the alpha mask must not ask the
+application to enable one. The vertex blobs stay at 1.3. `pbr.vert`/`pbr.frag` are in the same script and drift check
+as the other presets: `shaders/make_mesh_spirv.sh` writes `src/pbr_spirv.cpp` too and
+`integration.rendering_graphics.mesh_shader_drift` compares the GLSL hashes of both files.
+
+### The shading model
+
+All colours are linear. With `base` = factor x texture x vertex colour x the per-draw tint, `metallic` m and perceptual
+`roughness` r (each factor times its texture channel: roughness from green, metallic from blue; r is clamped to 0.045..1),
+`alpha_g = r^2`, `a2 = alpha_g^2`, `F0 = mix(0.04, base.rgb, m)` and `diffuse_color = base.rgb (1 - m)`:
+
+- **Specular BRDF** (one directional light): GGX distribution `D = a2 / (pi ((n.h)^2 (a2 - 1) + 1)^2)`, Smith joint
+  masking-shadowing for GGX in its height-correlated form divided by `4 (n.l)(n.v)`, `Vis = 0.5 / (n.l sqrt((n.v)^2 (1 -
+  a2) + a2) + n.v sqrt((n.l)^2 (1 - a2) + a2))`, and Schlick's Fresnel `F = F0 + (1 - F0)(1 - v.h)^5`.
+- **Diffuse**: Lambert, `diffuse_color / pi`, times `(1 - F)` so the two terms do not add up to more than the light.
+- **The light**: `L_o = (diffuse + D Vis F) * light_color * intensity * max(n.l, 0)`. Unlike the lambert preset this is a
+  physical BRDF: `intensity` is an illuminance (lux) and the `1/pi` is in the diffuse term.
+- **IBL** (the split sum of [Image-based lighting on the GPU](asset_graphics_ibl.md)): `w = F0 A + B` with `(A, B)` from
+  the BRDF table sampled at `(n.v, r)`; the diffuse term is `(1 - w) diffuse_color / pi E(R n)` with `E` the SH9
+  irradiance (negative values clamped to 0), the specular term is `w` times the prefiltered cube sampled at
+  `R reflect(-v, n)` with LOD `r (mip_count - 1)`; both are multiplied by `IblData::intensity` and by the occlusion
+  `1 + strength (o - 1)` (`o` the texture's red channel).
+- **Ambient and emission**: the frame's constant ambient colour lights `diffuse_color` (also occluded), and the emission
+  `emissive_factor * strength * texture` is added unlit. The occlusion does not touch the direct light or the emission,
+  as in glTF.
+- **Normal map**: the tangent-space normal `2 t - 1` with xy times `normal_scale`, in the frame `(T, B, N)` where `B`
+  points towards DECREASING v (green is up in the image; the asset primitives' tangents follow this). The tangent frame is
+  the vertex tangent with its sign, or, without a tangent, derived from the screen-space derivatives of the position and
+  the texture coordinate (solved for dp/du and dp/dv, so it holds with Vulkan's y-down window axes).
+
+The CPU reimplementation of this model in `integration.rendering_graphics.pbr_draw` is the executable form of the
+formulas.
+
+### Textures from Asset
+
+The Asset-Graphics Integration has the helpers that make the Graphics objects the preset binds
+(`<terreate/integration/asset_graphics/texture_upload.hpp>`, see [Asset-Graphics](asset_graphics.md)): `TextureRole`,
+`withTextureRole` (the ROLE wins over `ImageData::interpretation`: an sRGB-decoded PNG used as a metallic-roughness texture
+becomes a UNORM image), `textureFormat` and `samplerDescription(asset::SamplerData)`. Walking a `ModelData` (materials,
+textures, images, samplers) to build `rendering::Material`s, textures and descriptor sets is NOT a library function:
+`examples/pbr` shows the assembly, and `resolvePbrTextures` maps a material's slot indices through the application's
+texture table (and fills the empty slots with the defaults).
+
+**Default textures.** A slot without a texture is bound to a 1x1 default so the set stays complete: white for the base
+colour, metallic-roughness and occlusion, the flat normal `(0.5, 0.5, 1)` (`(128, 128, 255)` in 8 bits) and black for
+the emissive. `createPbrDefaultTextures` creates the images, views and one sampler (no data);
+`preparePbrDefaultTextureUpload` fills a staging buffer; `recordPbrDefaultTextureUpload` records the barriers and the
+copy into the application's command buffer, which the application submits and whose staging it retires: nothing is
+uploaded implicitly. The texels are inspectable (`pbrDefaultTexel`) and any binding can be replaced.
+
+### Drawing
+
+`recordPbrDraw(device, command, scope, PbrDrawParams)` records `graphics::recordBindPipeline`, ONE
+`recordBindDescriptorSets` for sets 0, 1 and 2 (with the dynamic offset of the per-draw slot), the vertex buffer, and the
+indexed or plain draw: no push constants, no rendering scope, no barrier, no submit. `validatePbrDraw` first (no device):
+the placement, null sets, everything `validateMeshDraw` checks for set 0 and the mesh, the layout's sets 1 and 2
+(`PbrError::layout_mismatch`) and that the pipeline's fragment stage carries the preset's specialization constants
+(`PbrError::pipeline_mismatch`). Graphics' own `recordBindDescriptorSets` additionally refuses a set that was not
+allocated from the layout at its number.
+
+### Tests
+
+`integration.rendering_graphics.pbr_shaders` (CPU: blobs, golden hashes, blocks byte by byte, specialization data, the
+descriptions and their errors), `integration.rendering_graphics.pbr_draw` (GPU: the shader against the CPU reimplementation
+at the middle pixel of a flat quad under a UNIFORM environment, which makes the IBL analytic: a dielectric and a metal under
+one light, roughness 0 and 1 with the environment alone, a normal map from a vertex tangent and from derivatives, emissive,
+occlusion, alpha mask and blend, the texture-transform offset and scale, a double-sided quad seen from behind and its
+single-sided culled twin; and the validation errors with real objects), `example.pbr_scene` (the sphere grid drawn offscreen).
+The GPU tests run on every usable device, with the validation layer required and silent, and report SKIP, never PASS,
+without one.
+
 ## Ownership, lifetime and threading
 
 The recorder borrows every pointer in `MeshDrawParams` for the call only; the resources must outlive the GPU work. It
@@ -368,6 +535,6 @@ without a usable device. The window path (`example.mesh`) needs a window system 
 ## What is not covered
 
 Batching (grouping draws into instanced draws is the application's job), a storage-buffer instance source (designed for, see "Future: storage-buffer instances", not implemented), a per-instance CPU normal matrix, per-instance material data beyond the base colour, sorting of the copies inside one instanced draw, indirect draws (#357) and bindless (Graphics has neither),
-textures, normal maps and PBR (#289), more than one light, shadows, skinning and morph targets, a `MeshDrawInfo` with
+the PBR preset beyond its documented scope (see "The PBR preset": the extensions it does not shade, texture coordinate sets above 0, other placements and instancing, punctual lights other than one directional light), more than one light, shadows, skinning and morph targets, a `MeshDrawInfo` with
 more than one vertex binding, and point lists. (A mesh of 16-bit indices with an odd index count uploads since #567: the
 index buffer is padded to a multiple of 4 bytes.)

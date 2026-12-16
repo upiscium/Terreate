@@ -105,7 +105,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material)|rendering_graphics/(mesh_shaders|mesh_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -354,6 +354,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/image_upload_convenience.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics image_upload_convenience header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/texture_upload.hpp")
+      message(FATAL_ERROR "${name} install is missing the public Asset-Graphics texture_upload header")
+    endif()
     if(NOT EXISTS "${_prefix}/include/terreate/integration/asset_graphics/compressed_image_upload.hpp")
       message(FATAL_ERROR "${name} install is missing the public Asset-Graphics compressed_image_upload header")
     endif()
@@ -384,7 +387,7 @@ function(terreate_package_configure_and_install name platform graphics)
     message(FATAL_ERROR "${name} install has Asset-Rendering headers without both dependencies")
   endif()
   if(_rendering AND graphics)
-    foreach(_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw)
+    foreach(_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw pbr_shaders pbr_draw)
       if(NOT EXISTS "${_prefix}/include/terreate/integration/rendering_graphics/${_rendering_graphics_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Rendering-Graphics ${_rendering_graphics_header} header")
       endif()
@@ -2913,6 +2916,7 @@ set(_asset_graphics_source [=[
 #include <terreate/integration/asset_graphics/mesh_upload.hpp>
 #include <terreate/integration/asset_graphics/mesh_upload_convenience.hpp>
 #include <terreate/integration/asset_graphics/image_upload_convenience.hpp>
+#include <terreate/integration/asset_graphics/texture_upload.hpp>
 #include <terreate/integration/asset_graphics/shaped_placement.hpp>
 
 #include <terreate/asset/primitives.hpp>
@@ -3265,6 +3269,8 @@ terreate_build_consumer(asset_rendering_runtime "${all_components_PREFIX}"
 set(_rendering_graphics_compile_source [=[
 #include <terreate/integration/rendering_graphics/mesh_draw.hpp>
 #include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+#include <terreate/integration/rendering_graphics/pbr_draw.hpp>
+#include <terreate/integration/rendering_graphics/pbr_shaders.hpp>
 
 #include <array>
 #include <cstdio>
@@ -3281,6 +3287,13 @@ static_assert(sizeof(rg::MeshPushConstants) == 128);
 static_assert(sizeof(rg::MeshFrameUniforms) == 112);
 static_assert(std::is_trivially_copyable_v<rg::MeshPushConstants>);
 static_assert(std::is_trivially_copyable_v<rg::MeshFrameUniforms>);
+static_assert(sizeof(rg::PbrFrameUniforms) == 128);
+static_assert(sizeof(rg::PbrMaterialUniforms) == 320);
+static_assert(sizeof(rg::PbrIblUniforms) == 208);
+static_assert(std::is_same_v<decltype(rg::packPbrMaterial(std::declval<const terreate::rendering::Material &>())),
+                             terreate::Result<rg::PbrMaterialUniforms>>);
+static_assert(std::is_same_v<decltype(rg::validatePbrDraw(std::declval<const rg::PbrDrawParams &>())),
+                             terreate::Result<void>>);
 static_assert(std::is_same_v<
     decltype(rg::meshPushConstants(std::declval<const terreate::geometry::Mat4 &>(),
                                    std::declval<const std::array<float, 4> &>())),
@@ -3306,6 +3319,7 @@ terreate_build_consumer(rendering_graphics_compile "${all_components_PREFIX}"
 set(_rendering_graphics_source [=[
 #include <terreate/integration/rendering_graphics/mesh_draw.hpp>
 #include <terreate/integration/rendering_graphics/mesh_shaders.hpp>
+#include <terreate/integration/rendering_graphics/pbr_shaders.hpp>
 
 #include <cstdio>
 
@@ -3317,6 +3331,10 @@ int main() {
   if (words.empty() || words.front() != 0x07230203U) return 3;
   const auto push = rg::meshPushConstants(terreate::geometry::identity(), {1.0F, 1.0F, 1.0F, 1.0F});
   if (!push) return 4;
+  const auto pbr_words = rg::pbrShaderSpirv(rg::PbrShader::fragment_pbr);
+  if (pbr_words.empty() || pbr_words.front() != 0x07230203U) return 5;
+  const auto material = rg::packPbrMaterial(terreate::rendering::defaultMaterial());
+  if (!material || material->factors[0] != 1.0F) return 6;
   std::puts("package.rendering_graphics: mesh=PASS");
   return 0;
 }

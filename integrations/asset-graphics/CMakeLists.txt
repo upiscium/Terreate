@@ -12,6 +12,7 @@ add_library(terreate_integration_asset_graphics STATIC
   src/upload_submit_hook.cpp
   src/mesh_upload.cpp
   src/image_upload.cpp
+  src/texture_upload.cpp
   src/compressed_image_upload.cpp
   src/compressed_image_upload_convenience.cpp
   src/mesh_upload_convenience.cpp
@@ -27,6 +28,7 @@ add_library(terreate_integration_asset_graphics STATIC
   include/terreate/integration/asset_graphics/upload_submit_hook.hpp
   include/terreate/integration/asset_graphics/mesh_upload.hpp
   include/terreate/integration/asset_graphics/image_upload.hpp
+  include/terreate/integration/asset_graphics/texture_upload.hpp
   include/terreate/integration/asset_graphics/compressed_image_upload.hpp
   include/terreate/integration/asset_graphics/compressed_image_upload_convenience.hpp
   include/terreate/integration/asset_graphics/mesh_upload_convenience.hpp
