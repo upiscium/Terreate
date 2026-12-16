@@ -18,8 +18,9 @@
 //   - one KHR_lights_punctual directional light on a node.
 //   - nothing the viewer reports: no unsupported feature, no ignored extension, no refusal.
 // `craftedGlb` is a smaller model that makes the viewer report: a camera node (unsupported), a
-// KHR_materials_clearcoat material (ignored), a mesh without NORMAL and a mesh without TEXCOORD_0
-// (both refused), and one box that is drawn.
+// KHR_materials_clearcoat material (ignored), a mesh without NORMAL (refused), a mesh without
+// TEXCOORD_0 (drawn with zero UVs, reported) and one box that is drawn as it is. `ormDocument` and
+// `mirroredDocument` are for the texture-sharing and mirrored-matrix tests.
 #ifndef TERREATE_EXAMPLES_GLTF_GLTF_BUILDER_HPP
 #define TERREATE_EXAMPLES_GLTF_GLTF_BUILDER_HPP
 
@@ -443,8 +444,8 @@ inline constexpr std::array<float, 2> glass_size{1.6F, 1.0F};
 // ---- The crafted model, for the reporting
 // --------------------------------------------------------
 
-/// Indices in `craftedGlb`: three nodes with a mesh (0 drawn, 1 no NORMAL, 2 no TEXCOORD_0) and a
-/// camera node (3).
+/// Indices in `craftedGlb`: three nodes with a mesh (0 drawn, 1 no NORMAL refused, 2 no TEXCOORD_0
+/// zero UVs) and a camera node (3).
 namespace crafted {
 inline constexpr std::size_t drawn_node = 0, no_normal_node = 1, no_uv_node = 2, camera_node = 3;
 inline constexpr std::size_t clearcoat_material = 0;
@@ -457,10 +458,9 @@ inline constexpr std::size_t clearcoat_material = 0;
       R"({"name":"coated","pbrMetallicRoughness":{"baseColorFactor":[0.8,0.2,0.2,1],"metallicFactor":0,"roughnessFactor":0.6},"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.5}}})"};
   const auto cube = must(asset::box({1.0F, 1.0F, 1.0F}));
   const auto sphere = must(asset::uvSphere({.radius = 0.5F, .segments = 16, .rings = 8}));
-  const auto floor = must(asset::plane({2.0F, 2.0F, 1, 1}));
   doc.addMesh("drawn", doc.addGeometry(cube, true, true), 0);
   doc.addMesh("no_normal", doc.addGeometry(sphere, false, true), 0);
-  doc.addMesh("no_uv", doc.addGeometry(floor, true, false), 0);
+  doc.addMesh("no_uv", doc.addGeometry(cube, true, false), 0);
   doc.cameras.push_back(
       R"({"type":"perspective","perspective":{"yfov":0.7,"znear":0.1,"aspectRatio":1.5}})");
   doc.nodes = {R"({"name":"drawn","mesh":0})",
@@ -472,6 +472,81 @@ inline constexpr std::size_t clearcoat_material = 0;
 }
 
 [[nodiscard]] inline auto craftedGlb() -> Bytes { return craftedDocument().glb(); }
+
+// ---- Crafted: one image for two roles
+// ------------------------------------------------------------
+
+/// Two boxes (`A` at x = -1, `B` at x = +1) with the same ORM-style image (R occlusion = 0 so the
+/// ambient light is fully occluded, G roughness = 1, B metallic = 0). `A`'s material uses it as
+/// occlusion AND metallic-roughness (both linear: ONE upload, two slots); `B`'s only as
+/// metallic-roughness, so `B` differs from `A` by the occlusion alone. With `mixed` the image is
+/// also `A`'s and `B`'s base colour (sRGB), which needs a second upload (another format).
+namespace orm {
+inline constexpr std::size_t box_a = 0, box_b = 1;
+inline constexpr std::array<float, 3> a_center{-1.0F, 0.0F, 0.0F};
+inline constexpr std::array<float, 3> b_center{1.0F, 0.0F, 0.0F};
+} // namespace orm
+
+[[nodiscard]] inline auto ormDocument(bool mixed) -> Document {
+  Document doc;
+  doc.samplers.push_back(R"({"magFilter":9728,"minFilter":9728})");
+  const std::vector<std::uint8_t> solid = checkerPixels(4, 1, {0, 255, 0, 255}, {0, 255, 0, 255});
+  doc.addTexture(encodePng(solid, 4, 4), 0);
+  const std::string base = mixed ? R"("baseColorTexture":{"index":0},)" : "";
+  doc.materials = {
+      R"({"name":"orm_a","occlusionTexture":{"index":0,"strength":1},"pbrMetallicRoughness":{)" +
+          base +
+          R"("baseColorFactor":[0.8,0.8,0.8,1],"metallicFactor":1,"roughnessFactor":1,"metallicRoughnessTexture":{"index":0}}})",
+      R"({"name":"mr_b","pbrMetallicRoughness":{)" + base +
+          R"("baseColorFactor":[0.8,0.8,0.8,1],"metallicFactor":1,"roughnessFactor":1,"metallicRoughnessTexture":{"index":0}}})"};
+  const auto cube = must(asset::box({1.0F, 1.0F, 1.0F}));
+  const std::string geometry = doc.addGeometry(cube, true, true);
+  doc.addMesh("a", geometry, 0);
+  doc.addMesh("b", geometry, 1);
+  doc.nodes = {R"({"name":"a","translation":[-1,0,0],"mesh":0})",
+               R"({"name":"b","translation":[1,0,0],"mesh":1})"};
+  doc.scene_nodes = "0,1";
+  return doc;
+}
+
+[[nodiscard]] inline auto ormGlb(bool mixed) -> Bytes { return ormDocument(mixed).glb(); }
+
+// ---- Crafted: mirrored nodes
+// -----------------------------------------------------------------------
+
+/// Boxes turned 30 degrees about Y, each in an unmirrored node and in a node whose scale is (-1, 1,
+/// 1): a box is symmetric under that mirror, so both put the SAME shape in the world, and glTF says
+/// the winding of the mirrored one is reversed. Pairs (plain, mirrored): single sided at x = -3 and
+/// -1, double sided at x = 1 and 3. Rough dielectric, so the lighting hardly depends on the place.
+namespace mirrored {
+inline constexpr std::size_t single_plain = 0, single_mirrored = 1, double_plain = 2,
+                             double_mirrored = 3;
+inline constexpr std::array<std::array<float, 3>, 4> centers{
+    std::array<float, 3>{-3.0F, 0.0F, 0.0F}, std::array<float, 3>{-1.0F, 0.0F, 0.0F},
+    std::array<float, 3>{1.0F, 0.0F, 0.0F}, std::array<float, 3>{3.0F, 0.0F, 0.0F}};
+} // namespace mirrored
+
+[[nodiscard]] inline auto mirroredDocument() -> Document {
+  Document doc;
+  doc.materials = {
+      R"({"name":"single","pbrMetallicRoughness":{"baseColorFactor":[0.8,0.3,0.2,1],"metallicFactor":0,"roughnessFactor":1}})",
+      R"({"name":"double","doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.8,0.3,0.2,1],"metallicFactor":0,"roughnessFactor":1}})"};
+  const auto cube = must(asset::box({1.0F, 1.0F, 1.0F}));
+  const std::string geometry = doc.addGeometry(cube, true, true);
+  doc.addMesh("single", geometry, 0);
+  doc.addMesh("double", geometry, 1);
+  const std::string turn = R"("rotation":[0,0.2588190,0,0.9659258])";
+  doc.nodes = {R"({"name":"single_plain",)" + turn + R"(,"translation":[-3,0,0],"mesh":0})",
+               R"({"name":"single_mirrored",)" + turn +
+                   R"(,"translation":[-1,0,0],"scale":[-1,1,1],"mesh":0})",
+               R"({"name":"double_plain",)" + turn + R"(,"translation":[1,0,0],"mesh":1})",
+               R"({"name":"double_mirrored",)" + turn +
+                   R"(,"translation":[3,0,0],"scale":[-1,1,1],"mesh":1})"};
+  doc.scene_nodes = "0,1,2,3";
+  return doc;
+}
+
+[[nodiscard]] inline auto mirroredGlb() -> Bytes { return mirroredDocument().glb(); }
 
 } // namespace gltf_example
 

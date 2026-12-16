@@ -54,21 +54,34 @@ hand-written JSON; the `makeGlb` pattern of `tests/test_adapter_asset_gltf_cgltf
    CPU with `buildIblData`, uploaded like `examples/pbr`). Order: opaque and mask front to back, blend back to front
    (`rendering::viewDepth` and `sortByDepth` on the centre of each draw's world bounds).
 
-### What it refuses (and says so)
+### What it refuses, changes (and says so)
 
-A primitive is **not drawn**, with the reason printed, when its mesh has no `NORMAL` (flat normals are not generated),
-no `TEXCOORD_0` (the PBR preset reads it), or a topology that is not a triangle list or strip (lines, points, fans).
-Also reported: a texture slot whose texture is KTX2-only or uses texcoord set 1 or higher (the PBR preset reads set 0), a
-texture used for two roles (uploaded once, for the first), a light that is not the first directional one, a world
-matrix that is singular. Not shaded at all: animations, skins, morph targets, cameras (the decoder lists them),
-and the material extensions above.
+A primitive is **not drawn**, with the reason printed, when its mesh has no `NORMAL` (flat normals are not generated) or a
+topology that is not a triangle list or strip (lines, points, fans). A mesh with no `TEXCOORD_0` IS drawn, because the
+PBR preset reads it: the example gives its own copy of the mesh a **zero UV stream**, so every texture of that
+material samples its first texel (a textured material shows one colour); the printed report names each such primitive
+(and `--strict` counts it). Also reported: a texture slot whose texture is KTX2-only or uses texcoord set 1 or higher (the
+PBR preset reads set 0), a light that is not the first directional one, a world matrix that is singular. Not shaded at all:
+animations, skins, morph targets, cameras (the decoder lists them), and the material extensions above.
+
+### Texture uploads and mirrored nodes
+
+- **One image, two roles.** Uploads are shared by (image, sampler, format class): an ORM image used as occlusion AND as
+  metallic-roughness (both linear, UNORM) is ONE GPU texture and both slots are bound to it. Normal maps and linear data are
+  both UNORM. The same image as sRGB base colour and as linear data needs two uploads (two formats): the second is a table
+  entry after `ModelData::textures`, the slots are rewritten to name it, and the report lists what was shared or made twice
+  (information; `--strict` does not count it, but the decoder itself warns about such an image, and that warning counts).
+- **Mirrored nodes.** A world matrix with a negative determinant (a negative scale) reverses the winding, as glTF says: such
+  draws use a pipeline with the opposite front face (the front face is part of the pipeline, not dynamic), one more pipeline
+  per variant that has a mirrored draw. `rendering::normalMatrix` is the inverse transpose, which handles the mirroring, and
+  the shader's double sided flip follows `gl_FrontFacing`, so the lighting stays right.
 
 ## Tests
 
 | CTest | What it checks | Runs in the gate |
 | --- | --- | --- |
-| `example.gltf_plan` (`tests/test_example_gltf_plan.cpp`) | CPU only: the PNG encoder, the generated model decoded with nothing reported, the world place of every node computed by hand, the camera framing, the reporting on a crafted model (a camera node, a clearcoat material, a mesh without NORMAL, one without TEXCOORD_0), dropped texture slots, the file route (`.glb`; `.gltf` + `.bin` through the resolver; `..`, absolute, URL and missing references refused) | yes |
-| `example.gltf_scene` (`tests/test_example_gltf_scene.cpp`) | offscreen 640 x 480 with depth on every device (the validation layer must stay silent): each sphere drawn where the hierarchy puts it (TRS chain, matrix node, instancing), textured against untextured, the alpha mask, the blend ordering against the blend equation, the draw order, the pipeline count, and the crafted model drawing only its box. SKIP, never PASS, without a device | yes (SKIP without a device) |
+| `example.gltf_plan` (`tests/test_example_gltf_plan.cpp`) | CPU only: the PNG encoder, the generated model decoded with nothing reported, the world place of every node computed by hand, the camera framing, the reporting on a crafted model (a camera node, a clearcoat material, a mesh without NORMAL refused, one without TEXCOORD_0 drawn with zero UVs), shared and duplicated texture uploads (ORM image; one image in two formats), mirrored nodes flagged, dropped texture slots, the file route (`.glb`; `.gltf` + `.bin` through the resolver; `..`, absolute, URL and missing references refused) | yes |
+| `example.gltf_scene` (`tests/test_example_gltf_scene.cpp`) | offscreen 640 x 480 with depth on every device (the validation layer must stay silent): each sphere drawn where the hierarchy puts it (TRS chain, matrix node, instancing), textured against untextured, the alpha mask, the blend ordering against the blend equation, the draw order, the pipeline count, the crafted model (box and zero-UV mesh drawn, the mesh without NORMAL not), the ORM model (one upload; occlusion darkens one box against its twin without it; two uploads in the mixed-format case) and the mirrored model (mirrored boxes, single and double sided, look like their unmirrored twins: 4 pipelines). SKIP, never PASS, without a device | yes (SKIP without a device) |
 | `example.gltf`, `example.gltf_strict` | the window, resize and validation, as `example.pbr`; `--strict` on the generated model | SKIP without a window system |
 
 `TERREATE_GLTF_DUMP=<prefix>` makes `example.gltf_scene` write the pictures as `<prefix>-<model>.png`.

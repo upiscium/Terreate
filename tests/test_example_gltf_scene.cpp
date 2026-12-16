@@ -644,13 +644,14 @@ void checkCrafted(const Image &image, const ge::Scene &scene, const rendering::V
                   const std::string &device) {
   const Mat4 vp = rendering::viewProjection(view);
   checkCorners(image, device);
-  context.check(scene.plan().draws.size() == 1, device + ": only the box is drawn");
+  context.check(scene.plan().draws.size() == 2,
+                device + ": the box and the mesh without TEXCOORD_0 are drawn");
   context.check(scene.pipelineCount() == 1, device + ": one pipeline");
   const auto centre = project(vp, {0.0F, 0.0F, 0.0F});
   if (!centre) {
     context.check(false, device + ": the box is in front of the camera");
   } else {
-    const auto pixels = pixelsIn(image, Disc{centre->x, centre->y, 20.0F}, 1.0F);
+    const auto pixels = pixelsIn(image, Disc{centre->x, centre->y, 6.0F}, 1.0F);
     context.check(std::ranges::count_if(pixels, isClear) == 0 && !anyNan(pixels),
                   device + ": the drawn box is there");
     // The clearcoat material is shaded as a plain dielectric (the extension is ignored): the red
@@ -664,13 +665,106 @@ void checkCrafted(const Image &image, const ge::Scene &scene, const rendering::V
     context.check(r > 1.5F * g,
                   device + ": the box is red (the base colour of the coated material)");
   }
-  // The refused meshes are nowhere in the picture: the scene's framing (the bounds of the box
-  // alone) puts the places of the refused meshes outside or on the clear colour.
-  for (const std::size_t node : {ge::crafted::no_normal_node, ge::crafted::no_uv_node}) {
-    const float x = node == ge::crafted::no_normal_node ? 2.0F : -2.0F;
-    if (const auto p = project(vp, {x, 0.0F, 0.0F});
-        p && p->x >= 0 && p->x < width && p->y >= 0 && p->y < height) {
-      context.check(isClear(at(image, p->x, p->y)), device + ": a refused mesh is not drawn");
+  // The mesh without TEXCOORD_0 (zero UVs) is drawn at x = -2, red like the box.
+  if (const auto uv = project(vp, {-2.0F, 0.0F, 0.0F})) {
+    const auto pixels = pixelsIn(image, Disc{uv->x, uv->y, 6.0F}, 1.0F);
+    float r = 0.0F;
+    float g = 0.0F;
+    for (const Rgba &p : pixels) {
+      r += p[0];
+      g += p[1];
+    }
+    context.check(!pixels.empty() && std::ranges::count_if(pixels, isClear) == 0 && r > 1.5F * g,
+                  device + ": the mesh without TEXCOORD_0 is drawn (zero UVs)");
+  }
+  // The mesh without NORMAL (x = +2) is not drawn: its place is the clear colour (when in frame).
+  if (const auto p = project(vp, {2.0F, 0.0F, 0.0F});
+      p && p->x >= 0 && p->x < width && p->y >= 0 && p->y < height) {
+    context.check(isClear(at(image, p->x, p->y)),
+                  device + ": the mesh without NORMAL is not drawn");
+  }
+}
+
+/// The mean colour of a small patch around the pixel of a world point.
+std::optional<Rgba> patchMean(const Image &image, const Mat4 &vp, const std::array<float, 3> &point,
+                              float radius) {
+  const auto p = project(vp, {point[0], point[1], point[2]});
+  if (!p)
+    return std::nullopt;
+  const auto pixels = pixelsIn(image, Disc{p->x, p->y, radius}, 1.0F);
+  if (pixels.empty() || std::ranges::any_of(pixels, isClear) || anyNan(pixels))
+    return std::nullopt;
+  Rgba sum{};
+  for (const Rgba &q : pixels)
+    for (std::size_t k = 0; k < 4; ++k)
+      sum[k] += q[k];
+  const float n = static_cast<float>(pixels.size());
+  return Rgba{sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n};
+}
+
+void checkOrm(const Image &image, const ge::Scene &scene, const rendering::View &view,
+              const std::string &device, bool mixed) {
+  const Mat4 vp = rendering::viewProjection(view);
+  checkCorners(image, device);
+  // One image for occlusion and metallic-roughness: ONE GPU texture (two with the sRGB colour).
+  context.check(scene.textureUploadCount() == (mixed ? 2U : 1U),
+                device + ": texture uploads " + std::to_string(scene.textureUploadCount()));
+  // Both boxes differ by the occlusion only (R = 0 of the shared image: the ambient light is
+  // occluded). If the occlusion slot were replaced by the white default texture, A and B would
+  // match.
+  const auto a = patchMean(image, vp, {-1.0F, 0.0F, 0.5F}, 8.0F);
+  const auto b = patchMean(image, vp, {1.0F, 0.0F, 0.5F}, 8.0F);
+  if (!a || !b) {
+    context.check(false, device + ": both boxes are drawn");
+    return;
+  }
+  const float brightness_a = brightness(*a);
+  const float brightness_b = brightness(*b);
+  std::printf("%s: measure device=%s orm mixed=%d occluded=%g unoccluded=%g\n", test_name,
+              device.c_str(), mixed ? 1 : 0, static_cast<double>(brightness_a),
+              static_cast<double>(brightness_b));
+  context.check(brightness_a < 0.8F * brightness_b, device + ": the occlusion darkens box A (" +
+                                                        std::to_string(brightness_a) + " against " +
+                                                        std::to_string(brightness_b) + ")");
+}
+
+void checkMirrored(const Image &image, const ge::Scene &scene, const rendering::View &view,
+                   const std::string &device) {
+  const Mat4 vp = rendering::viewProjection(view);
+  checkCorners(image, device);
+  // Single and double sided, mirrored and not: four pipelines (variant x front face).
+  context.check(scene.pipelineCount() == 4,
+                device + ": mirrored model pipelines " + std::to_string(scene.pipelineCount()));
+  std::size_t mirrored_draws = 0;
+  for (const ge::Draw &draw : scene.plan().draws)
+    mirrored_draws += draw.mirrored ? 1U : 0U;
+  context.check(mirrored_draws == 2, device + ": two mirrored draws");
+  // A mirrored node and a plain node put the same box in the world (a box is symmetric under the
+  // mirror), so they must look alike: the same colours within a tolerance for the place (the view
+  // direction differs a little). A wrong winding culls the wrong faces (single sided) and a wrong
+  // front face flips the normals of a double sided material: both change the colours a lot.
+  const std::array<std::pair<std::size_t, std::size_t>, 2> pairs{
+      std::pair<std::size_t, std::size_t>{ge::mirrored::single_plain,
+                                          ge::mirrored::single_mirrored},
+      {ge::mirrored::double_plain, ge::mirrored::double_mirrored}};
+  for (const auto &[plain, mirror] : pairs) {
+    // The middle of the face that looks towards +Z (turned 30 degrees about Y: its centre is
+    // 0.5 along (sin 30, 0, cos 30) from the box centre), where the colour is uniform.
+    const auto face = [](const std::array<float, 3> &c) {
+      return std::array<float, 3>{c[0] + 0.25F, c[1], c[2] + 0.4330127F};
+    };
+    const auto p = patchMean(image, vp, face(ge::mirrored::centers[plain]), 8.0F);
+    const auto m = patchMean(image, vp, face(ge::mirrored::centers[mirror]), 8.0F);
+    if (!p || !m) {
+      context.check(false, device + ": both boxes of a pair are drawn");
+      continue;
+    }
+    std::printf("%s: measure device=%s mirrored plain=%s mirrored=%s\n", test_name, device.c_str(),
+                show(*p).c_str(), show(*m).c_str());
+    for (std::size_t k = 0; k < 3; ++k) {
+      context.check(std::abs((*p)[k] - (*m)[k]) <= 0.1F * std::max((*p)[k], 0.05F),
+                    device + ": the mirrored box looks like the plain one, channel " +
+                        std::to_string(k) + " " + show(*p) + " against " + show(*m));
     }
   }
 }
@@ -786,12 +880,32 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run, const terreate::asset
       [](const Image &image, const ge::Scene &scene, const rendering::View &view,
          const std::string &device) { checkCrafted(image, scene, view, device); },
       [](const ge::Plan &p) {
-        return context.check(!p.report.unsupported.empty() && !p.report.ignored.empty() &&
-                                 p.report.refused.size() == 2 && p.draws.size() == 1,
-                             "the crafted model reports unsupported, ignored and two refusals");
+        return context.check(
+            !p.report.unsupported.empty() && !p.report.ignored.empty() &&
+                p.report.refused.size() == 2 && p.draws.size() == 2,
+            "the crafted model reports unsupported, ignored, a refusal and zero UVs");
       });
   if (crafted_outcome != gpu_loop::DeviceOutcome::passed)
     return crafted_outcome;
+  for (const bool mixed : {false, true}) {
+    const auto orm_outcome = drawModel(
+        rig, ge::ormGlb(mixed), mixed ? "orm_mixed" : "orm", data,
+        [mixed](const Image &image, const ge::Scene &scene, const rendering::View &view,
+                const std::string &device) { checkOrm(image, scene, view, device, mixed); },
+        [](const ge::Plan &) { return true; });
+    if (orm_outcome != gpu_loop::DeviceOutcome::passed)
+      return orm_outcome;
+  }
+  const auto mirrored_outcome = drawModel(
+      rig, ge::mirroredGlb(), "mirrored", data,
+      [](const Image &image, const ge::Scene &scene, const rendering::View &view,
+         const std::string &device) { checkMirrored(image, scene, view, device); },
+      [](const ge::Plan &p) {
+        return context.check(p.report.problemCount() == 0 && p.draws.size() == 4,
+                             "the mirrored model draws four boxes and reports nothing");
+      });
+  if (mirrored_outcome != gpu_loop::DeviceOutcome::passed)
+    return mirrored_outcome;
   rig.scene.reset();
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;

@@ -11,10 +11,13 @@
 //                 unknown extensions, ...), printed with its diagnostics;
 //   ignored     : the material extensions toMaterial recognised but the PBR preset does not shade
 //                 (clearcoat, sheen, transmission, ...);
-//   refused     : what this example decided not to draw: a primitive without NORMAL (flat normals
-//                 are NOT generated), without TEXCOORD_0 (the PBR preset reads it), with a topology
-//                 other than triangles, a texture slot whose image is not available (a KTX2-only
-//                 texture, a second texcoord set, a second role for the same image).
+//   refused     : what this example decided not to draw or to do without: a primitive without
+//                 NORMAL (flat normals are NOT generated), with a topology other than triangles,
+//                 a texture slot whose image is not available (a KTX2-only texture, a second
+//                 texcoord set); and, changed rather than refused, a mesh without TEXCOORD_0 is
+//                 drawn with ZERO UVs (listed, so the user knows).
+//   textures    : information only: which texture uploads are shared by several slots or made twice
+//                 (one image in two formats).
 // The viewer prints all of them and carries on; `--strict` turns any of them into a failure.
 #ifndef TERREATE_EXAMPLES_GLTF_GLTF_PLAN_HPP
 #define TERREATE_EXAMPLES_GLTF_GLTF_PLAN_HPP
@@ -128,6 +131,9 @@ struct Report {
   std::vector<std::string> ignored{};
   /// What this example does not draw or does without.
   std::vector<std::string> refused{};
+  /// What it did with textures: uploads shared by several slots, an image uploaded twice (two
+  /// formats). Information, not a problem: `--strict` does not count it.
+  std::vector<std::string> textures{};
   /// How many of `diagnostics` are warnings or errors (the info ones are decisions, not problems).
   std::size_t diagnostic_warnings = 0;
 
@@ -150,6 +156,7 @@ inline void print(const Report &report, std::FILE *out = stdout) {
   section("decoder diagnostics", report.diagnostics);
   section("material extensions ignored", report.ignored);
   section("not drawn or changed by this example", report.refused);
+  section("texture uploads", report.textures);
   if (report.problemCount() == 0 && report.diagnostics.empty())
     std::fprintf(out, "model report: nothing unsupported, ignored or refused\n");
 }
@@ -225,6 +232,13 @@ struct Loaded {
 /// A texture slot's role as the GPU upload needs it (`rendering::TextureRole`).
 using Role = rendering::TextureRole;
 
+/// One texture upload: the `ModelData::textures` entry it is made from and the role that picks its
+/// format (sRGB colour, or UNORM for linear data and normal maps).
+struct TextureUpload {
+  std::size_t texture = 0;
+  Role role = Role::srgb_color;
+};
+
 /// One primitive of one node, placed in the world.
 struct Draw {
   /// The node (`ModelData::nodes`) and the primitive (`ModelData::primitives`); `mesh` is the
@@ -242,6 +256,9 @@ struct Draw {
   /// The mesh has a tangent (float32x4) or a colour set 0: selects the vertex shader and variant.
   bool tangent = false;
   bool vertex_color = false;
+  /// The world matrix mirrors (negative determinant of its 3x3): glTF says the winding is then
+  /// reversed, so the draw uses a pipeline with the opposite front face.
+  bool mirrored = false;
 };
 
 /// A material of the model as `rendering::Material`, with the texture slots this example can serve.
@@ -257,9 +274,12 @@ struct Plan {
   /// One entry per `ModelData::materials`, then the default material (glTF's) for primitives
   /// without one.
   std::vector<MaterialPlan> materials{};
-  /// Per `ModelData::textures`: the role of the first slot that uses it, or none when no slot
-  /// uses it (or it cannot be used): only those with a role are uploaded.
-  std::vector<std::optional<Role>> texture_roles{};
+  /// The texture uploads, the application's texture table: entry `i` is the table index a material
+  /// slot's `texture` names. The first `ModelData::textures.size()` entries are indexed like
+  /// `ModelData::textures` (what `toMaterial` puts in a slot) and are empty when no slot uses that
+  /// texture; entries after them exist only when one texture is needed in two formats. Slots that
+  /// can share an upload (same image, same sampler, same Vulkan format class) all name one entry.
+  std::vector<std::optional<TextureUpload>> uploads{};
   /// The primitives that are drawn, in the order of `worldPlacements`.
   std::vector<Draw> draws{};
   /// The first directional light of the model in world space, if it has one.
@@ -294,7 +314,15 @@ inline auto slots(rendering::Material &material)
   plan.report = std::move(loaded.report);
   const asset::ModelData &model = plan.model;
   Report &report = plan.report;
-  plan.texture_roles.assign(model.textures.size(), std::nullopt);
+  plan.uploads.assign(model.textures.size(), std::nullopt);
+  // The uploads made so far: (image, sampler, sRGB or UNORM) -> table index.
+  struct UploadKey {
+    std::size_t image;
+    std::optional<std::size_t> sampler;
+    bool srgb;
+    std::size_t table;
+  };
+  std::vector<UploadKey> upload_keys;
 
   // 1. Materials: toMaterial, then keep only the slots whose texture can be served.
   for (std::size_t i = 0; i < model.materials.size(); ++i) {
@@ -332,11 +360,36 @@ inline auto slots(rendering::Material &material)
       } else if (rendering::effectiveTexcoord(use) != 0) {
         reason = "texcoord set " + std::to_string(rendering::effectiveTexcoord(use)) +
                  " is not supported by the PBR preset (it reads set 0)";
-      } else if (plan.texture_roles[use.texture] && *plan.texture_roles[use.texture] != use.role) {
-        reason = "texture " + std::to_string(use.texture) +
-                 " is already uploaded for another role (one upload per texture)";
       } else {
-        plan.texture_roles[use.texture] = use.role;
+        // One upload per (image, sampler, format): normal maps and linear data are both UNORM.
+        const asset::TextureData &texture = model.textures[use.texture];
+        const bool srgb = use.role == Role::srgb_color;
+        const auto found = std::ranges::find_if(upload_keys, [&](const UploadKey &key) {
+          return key.image == *texture.image && key.sampler == texture.sampler && key.srgb == srgb;
+        });
+        if (found != upload_keys.end()) {
+          if (found->table != use.texture) {
+            report.textures.push_back(where + "texture " + std::to_string(use.texture) +
+                                      " shares the upload of table entry " +
+                                      std::to_string(found->table) +
+                                      " (same image, sampler and format)");
+          }
+          (*slot)->texture = found->table;
+        } else {
+          std::size_t table = use.texture;
+          if (plan.uploads[table]) {
+            // The texture is already uploaded in the other format: a second upload.
+            table = plan.uploads.size();
+            plan.uploads.emplace_back();
+            report.textures.push_back(
+                where + "texture " + std::to_string(use.texture) +
+                " is uploaded twice (sRGB for colour, UNORM for data): " + "table entry " +
+                std::to_string(table) + " is the " + (srgb ? "sRGB" : "UNORM") + " copy");
+          }
+          plan.uploads[table] = TextureUpload{use.texture, use.role};
+          upload_keys.push_back({*texture.image, texture.sampler, srgb, table});
+          (*slot)->texture = table;
+        }
         continue;
       }
       report.refused.push_back(where + reason + "; the default texture is used");
@@ -365,14 +418,28 @@ inline auto slots(rendering::Material &material)
     } else if (!has(asset::AttributeSemantic::normal)) {
       reason =
           "not drawn: the mesh has no NORMAL attribute (this example generates no flat normals)";
-    } else if (!has(asset::AttributeSemantic::texcoord)) {
-      reason = "not drawn: the mesh has no TEXCOORD_0 (the PBR preset reads it)";
     } else {
+      if (!has(asset::AttributeSemantic::texcoord)) {
+        // The PBR preset reads TEXCOORD_0: give the mesh (this example's copy) zero UVs, so every
+        // texture samples its first texel. Said in the report.
+        std::vector<float> zeros(mesh.vertexCount() * 2, 0.0F);
+        auto stream = asset::makeAttributeStream({asset::AttributeSemantic::texcoord, 0, {}},
+                                                 asset::AttributeFormat::float32x2, zeros);
+        if (!stream) {
+          reason =
+              "not drawn: zero UVs could not be made (" + stream.error().code().message() + ")";
+        } else {
+          plan.model.meshes[entry.mesh].attributes.push_back(std::move(*stream));
+          report.refused.push_back(
+              label +
+              "has no TEXCOORD_0: drawn with ZERO UVs (every texture samples its first texel)");
+        }
+      }
       const auto components = [&](asset::AttributeSemantic semantic) {
         return mesh.find({semantic, 0, {}})->components();
       };
-      if (components(asset::AttributeSemantic::normal) < 3 ||
-          components(asset::AttributeSemantic::texcoord) < 2) {
+      if (reason.empty() && (components(asset::AttributeSemantic::normal) < 3 ||
+                             components(asset::AttributeSemantic::texcoord) < 2)) {
         reason =
             "not drawn: NORMAL needs 3 components and TEXCOORD_0 at least 2 for the PBR preset";
       }
@@ -402,11 +469,6 @@ inline auto slots(rendering::Material &material)
     const float determinant = (m[0] * ((m[5] * m[10]) - (m[9] * m[6]))) -
                               (m[4] * ((m[1] * m[10]) - (m[9] * m[2]))) +
                               (m[8] * ((m[1] * m[6]) - (m[5] * m[2])));
-    if (determinant < 0.0F) {
-      report.refused.push_back(label + "not drawn: the world matrix mirrors (negative "
-                                       "determinant); flipping the winding is not handled");
-      continue;
-    }
     if (!rendering::normalMatrix(entry.world)) {
       report.refused.push_back(
           label +
@@ -423,6 +485,7 @@ inline auto slots(rendering::Material &material)
     draw.alpha = plan.materials[draw.material].material.alpha_mode;
     const auto *tangent = mesh.find({asset::AttributeSemantic::tangent, 0, {}});
     const auto *color = mesh.find({asset::AttributeSemantic::color, 0, {}});
+    draw.mirrored = determinant < 0.0F;
     draw.tangent = tangent != nullptr && tangent->format == asset::AttributeFormat::float32x4;
     draw.vertex_color = color != nullptr && (color->format == asset::AttributeFormat::float32x3 ||
                                              color->format == asset::AttributeFormat::float32x4);

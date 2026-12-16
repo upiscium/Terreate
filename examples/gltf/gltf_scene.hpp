@@ -110,6 +110,11 @@ public:
     return materials_;
   }
   [[nodiscard]] auto pipelineCount() const noexcept -> std::size_t { return keys_.size(); }
+  /// The number of GPU textures made (after sharing and failures).
+  [[nodiscard]] auto textureUploadCount() const noexcept -> std::size_t {
+    return static_cast<std::size_t>(std::ranges::count_if(
+        textures_, [](const GpuTexture &texture) { return texture.image.has_value(); }));
+  }
   /// The indices of `plan().draws` in the order of the last `updateFrame`.
   [[nodiscard]] auto drawOrder() const noexcept -> std::span<const std::uint32_t> { return order_; }
   /// What the GPU stage did without (a texture that failed to upload).
@@ -127,8 +132,7 @@ private:
       -> terreate::Result<void>;
   [[nodiscard]] auto uploadTexture(const graphics::Device &device,
                                    const graphics::Allocator &allocator, graphics::Queue queue,
-                                   std::size_t texture, rendering::TextureRole role)
-      -> terreate::Result<GpuTexture>;
+                                   std::size_t entry) -> terreate::Result<GpuTexture>;
   [[nodiscard]] auto createState(graphics::Device &device, const graphics::Allocator &allocator,
                                  std::uint32_t frame_slots, const SceneOptions &options)
       -> terreate::Result<void>;
@@ -136,6 +140,8 @@ private:
   struct PipelineKey {
     rg::PbrVariant variant{};
     std::size_t layout = 0;
+    /// The world matrix mirrors: glTF reverses the winding, so the front face is clockwise.
+    bool mirrored = false;
     [[nodiscard]] friend bool operator==(const PipelineKey &, const PipelineKey &) = default;
   };
 
@@ -217,12 +223,12 @@ inline auto Scene::submitBlocking(
 
 inline auto Scene::uploadTexture(const graphics::Device &device,
                                  const graphics::Allocator &allocator, graphics::Queue queue,
-                                 std::size_t texture, rendering::TextureRole role)
-    -> terreate::Result<GpuTexture> {
+                                 std::size_t entry) -> terreate::Result<GpuTexture> {
   constexpr std::uint64_t timeout_ns = 10'000'000'000;
-  const asset::TextureData &data = plan_.model.textures[texture];
+  const TextureUpload &upload = *plan_.uploads[entry];
+  const asset::TextureData &data = plan_.model.textures[upload.texture];
   // The role picks the format: sRGB for colour, UNORM for data and normal maps.
-  auto adjusted = ag::withTextureRole(plan_.model.images[*data.image], textureRole(role));
+  auto adjusted = ag::withTextureRole(plan_.model.images[*data.image], textureRole(upload.role));
   if (!adjusted)
     return failed(adjusted, "give a texture its role");
   ag::ImageUploadConvenienceDescription description;
@@ -283,17 +289,18 @@ inline auto Scene::uploadContent(graphics::Device &device, const graphics::Alloc
   }
 
   // 2. The textures: the table is indexed like ModelData::textures. A texture without a role is not
-  // uploaded; one that fails is reported and its slots fall back to the default texture.
-  table_.assign(model.textures.size(), rg::PbrTextureBinding{});
-  textures_.resize(model.textures.size());
-  for (std::size_t t = 0; t < model.textures.size(); ++t) {
-    if (!plan_.texture_roles[t])
+  // uploaded; entries after them are second formats of one texture; one that fails is reported and
+  // its slots fall back to the default texture.
+  table_.assign(plan_.uploads.size(), rg::PbrTextureBinding{});
+  textures_.resize(plan_.uploads.size());
+  for (std::size_t t = 0; t < plan_.uploads.size(); ++t) {
+    if (!plan_.uploads[t])
       continue;
-    auto texture = uploadTexture(device, allocator, queue, t, *plan_.texture_roles[t]);
+    auto texture = uploadTexture(device, allocator, queue, t);
     if (!texture) {
       notes_.push_back("texture " + std::to_string(t) + ": " + texture.error().code().message() +
                        " (" + texture.error().context() + "); its slots use the default texture");
-      plan_.texture_roles[t].reset();
+      plan_.uploads[t].reset();
       continue;
     }
     textures_[t] = std::move(*texture);
@@ -302,7 +309,7 @@ inline auto Scene::uploadContent(graphics::Device &device, const graphics::Alloc
   // A slot of a texture that failed is dropped (it would index an empty binding).
   for (MaterialPlan &entry : plan_.materials) {
     for (const auto &[slot_name, slot] : detail::slots(entry.material)) {
-      if (slot->has_value() && !plan_.texture_roles[(*slot)->texture])
+      if (slot->has_value() && !plan_.uploads[(*slot)->texture])
         slot->reset();
     }
   }
@@ -342,7 +349,7 @@ inline auto Scene::createState(graphics::Device &device, const graphics::Allocat
     const Draw &draw = plan_.draws[i];
     const PipelineKey key{
         rg::pbrVariantOf(plan_.materials[draw.material].material, draw.tangent, draw.vertex_color),
-        meshes_[draw_mesh_[i]].layout};
+        meshes_[draw_mesh_[i]].layout, draw.mirrored};
     auto found = std::ranges::find(keys_, key);
     if (found == keys_.end()) {
       keys_.push_back(key);
@@ -499,9 +506,14 @@ inline auto Scene::rebuildPipelines(const graphics::Device &device, vk::Format c
     request.variant = key.variant;
     request.color_format = color_format;
     request.depth_format = depth_format;
-    const auto description = rg::pbrPipelineDescription(layouts_[key.layout], request);
+    auto description = rg::pbrPipelineDescription(layouts_[key.layout], request);
     if (!description)
       return failed(description, "describe a PBR pipeline");
+    // glTF: a mirrored world matrix reverses the winding. The front face is part of the pipeline,
+    // so a mirrored draw has its own pipeline; gl_FrontFacing then follows the flipped state and
+    // the double sided normal flip stays right.
+    description->front_face =
+        key.mirrored ? vk::FrontFace::eClockwise : vk::FrontFace::eCounterClockwise;
     const std::size_t blob = (key.variant.vertex_color ? 2U : 0U) + (key.variant.tangent ? 1U : 0U);
     auto pipeline = graphics::createGraphicsPipeline(
         device, *pipeline_layout_, *vertex_modules_[blob], *fragment_module_, *description);

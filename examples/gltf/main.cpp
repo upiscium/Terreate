@@ -11,8 +11,11 @@
 //     unsupported and its diagnostics;
 //   - toMaterial for every material (prints the extensions it ignored), worldPlacements for the
 //     world matrix of every primitive of the default scene (Asset-Rendering Integration);
-//   - refuses, with the reason printed, a primitive without NORMAL or TEXCOORD_0 or with another
-//     topology than triangles (flat normals are not generated); a KTX2-only texture is reported;
+//   - refuses, with the reason printed, a primitive without NORMAL or with another topology than
+//     triangles (flat normals are not generated); a mesh without TEXCOORD_0 is drawn with zero UVs
+//     (listed); a KTX2-only texture is reported; one image used as occlusion and as
+//     metallic-roughness is uploaded once; a mirrored node uses a pipeline with the other front
+//     face;
 //   - frames the model with a camera made from the world bounds of the primitives;
 //   - draws with the PBR preset (one pipeline per variant: double sided is "no culling", blend is
 //     the blend state), lit by the model's first directional light (or a default one) and by the

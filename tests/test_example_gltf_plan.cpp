@@ -134,10 +134,13 @@ void testDemoModel() {
     ge::print(plan->report, stderr);
   check(plan->draws.size() == ge::demo::draw_count, "8 draws");
   check(plan->materials.size() == 8, "7 materials and the default one");
-  check(plan->texture_roles.size() == 2 &&
-            plan->texture_roles[0] == rendering::TextureRole::srgb_color &&
-            plan->texture_roles[1] == rendering::TextureRole::srgb_color,
-        "both textures are base colour (sRGB)");
+  check(plan->uploads.size() == 2 && plan->uploads[0] &&
+            plan->uploads[0]->role == rendering::TextureRole::srgb_color && plan->uploads[1] &&
+            plan->uploads[1]->role == rendering::TextureRole::srgb_color,
+        "both textures are uploaded once, as base colour (sRGB), at their own table index");
+  check(plan->report.textures.empty(), "nothing shared or duplicated in the generated model");
+  for (const ge::Draw &draw : plan->draws)
+    check(!draw.mirrored, "no draw of the generated model is mirrored");
 
   // The hierarchy, by hand (gltf_builder.hpp): rig = a quarter turn about +Y, arm at (0,0,2) and
   // hub at (0,0,-2) in rig, so they are at (2,0,0) and (-2,0,0); ball_a (0,0.5,0) in arm; ball_b a
@@ -245,11 +248,23 @@ void testCraftedReport() {
         "toMaterial's ignored extension is reported (clearcoat)");
   check(contains(report.refused, "'no_normal'") && contains(report.refused, "no NORMAL"),
         "the mesh without NORMAL is refused with the reason");
-  check(contains(report.refused, "'no_uv'") && contains(report.refused, "no TEXCOORD_0"),
-        "the mesh without TEXCOORD_0 is refused with the reason");
-  check(report.refused.size() == 2, "exactly the two meshes are refused");
-  check(plan->draws.size() == 1 && plan->draws[0].node == ge::crafted::drawn_node,
-        "only the box is drawn");
+  check(contains(report.refused, "'no_uv'") && contains(report.refused, "ZERO UVs"),
+        "the mesh without TEXCOORD_0 is reported as drawn with zero UVs");
+  check(report.refused.size() == 2, "one refusal and one zero-UV note");
+  check(plan->draws.size() == 2 && drawOf(*plan, ge::crafted::drawn_node) != nullptr &&
+            drawOf(*plan, ge::crafted::no_uv_node) != nullptr &&
+            drawOf(*plan, ge::crafted::no_normal_node) == nullptr,
+        "the box and the mesh without TEXCOORD_0 are drawn, the mesh without NORMAL is not");
+  // The zero UVs are in the example's copy of the mesh: float32x2, all zero.
+  const ge::Draw *no_uv = drawOf(*plan, ge::crafted::no_uv_node);
+  if (no_uv != nullptr) {
+    const auto *uv =
+        plan->model.meshes[no_uv->mesh].find({asset::AttributeSemantic::texcoord, 0, {}});
+    check(uv != nullptr && uv->format == asset::AttributeFormat::float32x2 &&
+              uv->count == plan->model.meshes[no_uv->mesh].vertexCount() &&
+              std::ranges::all_of(uv->data, [](std::byte b) { return b == std::byte{0}; }),
+          "the mesh without TEXCOORD_0 got a zero float32x2 stream");
+  }
   check(report.problemCount() >= 4, "--strict would fail: unsupported, warning, ignored, refused");
   ge::print(report); // what the viewer prints, visible in the test log
 
@@ -276,8 +291,82 @@ void testUnavailableTextures() {
   check(!plan->materials[ge::demo::checker_material].material.base_color_texture &&
             !plan->materials[ge::demo::mask_material].material.base_color_texture,
         "both slots fall back to the default texture (the slot is dropped)");
-  check(!plan->texture_roles[0] && !plan->texture_roles[1], "neither texture is uploaded");
+  check(!plan->uploads[0] && !plan->uploads[1], "neither texture is uploaded");
   check(plan->draws.size() == ge::demo::draw_count, "the primitives are still drawn");
+}
+
+// ---- One image for two roles; mirrored nodes ----------------------------------------------------
+
+void testSharedTextures() {
+  for (const bool mixed : {false, true}) {
+    const std::string name = mixed ? "mixed formats" : "ORM";
+    auto loaded = ge::decode(ge::ormGlb(mixed), "orm.glb");
+    if (!check(static_cast<bool>(loaded), name + ": decodes"))
+      continue;
+    auto plan = ge::prepare(std::move(*loaded));
+    if (!check(static_cast<bool>(plan), name + ": the plan is made"))
+      continue;
+    // The decoder itself warns when one image is used as sRGB and as linear (it decodes it once).
+    check(plan->report.problemCount() == (mixed ? 1U : 0U) &&
+              plan->report.diagnostic_warnings == (mixed ? 1U : 0U),
+          name + ": nothing unsupported, ignored or refused (only the decoder's conflict warning)");
+    const auto active = std::ranges::count_if(
+        plan->uploads, [](const std::optional<ge::TextureUpload> &u) { return u.has_value(); });
+    const rendering::Material &a = plan->materials[0].material;
+    const rendering::Material &b = plan->materials[1].material;
+    if (!a.metallic_roughness_texture || !a.occlusion_texture || !b.metallic_roughness_texture) {
+      check(false, name + ": the slots are kept (not replaced by default textures)");
+      continue;
+    }
+    const std::size_t mr_a = a.metallic_roughness_texture->texture;
+    const std::size_t occlusion_a = a.occlusion_texture->texture;
+    const std::size_t mr_b = b.metallic_roughness_texture->texture;
+    // Occlusion and metallic-roughness are both linear: one upload, both slots name it.
+    check(mr_a == occlusion_a && mr_a == mr_b,
+          name + ": occlusion and metallic-roughness (and the other material) name one upload");
+    if (!mixed) {
+      check(active == 1, name + ": ONE upload");
+    } else {
+      // The same image as sRGB base colour needs a second upload in the other format.
+      constexpr std::size_t none = static_cast<std::size_t>(-1);
+      const std::size_t colour_a = a.base_color_texture ? a.base_color_texture->texture : none;
+      const std::size_t colour_b = b.base_color_texture ? b.base_color_texture->texture : none;
+      check(active == 2 && colour_a != none && colour_a == colour_b && colour_a != mr_a,
+            name + ": TWO uploads (sRGB and UNORM), each shared by the slots of its format");
+      bool roles_differ = false;
+      if (plan->uploads.size() == 2) {
+        const auto &first = plan->uploads[0];
+        const auto &second = plan->uploads[1];
+        roles_differ = first && second && first->role != second->role;
+      }
+      check(roles_differ,
+            name + ": the second upload is the table entry after the model's textures");
+      check(contains(plan->report.textures, "uploaded twice"),
+            name + ": the duplicate is reported");
+    }
+    check(plan->report.textures.empty() == !mixed, name + ": the report says what was shared");
+  }
+}
+
+void testMirroredPlan() {
+  auto loaded = ge::decode(ge::mirroredGlb(), "mirrored.glb");
+  if (!check(static_cast<bool>(loaded), "the mirrored model decodes"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!check(static_cast<bool>(plan), "the mirrored plan is made"))
+    return;
+  check(plan->report.problemCount() == 0 && plan->draws.size() == 4,
+        "mirrored nodes are drawn, not refused");
+  for (std::size_t node = 0; node < 4; ++node) {
+    const ge::Draw *draw = drawOf(*plan, node);
+    const bool expected =
+        node == ge::mirrored::single_mirrored || node == ge::mirrored::double_mirrored;
+    check(draw != nullptr && draw->mirrored == expected,
+          "only the nodes with scale -1 on X are mirrored (node " + std::to_string(node) + ")");
+    if (draw != nullptr)
+      placedAt(*plan, node, ge::mirrored::centers[node],
+               "mirrored model node " + std::to_string(node));
+  }
 }
 
 // ---- The file route ---------------------------------------------------------------------------
@@ -343,6 +432,8 @@ int main() try {
   testDemoModel();
   testCraftedReport();
   testUnavailableTextures();
+  testSharedTextures();
+  testMirroredPlan();
   testFiles();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", test_name, failures);
