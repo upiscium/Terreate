@@ -458,6 +458,10 @@ All colours are linear. With `base` = factor x texture x vertex colour x the per
 The CPU reimplementation of this model in `integration.rendering_graphics.pbr_draw` is the executable form of the
 formulas.
 
+### Future: multiple texcoord sets
+
+The preset reads `TEXCOORD_0` only today (location 2, one `vec2` varying), and `packPbrMaterial` refuses a slot that names another set (`PbrPackOptions::texcoord_set_count`, default 1) instead of sampling it with the wrong coordinates. Multi-set support is wanted later and is an addition, not a change: the material block already carries the set index per slot (`PbrSlotUniforms::info.y`), so it needs a second texcoord attribute (a new location, a new vertex blob variant or a second input), a second varying, and in `pbr.frag` a select of the coordinate per slot by that index (the tangent frame and the derivative path stay on the set of the normal slot), with `texcoord_set_count` raised by the caller that provides them. No existing value, offset or binding changes.
+
 ### Textures from Asset
 
 The Asset-Graphics Integration has the helpers that make the Graphics objects the preset binds
@@ -492,7 +496,7 @@ descriptions and their errors), `integration.rendering_graphics.pbr_draw` (GPU: 
 at the middle pixel of a flat quad under a UNIFORM environment, which makes the IBL analytic: a dielectric and a metal under
 one light, roughness 0 and 1 with the environment alone, a normal map from a vertex tangent and from derivatives, emissive,
 occlusion, alpha mask and blend, the texture-transform offset and scale, a double-sided quad seen from behind and its
-single-sided culled twin; and the validation errors with real objects), `example.pbr_scene` (the sphere grid drawn offscreen).
+single-sided culled twin; the IBL ORIENTATION with a non-uniform sky: the diffuse term facing each of +X, -X, +Y, -Y, +Z and -Z against `asset::evaluateSh9` (which is itself compared with a numeric integral of the analytic sky), surfaces facing five diagonals (the SH terms xy, yz, xz), a smooth metal reflecting each axis and one seen obliquely (R is not the normal, and the lookup is far from a face centre), a rough metal at four roughness levels against a CPU trilinear lookup of the prefiltered cube at `roughness * (mip_count - 1)` (the LOD is fixed to about a level: half a level changes the value by less than the 6% tolerance; the CPU lookup clamps inside a face while the hardware filters across faces, so the 2 x 2 and 1 x 1 levels towards a cube corner are compared loosely), and a quarter-turn `IblData::rotation`; and the validation errors with real objects), `example.pbr_scene` (the sphere grid drawn offscreen).
 The GPU tests run on every usable device, with the validation layer required and silent, and report SKIP, never PASS,
 without one.
 

@@ -15,6 +15,8 @@
 // placement refusal, the layout and pipeline mismatches, null descriptor resources.
 // The validation layer must be available and stay silent (tests/gpu_device_loop.hpp).
 #include <terreate/asset/ibl_data.hpp>
+#include <terreate/asset/ibl_sh.hpp>
+#include <terreate/asset/image_cube.hpp>
 #include <terreate/asset/image_data.hpp>
 #include <terreate/asset/mesh_data.hpp>
 #include <terreate/asset/primitives.hpp>
@@ -135,6 +137,11 @@ struct Lighting {
   V3 ambient{0, 0, 0};
   V3 sky{0.5, 0.4, 0.3}; // L0
   double ibl_intensity = 1.0;
+  // When set, these replace the uniform sky: the irradiance E(n) and the prefiltered radiance at a
+  // lod, both of WORLD directions (the rotation is applied by the callbacks).
+  std::function<V3(const V3 &)> irradiance{};
+  std::function<V3(const V3 &, double)> prefiltered{};
+  double mip_count = 6.0;
 };
 
 // Bilinear, clamp-to-edge sample of the rg32f BRDF table at (x = NdotV, y = roughness).
@@ -197,10 +204,13 @@ V3 shade(const Surface &s, const Lighting &l, const asset::ImageData &lut) {
   }
   const auto ab = sampleLut(lut, n_dot_v, roughness);
   const V3 spec_weight = f0 * ab[0] + V3{ab[1], ab[1], ab[1]};
-  const V3 irradiance = l.sky * pi;
+  const V3 reflection = n * (2.0 * dot(n, v)) + v * -1.0;
+  const V3 irradiance = l.irradiance ? l.irradiance(n) : l.sky * pi;
+  const V3 prefiltered =
+      l.prefiltered ? l.prefiltered(reflection, roughness * (l.mip_count - 1.0)) : l.sky;
   const V3 ibl_diffuse =
       (V3{1, 1, 1} + spec_weight * -1.0) * diffuse_color * (1.0 / pi) * irradiance;
-  const V3 ibl_specular = l.sky * spec_weight;
+  const V3 ibl_specular = prefiltered * spec_weight;
   color = color + (ibl_diffuse + ibl_specular) * (l.ibl_intensity * s.occlusion);
   color = color + l.ambient * diffuse_color * s.occlusion;
   return color + s.emissive;
@@ -323,6 +333,36 @@ bool makeTexture(Rig &rig, asset::ImageData image, ag::TextureRole role, GpuText
   return true;
 }
 
+using SkyFn = std::function<ibl_example::Vec3(const ibl_example::Vec3 &)>;
+
+// Builds the IblData of `sky` (a radiance function of the unit direction in the direction space of
+// asset::cubeDirection) with Asset's CPU functions (SH9 irradiance, specular prefilter, BRDF
+// table), uploads it and keeps it in the rig (the previous environment is destroyed: the GPU is
+// idle, every upload is blocking).
+bool loadEnvironment(Rig &rig, const SkyFn &sky) {
+  auto &gpu = rig.gpu;
+  ibl_example::IblSettings settings;
+  settings.face_size = 32;
+  settings.mip_count = 6;
+  settings.sample_counts = {0, 256, 256, 256, 256, 256};
+  settings.lut_size = 32;
+  settings.lut_sample_count = 256;
+  const auto environment = ibl_example::makeEnvironmentCube(settings.face_size, sky);
+  if (!context.succeeded(environment, "environment cube"))
+    return false;
+  auto content = ibl_example::buildContent(*environment, settings);
+  if (!context.succeeded(content, "buildIblData"))
+    return false;
+  rig.ibl.reset();
+  rig.ibl_data.emplace(std::move(content->data));
+  auto ibl =
+      ag::uploadIblBlocking(gpu.device, gpu.allocator, gpu.queue, *rig.ibl_data, wait_ns, {});
+  if (!context.succeeded(ibl, "uploadIblBlocking"))
+    return false;
+  rig.ibl.emplace(std::move(ibl->gpu));
+  return true;
+}
+
 bool initRig(Rig &rig) {
   auto &gpu = rig.gpu;
   graphics::CommandPoolDescription pool_description;
@@ -349,28 +389,9 @@ bool initRig(Rig &rig) {
     return false;
   rig.view = std::make_unique<graphics::ImageView>(std::move(*view));
 
-  // The uniform sky: L0 = (0.5, 0.4, 0.3) in every direction, 32 texels a face, 6 mips.
-  ibl_example::IblSettings settings;
-  settings.face_size = 32;
-  settings.mip_count = 6;
-  settings.sample_counts = {0, 64, 64, 64, 64, 64};
-  settings.lut_size = 32;
-  settings.lut_sample_count = 256;
-  const auto environment =
-      ibl_example::makeEnvironmentCube(settings.face_size, [](const ibl_example::Vec3 &) {
-        return ibl_example::Vec3{0.5, 0.4, 0.3};
-      });
-  if (!context.succeeded(environment, "environment cube"))
+  if (!loadEnvironment(rig,
+                       [](const ibl_example::Vec3 &) { return ibl_example::Vec3{0.5, 0.4, 0.3}; }))
     return false;
-  auto content = ibl_example::buildContent(*environment, settings);
-  if (!context.succeeded(content, "buildIblData"))
-    return false;
-  rig.ibl_data.emplace(std::move(content->data));
-  auto ibl =
-      ag::uploadIblBlocking(gpu.device, gpu.allocator, gpu.queue, *rig.ibl_data, wait_ns, {});
-  if (!context.succeeded(ibl, "uploadIblBlocking"))
-    return false;
-  rig.ibl.emplace(std::move(ibl->gpu));
 
   // The default textures: created, prepared, recorded and submitted by explicit calls.
   auto defaults = rg::createPbrDefaultTextures(gpu.device, gpu.allocator);
@@ -404,6 +425,10 @@ struct Case {
   bool tangent = true;
   std::vector<GpuTexture *> table{};
   std::array<float, 3> eye{0.0F, 0.0F, 3.0F};
+  std::array<float, 3> up{0.0F, 1.0F, 0.0F};
+  // The world direction the quad faces (its local +Z) and the camera up that is its local +Y.
+  std::array<float, 3> quad_normal{0.0F, 0.0F, 1.0F};
+  std::array<double, 9> rotation = asset::kIdentityRotation;
   rendering::DirectionalLight light{{1, 1, 1}, 0.0F, {0, 0, -1}};
   float ibl_intensity = 1.0F;
   std::array<float, 3> ambient{0, 0, 0};
@@ -421,8 +446,8 @@ struct Frame {
 };
 
 // The ortho view of the quad: the half extent of the view is 1, the quad is 2 x 2.
-rendering::View orthoView(const std::array<float, 3> &eye) {
-  const auto view = rendering::lookAt({eye[0], eye[1], eye[2]}, {0, 0, 0}, {0, 1, 0});
+rendering::View orthoView(const std::array<float, 3> &eye, const std::array<float, 3> &up) {
+  const auto view = rendering::lookAt({eye[0], eye[1], eye[2]}, {0, 0, 0}, {up[0], up[1], up[2]});
   const rendering::ProjectionOptions options{.depth = terreate::geometry::DepthRange::zero_to_one,
                                              .reversed_z = false,
                                              .infinite_far = false};
@@ -431,12 +456,24 @@ rendering::View orthoView(const std::array<float, 3> &eye) {
 }
 
 // The world position of the centre of the middle pixel for the camera on +Z (x right, y up).
-V3 centerPosition(const std::array<float, 3> &eye) {
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+V3 centerPosition(const std::array<float, 3> &eye, const std::array<float, 3> &up_axis,
+                  const std::array<float, 3> &quad_normal) {
   const double ndc =
       ((static_cast<double>(size) / 2.0 + 0.5) / static_cast<double>(size)) * 2.0 - 1.0;
-  // Looking along -Z from +Z: view x is world x; looking along +Z from -Z: view x is world -x.
-  const double flip = eye[2] > 0 ? 1.0 : -1.0;
-  return {ndc * flip, -ndc, 0.0};
+  // The camera looks at the origin from `eye`: forward f = -eye / |eye|, right r = f x up, and the
+  // pixel at ndc (a, a) is at r * a + up * (-a) (Vulkan: y down).
+  const V3 e{eye[0], eye[1], eye[2]};
+  const V3 f = normalize(e * -1.0);
+  V3 u{up_axis[0], up_axis[1], up_axis[2]};
+  u = normalize(u + f * -dot(u, f)); // lookAt orthogonalises the up vector
+  const V3 r{f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]};
+  // The ray of the pixel is parallel to f (orthographic): it meets the plane of the quad (through
+  // the origin, normal n) at p0 + t f.
+  const V3 p0 = r * ndc + u * -ndc;
+  const V3 n{quad_normal[0], quad_normal[1], quad_normal[2]};
+  const double t = -dot(p0, n) / dot(f, n);
+  return p0 + f * t;
 }
 
 struct Inspect {
@@ -446,6 +483,16 @@ struct Inspect {
   const graphics::MeshDrawInfo &mesh;
 };
 using InspectFn = std::function<void(rg::PbrDrawParams &, Inspect &)>;
+
+// The model matrix that turns the quad (local +Z, +Y) to face `quad_normal` with `up` as its +Y.
+terreate::geometry::Mat4 quadModel(const Case &c) {
+  const V3 z = normalize({c.quad_normal[0], c.quad_normal[1], c.quad_normal[2]});
+  const V3 y{c.up[0], c.up[1], c.up[2]};
+  const V3 x{y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]};
+  const auto f = [](double v) { return static_cast<float>(v); };
+  return {f(x[0]), f(x[1]), f(x[2]), 0.0F, f(y[0]), f(y[1]), f(y[2]), 0.0F,
+          f(z[0]), f(z[1]), f(z[2]), 0.0F, 0.0F,    0.0F,    0.0F,    1.0F};
+}
 
 std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = {}) {
   auto &gpu = rig.gpu;
@@ -537,18 +584,16 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
       &*ibl_buffer,
       {&rig.ibl->images.specular, &rig.ibl->specular_view, &rig.ibl->specular_sampler},
       {&rig.ibl->images.brdf_lut, &rig.ibl->brdf_view, &rig.ibl->brdf_sampler}};
-  const auto ibl_uniforms =
-      rg::pbrIblUniforms(rig.ibl->irradiance_sh->coefficients, rig.ibl->rotation, c.ibl_intensity,
-                         rig.ibl->specular_mip_count);
+  const auto ibl_uniforms = rg::pbrIblUniforms(rig.ibl->irradiance_sh->coefficients, c.rotation,
+                                               c.ibl_intensity, rig.ibl->specular_mip_count);
   if (!context.succeeded(ibl_uniforms, "pbrIblUniforms"))
     return std::nullopt;
-  const rendering::View view = orthoView(c.eye);
+  const rendering::View view = orthoView(c.eye, c.up);
   const auto frame_uniforms =
       rg::pbrFrameUniforms(view, c.light, {c.ambient[0], c.ambient[1], c.ambient[2]});
   if (!context.succeeded(frame_uniforms, "pbrFrameUniforms"))
     return std::nullopt;
-  const auto draw_uniforms =
-      rg::meshPushConstants(rendering::Transform{}, {1.0F, 1.0F, 1.0F, c.tint_alpha});
+  const auto draw_uniforms = rg::meshPushConstants(quadModel(c), {1.0F, 1.0F, 1.0F, c.tint_alpha});
   if (!context.succeeded(draw_uniforms, "draw uniforms"))
     return std::nullopt;
   if (!context.succeeded(rg::writePbrFrameUniforms(*frame_buffer, *frame_uniforms),
@@ -735,7 +780,8 @@ Surface surfaceOf(const Case &c) {
   s.emissive = {m.emissive_factor[0] * m.emissive_strength,
                 m.emissive_factor[1] * m.emissive_strength,
                 m.emissive_factor[2] * m.emissive_strength};
-  s.position = centerPosition(c.eye);
+  s.position = centerPosition(c.eye, c.up, c.quad_normal);
+  s.normal = {c.quad_normal[0], c.quad_normal[1], c.quad_normal[2]};
   s.eye = {c.eye[0], c.eye[1], c.eye[2]};
   return s;
 }
@@ -955,6 +1001,337 @@ void checkOthers(Rig &rig, const std::string &device) {
   }
 }
 
+// ---- IBL orientation with a NON-uniform sky ---------------------------------------------------
+//
+// The sky below is a function of the unit direction in the space of asset::cubeDirection (+Y up, a
+// bright blue-ish hemisphere; every axis direction has its own tint, so that +X, -X, +Y, -Y, +Z and
+// -Z are told apart). The references are independent of the shader: the diffuse term is
+// asset::evaluateSh9 of the irradiance coefficients that buildIblData made (and, to check that
+// asset's SH convention is the sky's, a numeric integral of the analytic sky); the mirror term of
+// the smooth metal is the analytic sky in the reflection direction; the term of the rough metal is
+// a CPU trilinear lookup of the prefiltered cube (face selection by asset::cubeFaceCoordinate, the
+// Vulkan table) at the LOD of the contract, roughness * (mip_count - 1). The conventions this
+// relies on are those of docs/architecture/asset_graphics_ibl.md ("The sampling contract"):
+// d_env = R * d_world with R row-major, the Vulkan cube map face order +X, -X, +Y, -Y, +Z, -Z and
+// the SH basis of ibl_sh.hpp; the y-down window axis matters only for the pixel position, which
+// centerPosition derives from the camera.
+
+V3 skyRadiance(const V3 &d) {
+  const auto pos = [](double x) { return std::max(x, 0.0); };
+  V3 c{0.2, 0.2, 0.2};
+  c = c + V3{0.3, 0.5, 1.0} * (0.8 * pos(d[1]));
+  c = c + V3{1.0, 0.2, 0.1} * (0.6 * pos(d[0]));
+  c = c + V3{0.1, 1.0, 0.2} * (0.6 * pos(-d[0]));
+  c = c + V3{0.8, 0.8, 0.1} * (0.6 * pos(d[2]));
+  c = c + V3{0.7, 0.1, 0.8} * (0.6 * pos(-d[2]));
+  return c;
+}
+
+// E(n) = integral of L(w) max(n . w, 0) over the sphere, midpoint rule.
+V3 numericIrradiance(const V3 &n) {
+  constexpr int rings = 96;
+  constexpr int sectors = 192;
+  constexpr double pi = 3.14159265358979323846;
+  V3 sum{0, 0, 0};
+  for (int i = 0; i < rings; ++i) {
+    const double theta = (static_cast<double>(i) + 0.5) / rings * pi;
+    for (int j = 0; j < sectors; ++j) {
+      const double phi = (static_cast<double>(j) + 0.5) / sectors * 2.0 * pi;
+      const V3 w{std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi)};
+      const double cosine = dot(n, w);
+      if (cosine > 0.0)
+        sum =
+            sum + skyRadiance(w) * (cosine * std::sin(theta) * (pi / rings) * (2.0 * pi / sectors));
+    }
+  }
+  return sum;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+V3 cubeTexel(const asset::ImageData &image, std::uint32_t mip, std::uint32_t face, long x, long y) {
+  const auto width = static_cast<long>(image.mipExtent(mip).width);
+  x = std::clamp<long>(x, 0, width - 1);
+  y = std::clamp<long>(y, 0, width - 1);
+  const auto *entry = image.find(mip, face);
+  const auto bytes = image.bytes(mip, face);
+  std::array<float, 4> texel{};
+  std::memcpy(texel.data(),
+              bytes->data() + (static_cast<std::size_t>(y) * entry->row_pitch) +
+                  (static_cast<std::size_t>(x) * 16),
+              16);
+  return {texel[0], texel[1], texel[2]};
+}
+
+V3 cubeBilinear(const asset::ImageData &image, std::uint32_t mip, const V3 &direction) {
+  const auto coordinate = asset::cubeFaceCoordinate(direction[0], direction[1], direction[2]);
+  const double width = static_cast<double>(image.mipExtent(mip).width);
+  const double fx = coordinate->u * width - 0.5;
+  const double fy = coordinate->v * width - 0.5;
+  const long x0 = static_cast<long>(std::floor(fx));
+  const long y0 = static_cast<long>(std::floor(fy));
+  const double tx = fx - static_cast<double>(x0);
+  const double ty = fy - static_cast<double>(y0);
+  const auto face = static_cast<std::uint32_t>(coordinate->face);
+  const V3 top =
+      cubeTexel(image, mip, face, x0, y0) * (1 - tx) + cubeTexel(image, mip, face, x0 + 1, y0) * tx;
+  const V3 bottom = cubeTexel(image, mip, face, x0, y0 + 1) * (1 - tx) +
+                    cubeTexel(image, mip, face, x0 + 1, y0 + 1) * tx;
+  return top * (1 - ty) + bottom * ty;
+}
+
+V3 cubeTrilinear(const asset::ImageData &image, const V3 &direction, double lod) {
+  const double clamped = std::clamp(lod, 0.0, static_cast<double>(image.mip_levels - 1));
+  const auto m0 = static_cast<std::uint32_t>(std::floor(clamped));
+  const auto m1 = std::min(m0 + 1, image.mip_levels - 1);
+  const double t = clamped - static_cast<double>(m0);
+  return cubeBilinear(image, m0, direction) * (1 - t) + cubeBilinear(image, m1, direction) * t;
+}
+
+V3 rotateEnv(const std::array<double, 9> &r, const V3 &d) {
+  return {r[0] * d[0] + r[1] * d[1] + r[2] * d[2], r[3] * d[0] + r[4] * d[1] + r[5] * d[2],
+          r[6] * d[0] + r[7] * d[1] + r[8] * d[2]};
+}
+
+struct Facing {
+  const char *name;
+  std::array<float, 3> normal;
+  std::array<float, 3> up;
+};
+const std::array<Facing, 6> facings{{{"+X", {1, 0, 0}, {0, 1, 0}},
+                                     {"-X", {-1, 0, 0}, {0, 1, 0}},
+                                     {"+Y", {0, 1, 0}, {0, 0, -1}},
+                                     {"-Y", {0, -1, 0}, {0, 0, 1}},
+                                     {"+Z", {0, 0, 1}, {0, 1, 0}},
+                                     {"-Z", {0, 0, -1}, {0, 1, 0}}}};
+
+Case facingCase(const Facing &f, const std::string &name) {
+  Case c;
+  c.name = name + " facing " + f.name;
+  c.quad_normal = f.normal;
+  c.up = f.up;
+  c.eye = {f.normal[0] * 3.0F, f.normal[1] * 3.0F, f.normal[2] * 3.0F};
+  c.light = obliqueLight(0.0F);
+  c.tangent = false;
+  return c;
+}
+
+Lighting environmentLighting(const Rig &rig, const Case &c) {
+  Lighting l = lightingOf(c, rig);
+  const asset::IblData &data = *rig.ibl_data;
+  const std::array<double, 9> rotation = c.rotation;
+  l.mip_count = static_cast<double>(data.specular_mip_count);
+  l.irradiance = [&data, rotation](const V3 &n) {
+    const auto e = asset::evaluateSh9(*data.irradiance_sh, rotateEnv(rotation, n));
+    return V3{std::max((*e)[0], 0.0), std::max((*e)[1], 0.0), std::max((*e)[2], 0.0)};
+  };
+  l.prefiltered = [&data, rotation](const V3 &reflection, double lod) {
+    return cubeTrilinear(data.specular_cube, rotateEnv(rotation, reflection), lod);
+  };
+  return l;
+}
+
+void checkOrientation(Rig &rig, const std::string &device) {
+  if (!loadEnvironment(rig, [](const ibl_example::Vec3 &d) { return skyRadiance(d); }))
+    return;
+  const asset::ImageData &lut = rig.ibl_data->brdf_lut;
+  constexpr double pi = 3.14159265358979323846;
+
+  // The cube is the sky in the documented face layout: every texel centre of every face of level 0
+  // holds the sky in that direction (checked at two interior points of each face).
+  for (std::uint32_t face = 0; face < 6; ++face) {
+    const auto direction =
+        normalize(asset::cubeDirection(static_cast<asset::CubeFace>(face), 0.53125, 0.40625));
+    const auto found = asset::cubeFaceCoordinate(direction[0], direction[1], direction[2]);
+    context.check(found && static_cast<std::uint32_t>(found->face) == face,
+                  device + ": face " + std::to_string(face) + " is selected by its own direction");
+    const V3 sampled = cubeBilinear(rig.ibl_data->specular_cube, 0, direction);
+    const V3 expected = skyRadiance(direction);
+    context.check(std::fabs(sampled[0] - expected[0]) < 0.02 &&
+                      std::fabs(sampled[1] - expected[1]) < 0.02 &&
+                      std::fabs(sampled[2] - expected[2]) < 0.02,
+                  device + ": level 0 of the cube is the sky in the face layout, face " +
+                      std::to_string(face));
+  }
+
+  // (a) SH axis order and sign: a rough white dielectric facing each axis. Asset's SH irradiance
+  // agrees with the numeric integral of the sky (so the convention is the sky's), and the shader
+  // agrees with Asset's evaluation.
+  for (const Facing &f : facings) {
+    Case c = facingCase(f, device + ": diffuse of a dielectric");
+    c.material = lit({0.8F, 0.8F, 0.8F}, {0.0F, 1.0F});
+    const V3 n{f.normal[0], f.normal[1], f.normal[2]};
+    const auto sh = asset::evaluateSh9(*rig.ibl_data->irradiance_sh, n);
+    const V3 numeric = numericIrradiance(n);
+    bool sh_ok = true;
+    for (std::size_t k = 0; k < 3; ++k)
+      sh_ok = sh_ok && std::fabs((*sh)[k] - numeric[k]) <= 0.02 + 0.12 * numeric[k];
+    context.check(sh_ok, c.name + ": asset::evaluateSh9 is the irradiance of the sky");
+    if (const auto frame = render(rig, c))
+      expectColor(*frame, shade(surfaceOf(c), environmentLighting(rig, c), lut), 1.0, c.name, 0.03);
+  }
+
+  // (b) the reflection direction / cube face orientation: a smooth white metal reflects the sky in
+  // the direction R; the analytic sky is the reference (the roughness floor 0.045 blurs a little).
+  for (const Facing &f : facings) {
+    Case c = facingCase(f, device + ": smooth metal");
+    c.material = lit({1.0F, 1.0F, 1.0F}, {1.0F, 0.0F});
+    Lighting l = environmentLighting(rig, c);
+    l.prefiltered = [](const V3 &reflection, double) { return skyRadiance(normalize(reflection)); };
+    if (const auto frame = render(rig, c)) {
+      // The analytic mirror is loose (the floor roughness 0.045 reads LOD 0.2 of a prefiltered
+      // cube, whose level 1 is blurred); the axes differ by far more than the tolerance. The cube
+      // lookup at that LOD is the tight reference.
+      expectColor(*frame, shade(surfaceOf(c), l, lut), 1.0, c.name + " (analytic sky)", 0.20);
+      expectColor(*frame, shade(surfaceOf(c), environmentLighting(rig, c), lut), 1.0,
+                  c.name + " (cube lookup)", 0.06);
+    }
+  }
+
+  // (a2) the SH terms the axes cannot reach (xy, yz, xz, and mixed signs): surfaces facing
+  // diagonals.
+  struct Diagonal {
+    const char *name;
+    std::array<float, 3> normal;
+    std::array<float, 3> up;
+  };
+  constexpr float h = 0.70710678F;
+  constexpr float t = 0.57735027F;
+  const std::array<Diagonal, 5> diagonals{{{"(1,1,0)", {h, h, 0}, {0, 0, 1}},
+                                           {"(0,1,1)", {0, h, h}, {1, 0, 0}},
+                                           {"(1,0,1)", {h, 0, h}, {0, 1, 0}},
+                                           {"(-1,1,-1)", {-t, t, -t}, {h, 0, -h}},
+                                           {"(1,-1,-1)", {t, -t, -t}, {0, h, -h}}}};
+  for (const Diagonal &d : diagonals) {
+    Case c = facingCase(Facing{d.name, d.normal, d.up}, device + ": diffuse of a dielectric");
+    c.material = lit({0.8F, 0.8F, 0.8F}, {0.0F, 1.0F});
+    if (const auto frame = render(rig, c))
+      expectColor(*frame, shade(surfaceOf(c), environmentLighting(rig, c), lut), 1.0, c.name, 0.03);
+  }
+
+  // (b2) the reflection vector is not the normal: the camera sits to the side of a quad facing +Z
+  // (and is a point, so V varies), the metal reflects the sky far from the face centre, which also
+  // checks the orientation INSIDE a face against the hardware's cube lookup.
+  for (const auto &eye :
+       {std::array<float, 3>{2.0F, 1.0F, 3.0F}, std::array<float, 3>{-1.5F, -2.0F, 2.5F}}) {
+    for (const float roughness : {0.0F, 0.3F}) {
+      Case c = facingCase(facings[4], device + ": oblique metal r=" + std::to_string(roughness));
+      c.eye = eye;
+      c.material = lit({1.0F, 1.0F, 1.0F}, {1.0F, roughness});
+      const Surface s = surfaceOf(c);
+      const V3 view = normalize(V3{eye[0], eye[1], eye[2]} + s.position * -1.0);
+      const V3 mirror = view * -1.0 + s.normal * (2.0 * dot(s.normal, view));
+      c.name += " R=(" + std::to_string(mirror[0]) + "," + std::to_string(mirror[1]) + "," +
+                std::to_string(mirror[2]) + ")";
+      const auto frame = render(rig, c);
+      if (!frame)
+        continue;
+      expectColor(*frame, shade(s, environmentLighting(rig, c), lut), 1.0,
+                  c.name + " (cube lookup)", 0.06);
+      if (roughness == 0.0F) {
+        Lighting l = environmentLighting(rig, c);
+        l.prefiltered = [](const V3 &reflection, double) {
+          return skyRadiance(normalize(reflection));
+        };
+        expectColor(*frame, shade(s, l, lut), 1.0, c.name + " (analytic sky)", 0.20);
+      }
+      // With the normal instead of R the colour would be another one.
+      Lighting wrong = environmentLighting(rig, c);
+      const V3 axis = s.normal;
+      wrong.prefiltered = [&](const V3 &, double lod) {
+        return cubeTrilinear(rig.ibl_data->specular_cube, axis, lod);
+      };
+      const V3 other = shade(s, wrong, lut);
+      const V3 right = shade(s, environmentLighting(rig, c), lut);
+      double difference = 0.0;
+      for (std::size_t k = 0; k < 3; ++k)
+        difference = std::max(difference, std::fabs(other[k] - right[k]) / (right[k] + 0.05));
+      context.check(difference > 0.12, c.name + ": R is distinguishable from the normal");
+    }
+  }
+
+  // (c) the LOD mapping: the same metal at rising roughness is the prefiltered cube at
+  // roughness * (mip_count - 1); the values must also change with the roughness.
+  // Two kinds of lookups: at a face centre (the quad facing +X and -Z, every roughness) and, with
+  // the camera to the side of the +Z quad, towards a corner of the cube, where the prefiltered
+  // levels differ most. The reference clamps inside a face while the hardware filters seamlessly
+  // across faces, which matters only where a level is 2 x 2 texels or less (roughness 0.75 and 1 at
+  // the corner): there the tolerance is wide and only the gross value is checked.
+  struct LodView {
+    std::string name;
+    const Facing *facing;
+    std::optional<std::array<float, 3>> eye;
+  };
+  const std::vector<LodView> views{
+      {"face centre +X", &facings[0], std::nullopt},
+      {"face centre -Z", &facings[5], std::nullopt},
+      {"corner (+,+,+)", &facings[4], std::array<float, 3>{-1.74F, -1.74F, 1.74F}},
+      {"corner (-,+,+)", &facings[4], std::array<float, 3>{1.74F, -1.74F, 1.74F}}};
+  for (const LodView &view : views) {
+    std::optional<V3> previous;
+    double spread = 0.0;
+    double wrong_lod_difference = 0.0;
+    for (const float roughness : {0.25F, 0.5F, 0.75F, 1.0F}) {
+      Case c = facingCase(*view.facing, device + ": rough metal at " + view.name +
+                                            " r=" + std::to_string(roughness));
+      if (view.eye)
+        c.eye = *view.eye;
+      c.material = lit({1.0F, 1.0F, 1.0F}, {1.0F, roughness});
+      const Surface s = surfaceOf(c);
+      const V3 expected = shade(s, environmentLighting(rig, c), lut);
+      const bool seamless_matters = view.eye && roughness > 0.6F;
+      if (previous)
+        spread = std::max(spread, std::fabs(expected[0] - (*previous)[0]) +
+                                      std::fabs(expected[1] - (*previous)[1]));
+      previous = expected;
+      if (!seamless_matters) {
+        // A negative control: the sharpest level (a shader that ignored the LOD) must be another
+        // colour. A mapping that is off by half a level changes the value by about 3.5% only, less
+        // than the tolerance: this test fixes the LOD to about a level, not to a fraction of one.
+        Lighting wrong = environmentLighting(rig, c);
+        const auto cube_for_wrong = wrong.prefiltered;
+        wrong.prefiltered = [cube_for_wrong](const V3 &d, double) {
+          return cube_for_wrong(d, 0.0);
+        };
+        const V3 other = shade(s, wrong, lut);
+        for (std::size_t k = 0; k < 3; ++k)
+          wrong_lod_difference = std::max(wrong_lod_difference,
+                                          std::fabs(other[k] - expected[k]) / (expected[k] + 0.05));
+      }
+      if (const auto frame = render(rig, c))
+        expectColor(*frame, expected, 1.0, c.name, seamless_matters ? 0.40 : 0.06);
+    }
+    context.check(spread > 0.03,
+                  device + ": the reference changes with the roughness (" + view.name + ")");
+    if (view.eye)
+      context.check(wrong_lod_difference > 0.10,
+                    device + ": the LOD is distinguishable from level 0 (" + view.name + ", got " +
+                        std::to_string(wrong_lod_difference) + ")");
+  }
+
+  // (d) the rotation: d_env = R * d_world, row-major. R turns +X into -Z (a quarter turn about Y):
+  // a surface facing +X now sees what a surface facing -Z saw, in the diffuse and the mirror term.
+  {
+    const std::array<double, 9> turn{0, 0, 1, 0, 1, 0, -1, 0, 0};
+    for (const bool metal : {false, true}) {
+      Case rotated =
+          facingCase(facings[0], device + (metal ? ": rotated mirror" : ": rotated diffuse"));
+      rotated.rotation = turn;
+      rotated.material =
+          metal ? lit({1.0F, 1.0F, 1.0F}, {1.0F, 0.3F}) : lit({0.8F, 0.8F, 0.8F}, {0.0F, 1.0F});
+      Case plain = rotated;
+      plain.rotation = asset::kIdentityRotation;
+      const V3 with = shade(surfaceOf(rotated), environmentLighting(rig, rotated), lut);
+      const V3 without = shade(surfaceOf(plain), environmentLighting(rig, plain), lut);
+      double difference = 0.0;
+      for (std::size_t k = 0; k < 3; ++k)
+        difference = std::max(difference, std::fabs(with[k] - without[k]));
+      context.check(difference > 0.05, rotated.name + ": the rotation changes the reference");
+      if (const auto frame = render(rig, rotated))
+        expectColor(*frame, with, 1.0, rotated.name, 0.06);
+    }
+  }
+}
+
 void checkValidation(Rig &rig, const std::string &device) {
   const auto bad = [&](const auto &result, auto error, const std::string &what) {
     context.check(!result && result.error().code() == make_error_code(error),
@@ -1069,6 +1446,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &gpu) {
     checkLit(rig, gpu.device_name);
     checkNormalMap(rig, gpu.device_name);
     checkOthers(rig, gpu.device_name);
+    checkOrientation(rig, gpu.device_name);
     checkValidation(rig, gpu.device_name);
   }
   return context.failures == before ? gpu_loop::DeviceOutcome::passed
