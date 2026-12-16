@@ -161,7 +161,7 @@ renderer evaluates them); shadows.
 `<terreate/rendering/material.hpp>`: the glTF metallic-roughness material as a THIN CPU value. It holds resolved factors
 and a DESCRIPTION of every texture slot, not images. It includes no Asset header (the Asset bridge is
 `toMaterial` in the [Asset-Rendering Integration](asset_rendering.md)), knows no image, sampler, Vulkan object, descriptor
-or shader, and uploads nothing: binding a material to the GPU is the next part of #289, and a custom material or shader
+or shader, and uploads nothing: binding a material to the GPU is part 2 of #289, in the [Rendering-Graphics Integration](rendering_graphics.md#the-pbr-preset-289-part-2), and a custom material or shader
 path never needs this type. All factors are LINEAR values.
 
 | Type | Content |
@@ -210,8 +210,8 @@ cutoff), `invalid_texture_slot` (a role that is not the role of its place). Thes
 
 | Part | Content | State |
 | --- | --- | --- |
-| 1 | The CPU `Material`, `validate`, `defaultMaterial`, and `toMaterial` in the Asset-Rendering Integration with the ignored-extension report | this part |
-| 2 | GPU binding (a per-material descriptor set 1 from the slots and roles) and a PBR shader preset with a directional light and IBL, in the Rendering-Graphics Integration | planned |
+| 1 | The CPU `Material`, `validate`, `defaultMaterial`, and `toMaterial` in the Asset-Rendering Integration with the ignored-extension report | implemented |
+| 2 | GPU binding (a per-material descriptor set 1: a uniform block and five textures) and the `pbr` shader preset with a directional light and IBL, in the [Rendering-Graphics Integration](rendering_graphics.md#the-pbr-preset-289-part-2); the texture and sampler helpers are in the Asset-Graphics Integration | implemented |
 | Later | Punctual lights in the PBR shader, further extensions (clearcoat, sheen, transmission and the others `toMaterial` reports as ignored) | not planned in detail |
 
 ## Draw order: view-space depth and a stable sort (#287 part 2)
@@ -313,7 +313,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 | --- | --- |
 | #286 (common data) | This module. Geometry already holds the Bounds and View/unproject conventions; Rendering holds `Transform`, the camera `View` and `Light`. |
 | #287 (mesh rendering) | Implemented as the separate [Rendering-Graphics Integration](rendering_graphics.md), a consumer of `Transform`, `View` and `DirectionalLight`. Part 2 adds the CPU draw-order helpers of this module (`viewDepth`, `sortByDepth`, see "Draw order"). |
-| #289 (PBR) | Part 1 is the CPU `Material` of this module (see "Materials"); the GPU binding and the PBR shader are the next part, in an Integration. |
+| #289 (PBR) | Part 1 is the CPU `Material` of this module (see "Materials"); part 2, the GPU binding and the PBR shader, is in the Rendering-Graphics Integration (see its "The PBR preset"). |
 | Geometry (#326, #327, #328) | The conventions and the reader of `ProjectionOptions` (frustum extraction, screen picking). |
 | Asset | Not a dependency. `Transform` mirrors `asset::TrsTransform`; the bridge is part 3, the separate [Asset-Rendering Integration](asset_rendering.md). |
 

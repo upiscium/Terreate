@@ -962,3 +962,38 @@ the explicit steps, by `submitImageUpload` (own wait, retirement through a `Reti
 only after the fence signaled) and by `uploadImageBlocking`, each with and without the transition, is read back
 from the layout the plan states and must equal the `ImageData` and the explicit result byte for byte. The
 timeout path is not exercised (it needs a hung GPU).
+
+## Textures by role: formats and samplers for a material (#289 part 2)
+
+`<terreate/integration/asset_graphics/texture_upload.hpp>` adds the few CPU-only helpers that put an Asset texture on the
+GPU the way a material slot needs it. They change none of the steps above (`planImageUpload`, `createImage`,
+`imageUploadItems`, the convenience layer): mips are still generated only when the application names `MipGeneration::cpu_box`
+or `gpu_blit` (the default is `none`), nothing is uploaded implicitly, and walking a `ModelData`'s materials, textures,
+images and samplers is NOT a library function (`examples/pbr` assembles them; the consumer of the result is the
+[PBR preset](rendering_graphics.md#the-pbr-preset-289-part-2)).
+
+- `TextureRole` (`srgb_color`, `linear_data`, `normal_map`; 0 is invalid) is an Asset-Graphics-level enum with the meaning of
+  `rendering::TextureRole`. This Integration cannot include Rendering, so the role is a plain value the application converts
+  from the slot's role (the numbers and names are the same).
+- `textureFormat(pixel_format, role)` is the Vulkan format `planImageUpload` would choose for an image of that pixel
+  format whose interpretation is the role's: `*_SRGB` for 8-bit `srgb_color`, `*_UNORM` for every 8-bit linear role and for
+  16-bit formats, `*_SFLOAT` for the float formats. `TextureUploadError::role_not_allowed` for a role `asset::validate`
+  would refuse for that format (an sRGB role is for the 8-bit formats only, a normal map for integer formats with at least
+  two components), `invalid_role` for a value that is not a role, `ImageUploadError::unsupported_format` for `rgb8`.
+- `withTextureRole(image, role)` sets `ImageData::interpretation` from the role and validates the result. **The role wins
+  over the interpretation the decoder set**: a decoder marks an 8-bit PNG sRGB, and the same bytes used as a
+  metallic-roughness texture must be read through a UNORM format, so `withTextureRole(std::move(image),
+  linear_data)` flips the interpretation and the usual plan then picks the UNORM format. No pixel is converted: only the
+  way the bytes are read changes. The image is taken by value (move it to avoid copying the pixels; after an error it is
+  gone, pass a copy if you still need it) and `asset::validate`'s error (for example `interpretation_not_allowed`) is
+  returned unchanged. The role is not checked against the alpha mode or the usage.
+- `samplerDescription(asset::SamplerData, mip_levels = 0)` is the `graphics::SamplerDescription` of a glTF sampler: the
+  filters, the wraps (`repeat`, `mirrored_repeat`, `clamp_to_edge`), `SamplerMipmapMode::none` as the nearest mip mode with
+  `maxLod` 0 (base level only), `nearest` and `linear` as the matching mip modes with `maxLod` the last level
+  (`mip_levels - 1`, or `VK_LOD_CLAMP_NONE` when `mip_levels` is 0), no anisotropy, no LOD bias, normalised coordinates.
+  `asset::SamplerData{}` is the "no sampler" default (linear, linear, linear, repeat). The result is plain data: edit it
+  (anisotropy, border colour) before `graphics::createSampler`.
+
+Errors are `TextureUploadError` (category `terreate.integration.asset_graphics.texture_upload`) plus the errors named
+above, unchanged. Test: `integration.asset_graphics.texture` (every mapping, the table cross-checked against
+`planImageUpload`, the role-wins behaviour, the refusals).

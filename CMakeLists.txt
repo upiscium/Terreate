@@ -2124,6 +2124,40 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION
         "integration\\.rendering_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
 
+    add_executable(terreate_integration_rendering_graphics_pbr_shaders_tests
+      tests/test_integration_rendering_graphics_pbr_shaders.cpp)
+    target_link_libraries(terreate_integration_rendering_graphics_pbr_shaders_tests PRIVATE
+      Terreate::IntegrationRenderingGraphics)
+    terreate_configure_target(terreate_integration_rendering_graphics_pbr_shaders_tests)
+    add_test(NAME integration.rendering_graphics.pbr_shaders
+      COMMAND terreate_integration_rendering_graphics_pbr_shaders_tests)
+    set_tests_properties(integration.rendering_graphics.pbr_shaders PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.rendering_graphics\\.pbr_shaders: pbr_shaders=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.rendering_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    # #289 part 2: the PBR preset drawn offscreen and read back, compared with a CPU twin of the
+    # shader (needs the Asset-Graphics Integration for the meshes, textures and the IBL upload, and
+    # examples/ibl/ibl_content.hpp for the procedural environment).
+    if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+      add_executable(terreate_integration_rendering_graphics_pbr_draw_tests
+        tests/test_integration_rendering_graphics_pbr_draw.cpp)
+      target_link_libraries(terreate_integration_rendering_graphics_pbr_draw_tests PRIVATE
+        Terreate::IntegrationRenderingGraphics Terreate::IntegrationAssetGraphics)
+      target_include_directories(terreate_integration_rendering_graphics_pbr_draw_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/ibl")
+      terreate_configure_target(terreate_integration_rendering_graphics_pbr_draw_tests)
+      add_test(NAME integration.rendering_graphics.pbr_draw
+        COMMAND terreate_integration_rendering_graphics_pbr_draw_tests)
+      set_tests_properties(integration.rendering_graphics.pbr_draw PROPERTIES
+        PASS_REGULAR_EXPRESSION
+          "integration\\.rendering_graphics\\.pbr_draw: pbr_draw=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION
+          "integration\\.rendering_graphics\\.pbr_draw: pbr_draw=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "integration\\.rendering_graphics.*: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+    endif()
+
     # The scene of examples/mesh (mesh upload through the Asset-Graphics Integration, the mesh
     # shaders and the draw recorder) drawn offscreen with the example's own header and read back.
     if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
@@ -2141,8 +2175,25 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
           "example\\.mesh_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
     endif()
 
+    # The scene of examples/pbr (the PBR preset: a grid of spheres and a glTF-like material, the
+    # environment of examples/ibl) drawn offscreen with the example's own header and read back.
+    if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+      add_executable(terreate_example_pbr_scene_tests tests/test_example_pbr_scene.cpp)
+      target_link_libraries(terreate_example_pbr_scene_tests PRIVATE
+        Terreate::IntegrationRenderingGraphics Terreate::IntegrationAssetGraphics)
+      target_include_directories(terreate_example_pbr_scene_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/pbr" "${PROJECT_SOURCE_DIR}/examples/ibl")
+      terreate_configure_target(terreate_example_pbr_scene_tests)
+      add_test(NAME example.pbr_scene COMMAND terreate_example_pbr_scene_tests)
+      set_tests_properties(example.pbr_scene PROPERTIES
+        PASS_REGULAR_EXPRESSION "example\\.pbr_scene: pbr_scene=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION "example\\.pbr_scene: pbr_scene=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "example\\.pbr_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+    endif()
+
     set(_terreate_rendering_graphics_header_sources "")
-    foreach(_terreate_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw)
+    foreach(_terreate_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw pbr_shaders pbr_draw)
       set(_terreate_rendering_graphics_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/rendering_graphics_header_check/${_terreate_rendering_graphics_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_rendering_graphics_header_source}"
@@ -2907,6 +2958,8 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         # The mesh example draws with the Rendering-Graphics Integration as well (#287).
         if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
           add_subdirectory(examples/mesh)
+          # The PBR example (#289) too: the PBR preset of the same Integration.
+          add_subdirectory(examples/pbr)
         endif()
         # The IBL example samples an uploaded IblData (#290): the same Integration.
         add_subdirectory(examples/ibl)
@@ -3472,6 +3525,18 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       COMMAND terreate_integration_asset_graphics_image_plan_tests)
     set_tests_properties(integration.asset_graphics.image_plan PROPERTIES
       PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.image_plan: plan=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+
+    # #289 part 2: texture roles and sampler descriptions (CPU only).
+    add_executable(terreate_integration_asset_graphics_texture_tests
+      tests/test_integration_asset_graphics_texture.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_texture_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_texture_tests)
+    add_test(NAME integration.asset_graphics.texture
+      COMMAND terreate_integration_asset_graphics_texture_tests)
+    set_tests_properties(integration.asset_graphics.texture PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_graphics\\.texture: texture=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
 
     add_executable(terreate_integration_asset_graphics_image_tests

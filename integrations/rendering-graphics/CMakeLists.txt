@@ -13,8 +13,13 @@ add_library(terreate_integration_rendering_graphics STATIC
   src/mesh_shaders.cpp
   src/mesh_spirv.cpp
   src/mesh_draw.cpp
+  src/pbr_shaders.cpp
+  src/pbr_spirv.cpp
+  src/pbr_draw.cpp
   include/terreate/integration/rendering_graphics/mesh_shaders.hpp
-  include/terreate/integration/rendering_graphics/mesh_draw.hpp)
+  include/terreate/integration/rendering_graphics/mesh_draw.hpp
+  include/terreate/integration/rendering_graphics/pbr_shaders.hpp
+  include/terreate/integration/rendering_graphics/pbr_draw.hpp)
 target_include_directories(terreate_integration_rendering_graphics
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -45,7 +50,8 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
   FILES_MATCHING PATTERN "*.hpp")
 
 # The mesh shaders (#287, part 1): shaders/mesh.vert, mesh_unlit.frag and mesh_lambert.frag are
-# compiled OFFLINE by shaders/make_mesh_spirv.sh into src/mesh_spirv.cpp; no shader compiler is
+# compiled OFFLINE by shaders/make_mesh_spirv.sh into src/mesh_spirv.cpp (and pbr.vert and pbr.frag,
+# #289 part 2, into src/pbr_spirv.cpp by the same script); no shader compiler is
 # needed to build. The GLSL sources are NOT installed: the installed library carries the SPIR-V,
 # and an application that wants a custom shader takes the GLSL from the source tree (it is the
 # documented starting point) and builds its own pipeline from the description helpers. The drift
