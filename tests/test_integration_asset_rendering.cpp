@@ -6,9 +6,11 @@
 // functions.
 #include <terreate/asset/model_data.hpp>
 #include <terreate/geometry/matrix.hpp>
+#include <terreate/geometry/vector.hpp>
 #include <terreate/integration/asset_rendering/light.hpp>
 #include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/transform.hpp>
+#include <terreate/integration/asset_rendering/world.hpp>
 #include <terreate/rendering/light.hpp>
 #include <terreate/rendering/material.hpp>
 #include <terreate/rendering/rendering_error.hpp>
@@ -717,6 +719,266 @@ void testMaterialErrors() {
   edge.alpha_cutoff = 0.0F;
   check(static_cast<bool>(bridge::toMaterial(edge)), "the ends of the ranges convert");
 }
+
+// ---------------------------------------------------------------------------------------------
+// worldPlacements (world.hpp). Expected values are computed by hand: translations, a half turn
+// about Y (R = diag(-1, 1, -1)), scales and a shear matrix are all exact in binary floating point.
+
+asset::TrsTransform trsAt(float x, float y, float z) {
+  asset::TrsTransform trs;
+  trs.translation = {x, y, z};
+  return trs;
+}
+
+// A model with `node_count` empty nodes. glTF mesh 0 has two primitives (primitive 0 with material
+// 0, primitive 1 with none), glTF mesh 1 has one (primitive 2, material 1). `meshes` has 3 entries.
+asset::ModelData skeleton(std::size_t node_count) {
+  asset::ModelData model;
+  model.meshes.resize(3);
+  model.materials.resize(2);
+  model.primitives = {{0, 0}, {1, std::nullopt}, {2, 1}};
+  model.model_meshes = {{"two", {0, 1}}, {"one", {2}}};
+  model.lights.resize(1);
+  model.nodes.resize(node_count);
+  return model;
+}
+
+bool pointNear(const geometry::Mat4 &world, const geometry::Vec3 &p, double x, double y, double z) {
+  const geometry::Vec3 q = geometry::transformPoint(world, p);
+  return near(q[0], x, 1e-6) && near(q[1], y, 1e-6) && near(q[2], z, 1e-6);
+}
+
+void testWorldEmptyAndNoScene() {
+  const auto empty = bridge::worldPlacements(asset::ModelData{});
+  check(empty && empty->primitives.empty() && empty->lights.empty() && !empty->scene,
+        "an empty model gives an empty result");
+
+  // No scene: every parentless node is a root, in index order. Node 0 (a root) has the child 2;
+  // node 1 is a second root; node 2 is the child of node 0, so it is not a root.
+  asset::ModelData model = skeleton(3);
+  model.nodes[0].transform = trsAt(1.0F, 2.0F, 3.0F);
+  model.nodes[0].children = {2};
+  model.nodes[0].mesh = 1;
+  model.nodes[1].transform = trsAt(0.0F, 0.0F, -4.0F);
+  model.nodes[1].mesh = 1; // instancing: mesh 1 is on node 0 and on node 1
+  model.nodes[2].transform = trsAt(10.0F, 0.0F, 0.0F);
+  model.nodes[2].mesh = 0;
+  const auto result = bridge::worldPlacements(model);
+  check(static_cast<bool>(result), "a model with no scene is walked");
+  if (!result)
+    return;
+  check(!result->scene, "no scene was selected");
+  // Pre-order: node 0, its child node 2 (two primitives), then root node 1.
+  check(result->primitives.size() == 4, "one entry per primitive of each mesh node");
+  if (result->primitives.size() != 4)
+    return;
+  const auto &p = result->primitives;
+  check(p[0].node == 0 && p[0].model_mesh == 1 && p[0].primitive == 2 && p[0].mesh == 2 &&
+            p[0].material == std::optional<std::size_t>{1},
+        "the indices of the first entry");
+  check(pointNear(p[0].world, {0.0F, 0.0F, 0.0F}, 1.0, 2.0, 3.0), "node 0 world origin");
+  check(p[1].node == 2 && p[1].model_mesh == 0 && p[1].primitive == 0 && p[1].mesh == 0 &&
+            p[1].material == std::optional<std::size_t>{0},
+        "the first primitive of mesh 0");
+  check(p[2].node == 2 && p[2].primitive == 1 && p[2].mesh == 1 && !p[2].material,
+        "the second primitive of mesh 0, no material");
+  check(pointNear(p[1].world, {0.0F, 0.0F, 0.0F}, 11.0, 2.0, 3.0) && p[1].world == p[2].world,
+        "the child is placed by parent * local, both primitives share the node's matrix");
+  check(p[3].node == 1 && p[3].model_mesh == 1 && p[3].primitive == 2 &&
+            pointNear(p[3].world, {1.0F, 1.0F, 1.0F}, 1.0, 1.0, -3.0),
+        "the second root instances mesh 1 at its own place");
+  check(p[0].primitive == p[3].primitive && p[0].world != p[3].world,
+        "an instanced mesh gives two entries with different matrices");
+
+  // A cycle with no parentless node has no root: nothing is walked (and nothing loops).
+  asset::ModelData loop = skeleton(2);
+  loop.nodes[0].children = {1};
+  loop.nodes[1].children = {0};
+  loop.nodes[0].mesh = 0;
+  const auto none = bridge::worldPlacements(loop);
+  check(none && none->primitives.empty(), "no parentless node, no root");
+}
+
+void testWorldHierarchy() {
+  // Nested: a half turn about Y at (1, 0, 0) carries a child at (0, 0, 5) that carries a scaled
+  // grandchild at (1, 0, 0) with mesh 1 and a light. R = diag(-1, 1, -1).
+  asset::ModelData model = skeleton(3);
+  asset::TrsTransform turn = trsAt(1.0F, 0.0F, 0.0F);
+  turn.rotation = {0.0F, 1.0F, 0.0F, 0.0F};
+  model.nodes[0].transform = turn;
+  model.nodes[0].children = {1};
+  model.nodes[1].transform = trsAt(0.0F, 0.0F, 5.0F);
+  model.nodes[1].children = {2};
+  asset::TrsTransform scaled = trsAt(1.0F, 0.0F, 0.0F);
+  scaled.scale = {2.0F, 3.0F, 4.0F};
+  model.nodes[2].transform = scaled;
+  model.nodes[2].mesh = 1;
+  model.nodes[2].light = 0;
+  model.scenes = {{"s", {0}}};
+  const auto result = bridge::worldPlacements(model);
+  check(result && result->scene == std::optional<std::size_t>{0}, "scene 0 is walked");
+  if (!result || result->primitives.size() != 1 || result->lights.size() != 1) {
+    check(false, "one primitive and one light");
+    return;
+  }
+  const auto &world = result->primitives[0].world;
+  // child origin = (1,0,0) + R (0,0,5) = (1,0,-5); grandchild origin = child * (1,0,0) =
+  // (1,0,-5) + R (1,0,0) = (0,0,-5); its axes are R * diag(2,3,4): the point (1,1,1) goes to
+  // (0,0,-5) + R (2,3,4) = (-2, 3, -9).
+  check(pointNear(world, {0.0F, 0.0F, 0.0F}, 0.0, 0.0, -5.0), "grandchild origin");
+  check(pointNear(world, {1.0F, 1.0F, 1.0F}, -2.0, 3.0, -9.0), "grandchild axes (turn and scale)");
+  check(result->lights[0].world == world && result->lights[0].node == 2 &&
+            result->lights[0].light == 0,
+        "the light has the world matrix of its node");
+  // It is the Mat4 product, in this association order.
+  const auto expected =
+      geometry::multiply(geometry::multiply(bridge::toMat4(model.nodes[0].transform),
+                                            bridge::toMat4(model.nodes[1].transform)),
+                         bridge::toMat4(model.nodes[2].transform));
+  check(world == expected, "world = ((n0 * n1) * n2) as a Mat4 product");
+
+  // A matrix node keeps its shear: x' = x + y (column 1 is (1, 1, 0)), below a scale of 2.
+  asset::ModelData shear = skeleton(2);
+  asset::TrsTransform twice;
+  twice.scale = {2.0F, 2.0F, 2.0F};
+  shear.nodes[0].transform = twice;
+  shear.nodes[0].children = {1};
+  asset::MatrixTransform matrix;
+  matrix.matrix = {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 0.0F,
+                   0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+  shear.nodes[1].transform = matrix;
+  shear.nodes[1].mesh = 1;
+  const auto sheared = bridge::worldPlacements(shear);
+  check(sheared && sheared->primitives.size() == 1, "a matrix node is walked");
+  if (sheared && sheared->primitives.size() == 1) {
+    // (0,1,0) -> shear (1,1,0) -> scale (2,2,0); and (1,0,0) stays (2,0,0).
+    check(pointNear(sheared->primitives[0].world, {0.0F, 1.0F, 0.0F}, 2.0, 2.0, 0.0),
+          "the shear is kept");
+    check(pointNear(sheared->primitives[0].world, {1.0F, 0.0F, 0.0F}, 2.0, 0.0, 0.0),
+          "the shear leaves x alone");
+  }
+}
+
+void testWorldSceneSelection() {
+  // Two scenes: scene 0 has node 0, scene 1 has node 1. Node 2 is in none of them.
+  asset::ModelData model = skeleton(3);
+  for (std::size_t i = 0; i < 3; ++i) {
+    model.nodes[i].mesh = 1;
+    model.nodes[i].transform = trsAt(static_cast<float>(i + 1), 0.0F, 0.0F);
+  }
+  model.scenes = {{"a", {0}}, {"b", {1}}};
+  const auto first = bridge::worldPlacements(model);
+  check(first && first->scene == std::optional<std::size_t>{0} && first->primitives.size() == 1 &&
+            first->primitives[0].node == 0,
+        "no default scene: scenes[0]");
+  model.default_scene = 1;
+  const auto second = bridge::worldPlacements(model);
+  check(second && second->scene == std::optional<std::size_t>{1} &&
+            second->primitives.size() == 1 && second->primitives[0].node == 1 &&
+            pointNear(second->primitives[0].world, {0.0F, 0.0F, 0.0F}, 2.0, 0.0, 0.0),
+        "default_scene is used, node 2 is in no scene");
+  // Several roots keep the order of the scene.
+  model.scenes[1].roots = {2, 0};
+  const auto order = bridge::worldPlacements(model);
+  check(order && order->primitives.size() == 2 && order->primitives[0].node == 2 &&
+            order->primitives[1].node == 0,
+        "roots are visited in the scene's order");
+}
+
+void testWorldDeepAndPreOrder() {
+  // A chain of 200000 nodes (an explicit stack: no recursion limit), each one unit up in +Y.
+  constexpr std::size_t depth = 200000;
+  asset::ModelData chain = skeleton(depth);
+  for (std::size_t i = 0; i < depth; ++i) {
+    chain.nodes[i].transform = trsAt(0.0F, 1.0F, 0.0F);
+    if (i + 1 < depth)
+      chain.nodes[i].children = {i + 1};
+  }
+  chain.nodes[depth - 1].mesh = 1;
+  const auto result = bridge::worldPlacements(chain);
+  check(result && result->primitives.size() == 1 &&
+            pointNear(result->primitives[0].world, {0.0F, 0.0F, 0.0F}, 0.0,
+                      static_cast<double>(depth), 0.0),
+        "a very deep chain accumulates exactly");
+
+  // Pre-order with siblings: 0 -> (1 -> 3, 2).
+  asset::ModelData tree = skeleton(4);
+  tree.nodes[0].children = {1, 2};
+  tree.nodes[1].children = {3};
+  for (auto &node : tree.nodes)
+    node.mesh = 1;
+  const auto walked = bridge::worldPlacements(tree);
+  check(walked && walked->primitives.size() == 4 && walked->primitives[0].node == 0 &&
+            walked->primitives[1].node == 1 && walked->primitives[2].node == 3 &&
+            walked->primitives[3].node == 2,
+        "depth-first pre-order, children in order");
+}
+
+void testWorldErrors() {
+  using asset::ModelDataError;
+  const auto fails = [](const asset::ModelData &model, ModelDataError code) {
+    const auto result = bridge::worldPlacements(model);
+    return rendering_test::hasForeignError(result, code);
+  };
+  asset::ModelData good = skeleton(2);
+  good.nodes[0].children = {1};
+  good.nodes[1].mesh = 0;
+  good.nodes[1].light = 0;
+  good.scenes = {{"s", {0}}};
+  check(static_cast<bool>(bridge::worldPlacements(good)), "the base model of the error cases");
+
+  const auto mutated = [&](auto &&change) {
+    asset::ModelData m = good;
+    change(m);
+    return m;
+  };
+  check(fails(mutated([](asset::ModelData &m) { m.default_scene = 1; }),
+              ModelDataError::index_out_of_range),
+        "default_scene out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.scenes[0].roots = {5}; }),
+              ModelDataError::index_out_of_range),
+        "scene root out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.nodes[0].children = {1, 9}; }),
+              ModelDataError::index_out_of_range),
+        "child out of range");
+  check(fails(mutated([](asset::ModelData &m) {
+                m.scenes.clear();
+                m.nodes[0].children = {9};
+              }),
+              ModelDataError::index_out_of_range),
+        "child out of range, no scene");
+  check(fails(mutated([](asset::ModelData &m) { m.nodes[1].mesh = 2; }),
+              ModelDataError::index_out_of_range),
+        "node mesh out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.nodes[1].light = 1; }),
+              ModelDataError::index_out_of_range),
+        "node light out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.model_meshes[0].primitives = {0, 7}; }),
+              ModelDataError::index_out_of_range),
+        "mesh primitive out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.primitives[1].mesh = 3; }),
+              ModelDataError::index_out_of_range),
+        "primitive geometry out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.primitives[0].material = 2; }),
+              ModelDataError::index_out_of_range),
+        "primitive material out of range");
+  check(fails(mutated([](asset::ModelData &m) { m.nodes[1].children = {0}; }),
+              ModelDataError::multiple_parents),
+        "a cycle through the root is reached twice");
+  check(fails(mutated([](asset::ModelData &m) { m.scenes[0].roots = {0, 0}; }),
+              ModelDataError::multiple_parents),
+        "a repeated root");
+  check(fails(mutated([](asset::ModelData &m) { m.scenes[0].roots = {0, 1}; }),
+              ModelDataError::multiple_parents),
+        "a root that is also a child");
+  check(fails(mutated([](asset::ModelData &m) {
+                m.nodes.resize(3);
+                m.nodes[0].children = {1, 2};
+                m.nodes[2].children = {1};
+              }),
+              ModelDataError::multiple_parents),
+        "a node with two parents");
+}
 } // namespace
 
 int main() {
@@ -734,6 +996,11 @@ int main() {
   testMaterialTextureTransform();
   testMaterialIgnoredExtensions();
   testMaterialErrors();
+  testWorldEmptyAndNoScene();
+  testWorldHierarchy();
+  testWorldSceneSelection();
+  testWorldDeepAndPreOrder();
+  testWorldErrors();
   if (rendering_test::failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", rendering_test::test_name,
                  rendering_test::failures);

@@ -1130,6 +1130,7 @@ elseif(_component STREQUAL "IntegrationAssetRendering")
 #include <terreate/integration/asset_rendering/light.hpp>
 #include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/transform.hpp>
+#include <terreate/integration/asset_rendering/world.hpp>
 
 #include <type_traits>
 #include <utility>
@@ -1143,6 +1144,10 @@ static_assert(std::is_same_v<
         std::declval<const terreate::asset::LightData &>(),
         std::declval<const terreate::geometry::Mat4 &>())),
     terreate::Result<terreate::rendering::Light>>);
+static_assert(std::is_same_v<
+    decltype(terreate::integration::asset_rendering::worldPlacements(
+        std::declval<const terreate::asset::ModelData &>())),
+    terreate::Result<terreate::integration::asset_rendering::WorldPlacements>>);
 
 int main() { return 0; }
 ]=])
