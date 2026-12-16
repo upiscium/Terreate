@@ -369,6 +369,23 @@ void testMirroredPlan() {
   }
 }
 
+void testNormalMapNotShared() {
+  // The same image as a normal map and as metallic-roughness: both UNORM, but the mip chain of a
+  // normal map is renormalised and data is not, so they are two uploads.
+  auto loaded = ge::decode(ge::ormGlb(false), "orm.glb");
+  if (!check(static_cast<bool>(loaded), "the ORM model decodes"))
+    return;
+  asset::TextureRef normal;
+  normal.texture = 0;
+  loaded->model.materials[1].normal_texture = normal;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!check(static_cast<bool>(plan), "the plan is made"))
+    return;
+  const auto active = std::ranges::count_if(
+      plan->uploads, [](const std::optional<ge::TextureUpload> &u) { return u.has_value(); });
+  check(active == 2, "a normal map and linear data on one image are two uploads");
+}
+
 // ---- The file route ---------------------------------------------------------------------------
 
 void writeFile(const std::filesystem::path &path, const std::string &text) {
@@ -433,6 +450,7 @@ int main() try {
   testCraftedReport();
   testUnavailableTextures();
   testSharedTextures();
+  testNormalMapNotShared();
   testMirroredPlan();
   testFiles();
   if (failures != 0) {

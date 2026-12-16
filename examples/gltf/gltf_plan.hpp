@@ -319,7 +319,7 @@ inline auto slots(rendering::Material &material)
   struct UploadKey {
     std::size_t image;
     std::optional<std::size_t> sampler;
-    bool srgb;
+    Role role; // not only the format class: normal-map mips are renormalised, data mips are not
     std::size_t table;
   };
   std::vector<UploadKey> upload_keys;
@@ -363,9 +363,9 @@ inline auto slots(rendering::Material &material)
       } else {
         // One upload per (image, sampler, format): normal maps and linear data are both UNORM.
         const asset::TextureData &texture = model.textures[use.texture];
-        const bool srgb = use.role == Role::srgb_color;
+        const Role srgb = use.role; // the key: srgb, linear and normal-map uploads differ
         const auto found = std::ranges::find_if(upload_keys, [&](const UploadKey &key) {
-          return key.image == *texture.image && key.sampler == texture.sampler && key.srgb == srgb;
+          return key.image == *texture.image && key.sampler == texture.sampler && key.role == srgb;
         });
         if (found != upload_keys.end()) {
           if (found->table != use.texture) {
@@ -381,10 +381,10 @@ inline auto slots(rendering::Material &material)
             // The texture is already uploaded in the other format: a second upload.
             table = plan.uploads.size();
             plan.uploads.emplace_back();
-            report.textures.push_back(
-                where + "texture " + std::to_string(use.texture) +
-                " is uploaded twice (sRGB for colour, UNORM for data): " + "table entry " +
-                std::to_string(table) + " is the " + (srgb ? "sRGB" : "UNORM") + " copy");
+            report.textures.push_back(where + "texture " + std::to_string(use.texture) +
+                                      " is uploaded twice (sRGB for colour, UNORM for data): " +
+                                      "table entry " + std::to_string(table) + " is the " +
+                                      (srgb == Role::srgb_color ? "sRGB" : "UNORM") + " copy");
           }
           plan.uploads[table] = TextureUpload{use.texture, use.role};
           upload_keys.push_back({*texture.image, texture.sampler, srgb, table});
@@ -486,6 +486,11 @@ inline auto slots(rendering::Material &material)
     const auto *tangent = mesh.find({asset::AttributeSemantic::tangent, 0, {}});
     const auto *color = mesh.find({asset::AttributeSemantic::color, 0, {}});
     draw.mirrored = determinant < 0.0F;
+    if (draw.mirrored && draw.tangent && plan.materials[draw.material].material.normal_texture) {
+      report.refused.push_back(
+          label + "mirrored node with a tangent and a normal map: the shader's bitangent sign is "
+                  "not corrected, the normal map's green channel is inverted");
+    }
     draw.tangent = tangent != nullptr && tangent->format == asset::AttributeFormat::float32x4;
     draw.vertex_color = color != nullptr && (color->format == asset::AttributeFormat::float32x3 ||
                                              color->format == asset::AttributeFormat::float32x4);

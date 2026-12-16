@@ -298,8 +298,9 @@ inline auto Scene::uploadContent(graphics::Device &device, const graphics::Alloc
       continue;
     auto texture = uploadTexture(device, allocator, queue, t);
     if (!texture) {
-      notes_.push_back("texture " + std::to_string(t) + ": " + texture.error().code().message() +
-                       " (" + texture.error().context() + "); its slots use the default texture");
+      notes_.push_back("table entry " + std::to_string(t) + ": " +
+                       texture.error().code().message() + " (" + texture.error().context() +
+                       "); its slots use the default texture");
       plan_.uploads[t].reset();
       continue;
     }

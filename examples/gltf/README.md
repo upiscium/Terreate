@@ -59,22 +59,19 @@ hand-written JSON; the `makeGlb` pattern of `tests/test_adapter_asset_gltf_cgltf
 A primitive is **not drawn**, with the reason printed, when its mesh has no `NORMAL` (flat normals are not generated) or a
 topology that is not a triangle list or strip (lines, points, fans). A mesh with no `TEXCOORD_0` IS drawn, because the
 PBR preset reads it: the example gives its own copy of the mesh a **zero UV stream**, so every texture of that
-material samples its first texel (a textured material shows one colour); the printed report names each such primitive
-(and `--strict` counts it). Also reported: a texture slot whose texture is KTX2-only or uses texcoord set 1 or higher (the
+material samples its first texel (a textured material shows one colour); the printed report names each such mesh (at its first node, and `--strict` counts it). Also reported: a texture slot whose texture is KTX2-only or uses texcoord set 1 or higher (the
 PBR preset reads set 0), a light that is not the first directional one, a world matrix that is singular. Not shaded at all:
 animations, skins, morph targets, cameras (the decoder lists them), and the material extensions above.
 
 ### Texture uploads and mirrored nodes
 
 - **One image, two roles.** Uploads are shared by (image, sampler, format class): an ORM image used as occlusion AND as
-  metallic-roughness (both linear, UNORM) is ONE GPU texture and both slots are bound to it. Normal maps and linear data are
-  both UNORM. The same image as sRGB base colour and as linear data needs two uploads (two formats): the second is a table
+  metallic-roughness (both linear, UNORM) is ONE GPU texture and both slots are bound to it. The key is the role (sRGB, linear, normal map), not only the Vulkan format, because the mip chain of a normal map is renormalised and that of data is not: a normal map and an ORM slot on one image are two uploads. The same image as sRGB base colour and as linear data needs two uploads (two formats): the second is a table
   entry after `ModelData::textures`, the slots are rewritten to name it, and the report lists what was shared or made twice
   (information; `--strict` does not count it, but the decoder itself warns about such an image, and that warning counts).
 - **Mirrored nodes.** A world matrix with a negative determinant (a negative scale) reverses the winding, as glTF says: such
   draws use a pipeline with the opposite front face (the front face is part of the pipeline, not dynamic), one more pipeline
-  per variant that has a mirrored draw. `rendering::normalMatrix` is the inverse transpose, which handles the mirroring, and
-  the shader's double sided flip follows `gl_FrontFacing`, so the lighting stays right.
+  per variant that has a mirrored draw. `rendering::normalMatrix` is the inverse transpose, which handles the mirroring, and the shader's double sided flip follows `gl_FrontFacing`, so lighting is right for normals and for the geometric frame (tested on boxes). Known limit: `pbr.vert` transforms a mesh TANGENT with the model matrix and keeps its sign, so on a mirrored node a normal map WITH a tangent attribute has an inverted bitangent; the report says so (a shader change is outside this example).
 
 ## Tests
 
