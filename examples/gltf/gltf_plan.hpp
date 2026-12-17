@@ -5,6 +5,12 @@
 //                 --toMaterial--> rendering::Material (+ the extensions it ignored)
 //                 --worldPlacements--> one world Mat4 per node's mesh primitive
 //                 --transformAabb--> the world bounds the camera frames
+//                 --extractFrustum, cullAabbs--> the draws a camera can see      (Culler)
+//                 --screenToRay, pickSortedAabbs, rayMesh--> the draw under a pixel (Picker)
+//
+// Culling and picking are this example's use of the Geometry module (#326, #327, #328): the
+// application owns the collection (the plan's draws and their world boxes) and decides when to
+// cull and to pick; there is no scene index.
 //
 // and everything the example does NOT do is reported, never dropped silently:
 //   unsupported : what the decoder listed in ModelData::unsupported (animations, skins, cameras,
@@ -27,8 +33,12 @@
 #include <terreate/asset/model_data.hpp>
 #include <terreate/asset/resource_resolver.hpp>
 #include <terreate/geometry/bounds.hpp>
+#include <terreate/geometry/cull.hpp>
+#include <terreate/geometry/frustum.hpp>
 #include <terreate/geometry/matrix.hpp>
 #include <terreate/geometry/matrix_ops.hpp>
+#include <terreate/geometry/pick.hpp>
+#include <terreate/geometry/ray.hpp>
 #include <terreate/integration/asset_rendering/light.hpp>
 #include <terreate/integration/asset_rendering/material.hpp>
 #include <terreate/integration/asset_rendering/world.hpp>
@@ -524,24 +534,55 @@ inline constexpr float camera_fov_y = 0.7853981634F; // 45 degrees
 /// The direction from the model to the eye (not normalised): in front, a little above.
 inline constexpr rendering::Vec3 camera_offset{0.0F, 0.18F, 1.0F};
 
-/// The camera that frames `bounds`: it looks at the centre of the box from `camera_offset`, far
-/// enough that the bounding sphere of the box fits in the narrower of the two fields of view, with
-/// the near and far planes just around it. `eLess` depth in 0..1.
-[[nodiscard]] inline auto frameView(const geometry::Aabb &bounds, float aspect)
+/// How the camera of `frameView` differs from the one that frames the whole model: the example's
+/// small way to look at PART of the scene, so that culling has something to cull. The defaults are
+/// the framing camera exactly.
+struct CameraOptions {
+  /// Radians: turns the eye about the vertical axis through the centre of the model.
+  float yaw = 0.0F;
+  /// Radians: raises the eye above its default elevation (negative lowers it).
+  float pitch = 0.0F;
+  /// The distance of the eye from the centre is divided by this: above 1 comes closer (the picture
+  /// then shows the middle of the model only), below 1 moves away. Finite and positive.
+  float zoom = 1.0F;
+};
+
+/// The camera that frames `bounds`: it looks at the centre of the box from `camera_offset` (turned
+/// by `camera`), far enough that the bounding sphere of the box fits in the narrower of the two
+/// fields of view (the distance divided by `camera.zoom`), with the near and far planes just around
+/// it. `eLess` depth in 0..1, finite far plane.
+[[nodiscard]] inline auto frameView(const geometry::Aabb &bounds, float aspect,
+                                    const CameraOptions &camera = {})
     -> terreate::Result<rendering::View> {
+  if (!(std::isfinite(camera.zoom) && camera.zoom > 0.0F && std::isfinite(camera.yaw) &&
+        std::isfinite(camera.pitch))) {
+    return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
+                                           "frameView", "the camera options are not usable"));
+  }
   const geometry::Vec3 centre = geometry::aabbCenter(bounds);
   const geometry::Vec3 half = geometry::aabbHalfExtent(bounds);
   const float radius =
       std::max(std::sqrt((half[0] * half[0]) + (half[1] * half[1]) + (half[2] * half[2])), 1e-3F);
   const float tan_half_y = std::tan(0.5F * camera_fov_y);
   const float tan_half = tan_half_y * std::min(1.0F, aspect); // the narrower field of view
-  const float distance = (1.05F * radius) * std::sqrt(1.0F + (1.0F / (tan_half * tan_half)));
-  const float length =
-      std::sqrt((camera_offset[0] * camera_offset[0]) + (camera_offset[1] * camera_offset[1]) +
-                (camera_offset[2] * camera_offset[2]));
-  const rendering::Vec3 eye{centre[0] + (distance * camera_offset[0] / length),
-                            centre[1] + (distance * camera_offset[1] / length),
-                            centre[2] + (distance * camera_offset[2] / length)};
+  const float distance =
+      (1.05F * radius) * std::sqrt(1.0F + (1.0F / (tan_half * tan_half))) / camera.zoom;
+  std::array<float, 3> direction{camera_offset[0], camera_offset[1], camera_offset[2]};
+  if (camera.yaw != 0.0F || camera.pitch != 0.0F) {
+    // The elevation and azimuth of the default offset plus the options; the elevation stays inside
+    // (-pi/2, pi/2) so the up vector is never parallel to the view direction.
+    const float elevation = std::clamp(
+        std::atan2(camera_offset[1], std::hypot(camera_offset[0], camera_offset[2])) + camera.pitch,
+        -1.5F, 1.5F);
+    const float azimuth = std::atan2(camera_offset[0], camera_offset[2]) + camera.yaw;
+    direction = {std::cos(elevation) * std::sin(azimuth), std::sin(elevation),
+                 std::cos(elevation) * std::cos(azimuth)};
+  }
+  const float length = std::sqrt((direction[0] * direction[0]) + (direction[1] * direction[1]) +
+                                 (direction[2] * direction[2]));
+  const rendering::Vec3 eye{centre[0] + (distance * direction[0] / length),
+                            centre[1] + (distance * direction[1] / length),
+                            centre[2] + (distance * direction[2] / length)};
   const auto view = rendering::lookAt(eye, centre, {0.0F, 1.0F, 0.0F});
   if (!view)
     return std::unexpected(view.error());
@@ -568,6 +609,257 @@ inline constexpr rendering::Vec3 camera_offset{0.0F, 0.18F, 1.0F};
   const float length = std::sqrt((x * x) + (y * y) + (z * z));
   light.direction = {x / length, y / length, z / length};
   return light;
+}
+
+// ---- Frustum culling (#327) ---------------------------------------------------------------------
+
+/// The frustum culling of the plan's draws by one camera. The COLLECTION is the application's: the
+/// world boxes are the plan's (`Draw::world_bounds`, `geometry::transformAabb` of each primitive's
+/// local bounds), copied once because the world matrices of this viewer never change; when they
+/// move, the application updates the boxes it hands to Geometry. There is no scene index, and the
+/// application decides when `cull` runs (once per frame here). Geometry does the test only:
+/// `extractFrustum` of the view-projection with the options that describe the View's projection
+/// (`rendering::frustumOptions`: depth range and reversed Z, so they are stated once, in the View),
+/// then `cullAabbs` over the boxes in order.
+class Culler {
+public:
+  explicit Culler(const Plan &plan) {
+    boxes_.reserve(plan.draws.size());
+    for (const Draw &draw : plan.draws)
+      boxes_.push_back(draw.world_bounds);
+    visible_.resize(boxes_.size());
+  }
+
+  /// The indices (into `Plan::draws`, ascending) of the draws whose box is not outside the frustum
+  /// of `view`: `intersecting` and `inside`. The span is valid until the next call. A box that
+  /// straddles a plane is kept (the test is conservative: a box near a corner of the frustum may be
+  /// kept although no part of its primitive is seen); a box that is outside is never kept.
+  [[nodiscard]] auto cull(const rendering::View &view)
+      -> terreate::Result<std::span<const std::uint32_t>> {
+    const auto frustum = geometry::extractFrustum(rendering::viewProjection(view),
+                                                  rendering::frustumOptions(view.options, true));
+    if (!frustum)
+      return std::unexpected(frustum.error());
+    const auto count = geometry::cullAabbs(*frustum, boxes_, visible_);
+    if (!count)
+      return std::unexpected(count.error());
+    return std::span<const std::uint32_t>(visible_.data(), *count);
+  }
+
+  [[nodiscard]] auto size() const noexcept -> std::size_t { return boxes_.size(); }
+
+private:
+  std::vector<geometry::Aabb> boxes_{};
+  std::vector<std::uint32_t> visible_{};
+};
+
+// ---- Picking (#328) -----------------------------------------------------------------------------
+
+/// What is under a pixel.
+struct PickHit {
+  /// The draw (index into `Plan::draws`); `node`, `mesh` (geometry) and `material` are its fields,
+  /// repeated for the report.
+  std::size_t draw = 0;
+  std::size_t node = 0;
+  std::size_t mesh = 0;
+  std::size_t material = 0;
+  /// The parameter of the ray `screenToRay` made, normalised so it is a DISTANCE from the point of
+  /// the ray on the near plane; `point` is the world point it names.
+  float t = 0.0F;
+  geometry::Vec3 point{};
+  /// The distance from the eye of the View to `point`.
+  float distance = 0.0F;
+  /// The triangle (of the primitive's list; a strip is converted to a list first) the ray crossed.
+  /// Meaningful only when `exact`.
+  std::uint32_t triangle = 0;
+  /// `true`: the surface was hit (`rayMesh`). `false`: only the box was, because the primitive
+  /// cannot be refined (its topology or positions cannot be read as triangles); `point` is then
+  /// where the ray enters the box.
+  bool exact = true;
+  /// How many boxes the ray crossed, and how many of them were refined with `rayMesh` before the
+  /// nearest surface hit settled the answer (the rest were nearer-than-best skipped).
+  std::size_t box_hits = 0;
+  std::size_t refined = 0;
+};
+
+/// The picking of the plan's draws: the coarse phase over the world boxes (`screenToRay`,
+/// `pickSortedAabbs`), then the exact phase per candidate in order of entry (`transformRay` with
+/// the inverse of the draw's world matrix and `rayMesh` over the primitive's triangles), which
+/// keeps the nearest surface hit. Both sides of a triangle are hit (`CullMode::none`): the ground
+/// is double sided, and a mirrored node has reversed winding. The alpha mode is not looked at: a
+/// blend or a mask primitive is picked like an opaque one (the cells of a mask texture that are
+/// discarded when drawing still count as the surface here).
+///
+/// The application owns the identity: the id of a target is the draw index.
+class Picker {
+public:
+  /// Reads the positions and the indices of the meshes the plan draws once (a copy; a strip is
+  /// converted to a triangle list), so a pick does no conversion. A mesh that cannot be read is
+  /// picked by its box only (`PickHit::exact` false), never missed.
+  [[nodiscard]] static auto create(const Plan &plan) -> Picker {
+    Picker picker;
+    picker.targets_.reserve(plan.draws.size());
+    picker.meshes_.resize(plan.model.meshes.size());
+    for (std::size_t i = 0; i < plan.draws.size(); ++i) {
+      const Draw &draw = plan.draws[i];
+      picker.targets_.push_back({static_cast<std::uint64_t>(i), draw.world_bounds});
+      if (picker.meshes_[draw.mesh])
+        continue;
+      picker.meshes_[draw.mesh] = readMesh(plan.model.meshes[draw.mesh]);
+    }
+    return picker;
+  }
+
+  /// The nearest draw under `point` (in the pixels of `viewport`, origin top left, as a window
+  /// cursor), or none. An error only for an unusable view or viewport (Geometry's error codes).
+  [[nodiscard]] auto pick(const Plan &plan, const rendering::View &view,
+                          const geometry::Viewport &viewport,
+                          const geometry::ScreenPoint &point) const
+      -> terreate::Result<std::optional<PickHit>> {
+    const auto inverse = rendering::inverseViewProjection(view);
+    if (!inverse)
+      return std::unexpected(inverse.error());
+    const auto unnormalised =
+        geometry::screenToRay(viewport, point, *inverse, rendering::unprojectOptions(view.options));
+    if (!unnormalised)
+      return std::unexpected(unnormalised.error());
+    // Distances rather than parameters of the near-to-far segment: normalisation is explicit.
+    const auto ray = geometry::normalizedRay(*unnormalised);
+    if (!ray)
+      return std::unexpected(ray.error());
+    const auto eye_matrix = geometry::invertAffine(view.view);
+    if (!eye_matrix)
+      return std::unexpected(eye_matrix.error());
+    const geometry::Vec3 eye{(*eye_matrix)[12], (*eye_matrix)[13], (*eye_matrix)[14]};
+
+    // Coarse: every box the ray enters, nearest entry first.
+    std::vector<geometry::PickHit> boxes(targets_.size());
+    const auto count = geometry::pickSortedAabbs(*ray, targets_, boxes);
+    if (!count)
+      return std::unexpected(count.error());
+    std::optional<PickHit> best;
+    PickHit counters;
+    counters.box_hits = *count;
+    const geometry::MeshRayOptions options{.triangle = {geometry::CullMode::none, 1e-12},
+                                           .validate_input = false};
+    for (std::size_t k = 0; k < *count; ++k) {
+      const geometry::PickHit &candidate = boxes[k];
+      // The box entry is a lower bound of every hit inside the box: nothing later can be nearer.
+      if (best && candidate.t_near > best->t)
+        break;
+      const Draw &draw = plan.draws[candidate.index];
+      const auto &mesh = meshes_[draw.mesh];
+      float t = candidate.t_near;
+      std::uint32_t triangle = 0;
+      bool exact = false;
+      if (mesh && mesh->exact) {
+        const auto local_from_world = geometry::invertAffine(draw.world);
+        if (!local_from_world)
+          return std::unexpected(local_from_world.error());
+        const auto local = geometry::transformRay(*local_from_world, *ray);
+        if (!local)
+          return std::unexpected(local.error());
+        ++counters.refined;
+        const auto hit = mesh->query(*local, options);
+        if (!hit)
+          return std::unexpected(hit.error());
+        if (!*hit)
+          continue; // the ray passed the box and missed the triangles
+        t = (*hit)->t;
+        triangle = (*hit)->triangle_index;
+        exact = true;
+      }
+      if (best && !(t < best->t))
+        continue;
+      PickHit result;
+      result.draw = candidate.index;
+      result.node = draw.node;
+      result.mesh = draw.mesh;
+      result.material = draw.material;
+      result.t = t;
+      result.triangle = triangle;
+      result.exact = exact;
+      result.point = {ray->origin[0] + (t * ray->direction[0]),
+                      ray->origin[1] + (t * ray->direction[1]),
+                      ray->origin[2] + (t * ray->direction[2])};
+      const float dx = result.point[0] - eye[0];
+      const float dy = result.point[1] - eye[1];
+      const float dz = result.point[2] - eye[2];
+      result.distance = std::sqrt((dx * dx) + (dy * dy) + (dz * dz));
+      best = result;
+    }
+    if (best) {
+      best->box_hits = counters.box_hits;
+      best->refined = counters.refined;
+    }
+    return best;
+  }
+
+private:
+  struct MeshTriangles {
+    std::vector<float> positions{};
+    std::vector<std::uint16_t> indices16{};
+    std::vector<std::uint32_t> indices32{};
+    bool exact = false;
+
+    [[nodiscard]] auto query(const geometry::Ray &local,
+                             const geometry::MeshRayOptions &options) const
+        -> terreate::Result<std::optional<geometry::MeshHit>> {
+      if (!indices16.empty())
+        return geometry::rayMesh(local, positions, 3, geometry::IndexSpan{std::span(indices16)},
+                                 options);
+      if (!indices32.empty())
+        return geometry::rayMesh(local, positions, 3, geometry::IndexSpan{std::span(indices32)},
+                                 options);
+      return geometry::rayMesh(local, positions, 3, options);
+    }
+  };
+
+  static auto readMesh(const asset::MeshData &source) -> std::optional<MeshTriangles> {
+    asset::MeshData converted;
+    const asset::MeshData *mesh = &source;
+    if (source.topology == asset::PrimitiveTopology::triangle_strip) {
+      auto list = asset::convertTopology(source, asset::PrimitiveTopology::triangle_list);
+      if (!list)
+        return MeshTriangles{};
+      converted = std::move(*list);
+      mesh = &converted;
+    }
+    const asset::AttributeStream *positions = mesh->positions();
+    if (mesh->topology != asset::PrimitiveTopology::triangle_list || positions == nullptr ||
+        positions->format != asset::AttributeFormat::float32x3)
+      return MeshTriangles{};
+    auto floats = positions->toFloats();
+    if (!floats)
+      return MeshTriangles{};
+    MeshTriangles result;
+    result.positions = std::move(*floats);
+    if (const auto *narrow = std::get_if<std::vector<std::uint16_t>>(&mesh->indices))
+      result.indices16 = *narrow;
+    else if (const auto *wide = std::get_if<std::vector<std::uint32_t>>(&mesh->indices))
+      result.indices32 = *wide;
+    result.exact = true;
+    return result;
+  }
+
+  std::vector<geometry::PickTarget> targets_{};
+  std::vector<std::optional<MeshTriangles>> meshes_{};
+};
+
+/// "node 3 'ball_a' mesh 0 'ball' material 0 'checker'" for a draw (the default material is named
+/// so), the line the viewer prints for a pick.
+[[nodiscard]] inline auto describe(const Plan &plan, const Draw &draw) -> std::string {
+  const asset::ModelNode &node = plan.model.nodes[draw.node];
+  std::string text = "node " + std::to_string(draw.node) + " '" + node.name + "'";
+  if (node.mesh && *node.mesh < plan.model.model_meshes.size()) {
+    text += " mesh " + std::to_string(*node.mesh) + " '" +
+            plan.model.model_meshes[*node.mesh].name + "'";
+  }
+  text += draw.material < plan.model.materials.size()
+              ? " material " + std::to_string(draw.material) + " '" +
+                    plan.model.materials[draw.material].name + "'"
+              : std::string(" material default");
+  return text;
 }
 
 } // namespace gltf_example

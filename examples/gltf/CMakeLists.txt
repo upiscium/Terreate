@@ -37,3 +37,31 @@ set_tests_properties(example.gltf_strict PROPERTIES
   SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize)=SKIP"
   FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
   TIMEOUT 120)
+
+# Culling and picking (refs #326 #327 #328), through the window: a camera that sees part of the model
+# (`--zoom 6`) reports draws culled, `--no-cull` reports none (and draws all), and `--pick X,Y` picks
+# once at the first frame and prints a hit or a miss (the exact nodes and distances are the CPU test
+# example.gltf_plan and the GPU test example.gltf_scene; the window size here is the window system's).
+add_test(NAME example.gltf_cull
+  COMMAND terreate_example_gltf --zoom 6 --frames 5 --require-validation)
+set_tests_properties(example.gltf_cull PROPERTIES
+  PASS_REGULAR_EXPRESSION "example\\.gltf: cull=on draws=8 visible=[0-9]+ culled=[1-9][0-9]*\n.*example\\.gltf: frames=PASS"
+  SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize)=SKIP"
+  FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
+  TIMEOUT 120)
+
+add_test(NAME example.gltf_nocull
+  COMMAND terreate_example_gltf --zoom 6 --no-cull --frames 5 --require-validation)
+set_tests_properties(example.gltf_nocull PROPERTIES
+  PASS_REGULAR_EXPRESSION "example\\.gltf: cull=off draws=8 visible=8 culled=0\n.*example\\.gltf: frames=PASS"
+  SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize)=SKIP"
+  FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
+  TIMEOUT 120)
+
+add_test(NAME example.gltf_pick
+  COMMAND terreate_example_gltf --pick 320,330 --frames 5 --require-validation)
+set_tests_properties(example.gltf_pick PROPERTIES
+  PASS_REGULAR_EXPRESSION "example\\.gltf: pick source=option x=320\\.0 y=330\\.0 (hit node [0-9]+ |miss\n).*example\\.gltf: frames=PASS"
+  SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize)=SKIP"
+  FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
+  TIMEOUT 120)

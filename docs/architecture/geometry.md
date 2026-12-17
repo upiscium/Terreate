@@ -238,7 +238,7 @@ const geometry::Vec3 moved = geometry::transformPoint(model, box.max); // (6, 2,
 | Work | Relation |
 | --- | --- |
 | #286 (common data: Transform, Light, Bounds, View) | Geometry defines the `Bounds` shapes and the View/unproject conventions (matrix layout, clip space). #286 keeps `Transform` and `Light`. |
-| #327, #328 (culling, picking) | Bounds (part 2), frustum extraction, classification and culling (part 3), rays, mesh ray queries and picking (part 4). |
+| #327, #328 (culling, picking) | Bounds (part 2), frustum extraction, classification and culling (part 3), rays, mesh ray queries and picking (part 4). CONSUMER: `examples/gltf` (the glTF viewer) culls its draws every frame with `extractFrustum` and `cullAabbs` over the world boxes of its primitives, and picks the draw under a pixel with `screenToRay`, `pickSortedAabbs` (coarse), then `transformRay` and `rayMesh` (exact), reading the depth options from the Rendering `View` (`frustumOptions`, `unprojectOptions`); the application owns the collection and the timing, there is no scene index. See `examples/gltf/README.md`. |
 | #331 (DebugDraw) | A consumer of `Aabb`, `Sphere`, `Obb` and `Plane`. |
 | #357 (GPU culling) | The CPU functions are its oracle; the conservative semantics above are what a GPU version must match. |
 | #320, #321 (animation) | Not served: static bind-pose bounds only. |

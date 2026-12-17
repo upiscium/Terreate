@@ -858,6 +858,166 @@ gpu_loop::DeviceOutcome drawModel(Rig &rig, const ge::Bytes &glb, const char *na
   return gpu_loop::DeviceOutcome::passed;
 }
 
+/// Makes the scene of the generated model for `rig` (the part of `drawModel` before the picture).
+bool makeDemoScene(Rig &rig, const terreate::asset::IblData &data) {
+  auto loaded = ge::decode(ge::demoGlb(), "demo");
+  if (!context.succeeded(loaded, "decode demo"))
+    return false;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!context.succeeded(plan, "prepare demo"))
+    return false;
+  const auto &limits = rig.gpu.candidate.capabilities().properties.limits;
+  ge::SceneOptions options;
+  options.uniform_offset_alignment =
+      static_cast<std::uint32_t>(limits.minUniformBufferOffsetAlignment);
+  options.max_push_constants_size = limits.maxPushConstantsSize;
+  rig.scene.reset();
+  auto scene = ge::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue, target_format,
+                                 rig.depth_format, 1, options, data, std::move(*plan));
+  if (!context.succeeded(scene, "Scene::create demo"))
+    return false;
+  rig.scene.emplace(std::move(*scene));
+  return true;
+}
+
+std::size_t differingPixels(const Image &a, const Image &b) {
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < a.pixels.size(); ++i)
+    if (a.pixels[i] != b.pixels[i])
+      ++count;
+  return count;
+}
+
+bool contains(std::span<const std::uint32_t> draws, const ge::Plan &plan, std::size_t node) {
+  return std::ranges::any_of(draws, [&](std::uint32_t i) { return plan.draws[i].node == node; });
+}
+
+/// Frustum culling and picking in the GPU scene (#326, #327, #328): a camera that sees only part of
+/// the scene (`--zoom 6`) culls ball_a and the mask quad; their draws are NOT in the recorded draw
+/// list, and the picture is bit for bit the one of the same camera with culling off (every draw
+/// recorded): the culled draws were entirely outside the frustum. A pick then tints the draw it
+/// found, which changes pixels inside that draw's bounds only.
+gpu_loop::DeviceOutcome exerciseCulling(Rig &rig, const terreate::asset::IblData &data) {
+  if (!makeDemoScene(rig, data))
+    return gpu_loop::DeviceOutcome::failed;
+  const float aspect = static_cast<float>(width) / static_cast<float>(height);
+  const auto zoomed = rig.scene->view(aspect, {0.0F, 0.0F, 6.0F});
+  const auto whole = rig.scene->view(aspect);
+  if (!context.succeeded(zoomed, "the zoomed camera") || !context.succeeded(whole, "the camera"))
+    return gpu_loop::DeviceOutcome::failed;
+  const ge::Plan &plan = rig.scene->plan();
+  const std::string device = rig.gpu.device_name;
+
+  // Culling on (the default).
+  rig.scene->setCulling(true);
+  const auto culled = renderFrame(rig, *zoomed);
+  if (!culled)
+    return gpu_loop::DeviceOutcome::failed;
+  const std::vector<std::uint32_t> culled_order(rig.scene->drawOrder().begin(),
+                                                rig.scene->drawOrder().end());
+  const auto culled_stats = rig.scene->cullStats();
+  // Culling off: every draw is recorded.
+  rig.scene->setCulling(false);
+  const auto full = renderFrame(rig, *zoomed);
+  if (!full)
+    return gpu_loop::DeviceOutcome::failed;
+  const std::vector<std::uint32_t> full_order(rig.scene->drawOrder().begin(),
+                                              rig.scene->drawOrder().end());
+  const auto full_stats = rig.scene->cullStats();
+
+  context.check(culled_stats.draws == 8 && culled_stats.visible == 6 && culled_stats.culled == 2,
+                device + ": --zoom 6 keeps 6 of 8 draws (visible " +
+                    std::to_string(culled_stats.visible) + ", culled " +
+                    std::to_string(culled_stats.culled) + ")");
+  context.check(culled_order.size() == 6 && !contains(culled_order, plan, ge::demo::ball_a) &&
+                    !contains(culled_order, plan, ge::demo::mask),
+                device + ": the culled draws (ball_a, mask) are not in the recorded draw list");
+  for (const std::size_t node : {ge::demo::ball_b, ge::demo::plain_ball, ge::demo::box,
+                                 ge::demo::ground, ge::demo::glass_near, ge::demo::glass_far})
+    context.check(contains(culled_order, plan, node),
+                  device + ": the visible draw of node " + std::to_string(node) + " is recorded");
+  context.check(full_order.size() == 8 && full_stats.visible == 8 && full_stats.culled == 0,
+                device + ": with culling off all 8 draws are recorded");
+  // The visible draws keep their relative order (the same sorting of the same depths).
+  std::vector<std::uint32_t> full_without_culled;
+  for (const std::uint32_t i : full_order)
+    if (plan.draws[i].node != ge::demo::ball_a && plan.draws[i].node != ge::demo::mask)
+      full_without_culled.push_back(i);
+  context.check(full_without_culled == culled_order,
+                device + ": culling does not reorder the draws that remain");
+
+  const std::size_t different = differingPixels(*culled, *full);
+  std::printf("%s: measure device=%s cull on=%zu draws off=%zu draws, differing pixels %zu\n",
+              test_name, device.c_str(), culled_order.size(), full_order.size(), different);
+  context.check(different == 0, device + ": the culled picture is identical to the full one (" +
+                                    std::to_string(different) + " pixels differ)");
+  const auto some_geometry =
+      std::ranges::count_if(culled->pixels, [](const Rgba &p) { return !isClear(p); });
+  context.check(some_geometry > 20000, device + ": the zoomed picture shows the scene (" +
+                                           std::to_string(some_geometry) + " pixels)");
+
+  // The whole-model camera culls nothing and so cannot change the picture either.
+  rig.scene->setCulling(true);
+  const auto whole_on = renderFrame(rig, *whole);
+  const auto whole_stats = rig.scene->cullStats();
+  rig.scene->setCulling(false);
+  const auto whole_off = renderFrame(rig, *whole);
+  if (!whole_on || !whole_off)
+    return gpu_loop::DeviceOutcome::failed;
+  context.check(whole_stats.culled == 0 && differingPixels(*whole_on, *whole_off) == 0,
+                device + ": the camera that frames the model culls nothing and draws the same");
+
+  // The pick: the pixel through the box's centre finds the box, tints it, and only pixels inside
+  // the box's bounds change.
+  rig.scene->setCulling(true);
+  const Mat4 vp = rendering::viewProjection(*zoomed);
+  const auto centre = project(vp, {0.0F, 0.4F, 1.0F});
+  if (!context.check(centre.has_value(), device + ": the box centre is in front of the camera"))
+    return gpu_loop::DeviceOutcome::failed;
+  const auto picked =
+      rig.scene->pick(*zoomed, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
+                      {centre->x, centre->y});
+  if (!context.succeeded(picked, "pick") ||
+      !context.check(picked->has_value() && plan.draws[(*picked)->draw].node == ge::demo::box,
+                     device + ": the pixel through the box's centre picks the box"))
+    return gpu_loop::DeviceOutcome::failed;
+  rig.scene->setHighlight((*picked)->draw);
+  const auto tinted = renderFrame(rig, *zoomed);
+  rig.scene->setHighlight(std::nullopt);
+  if (!tinted)
+    return gpu_loop::DeviceOutcome::failed;
+  const terreate::geometry::Aabb &box = plan.draws[(*picked)->draw].world_bounds;
+  float min_x = 1e9F, min_y = 1e9F, max_x = -1e9F, max_y = -1e9F;
+  for (int corner = 0; corner < 8; ++corner) {
+    const auto px = project(vp, {(corner & 1) != 0 ? box.max[0] : box.min[0],
+                                 (corner & 2) != 0 ? box.max[1] : box.min[1],
+                                 (corner & 4) != 0 ? box.max[2] : box.min[2]});
+    if (!px)
+      continue;
+    min_x = std::min(min_x, px->x);
+    max_x = std::max(max_x, px->x);
+    min_y = std::min(min_y, px->y);
+    max_y = std::max(max_y, px->y);
+  }
+  std::size_t inside = 0;
+  std::size_t outside = 0;
+  for (std::uint32_t y = 0; y < height; ++y)
+    for (std::uint32_t x = 0; x < width; ++x) {
+      if (culled->at(x, y) == tinted->at(x, y))
+        continue;
+      const bool in_box =
+          static_cast<float>(x) + 1.0F >= min_x && static_cast<float>(x) <= max_x + 1.0F &&
+          static_cast<float>(y) + 1.0F >= min_y && static_cast<float>(y) <= max_y + 1.0F;
+      (in_box ? inside : outside) += 1;
+    }
+  std::printf(
+      "%s: measure device=%s highlight changed %zu pixels inside the box bounds, %zu outside\n",
+      test_name, device.c_str(), inside, outside);
+  context.check(inside > 500 && outside == 0,
+                device + ": the highlight tints the picked box and nothing else");
+  return gpu_loop::DeviceOutcome::passed;
+}
+
 gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run, const terreate::asset::IblData &data) {
   const auto *plan = run.device.plan();
   if (plan == nullptr || !plan->enabledFeatures13().dynamicRendering) {
@@ -951,6 +1111,9 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run, const terreate::asset
       });
   if (mirrored_normal_outcome != gpu_loop::DeviceOutcome::passed)
     return mirrored_normal_outcome;
+  const auto culling_outcome = exerciseCulling(rig, data);
+  if (culling_outcome != gpu_loop::DeviceOutcome::passed)
+    return culling_outcome;
   rig.scene.reset();
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;
