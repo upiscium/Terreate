@@ -396,6 +396,19 @@ with `-DPBR_NO_IBL` (no set 2, no image-based code), and the `directional_ibl` b
 specialization description (id 4, `pbr_spec_lighting`), though no shader declares that constant (Vulkan ignores a map
 entry for an id the shader lacks), so that `validatePbrDraw` can compare it with `PbrDrawParams::lighting`.
 
+
+**The one-blob alternative was tried and does not work.** `pbr.frag` was changed to ONE module that declares set 2 and has a
+specialization constant `LIGHTING` (id 4: 1 `directional_ibl`, 2 `directional_ambient`) guarding the image-based block with
+`if (LIGHTING == 1u)`; the specialization entry set to 2 and a pipeline layout WITHOUT set 2 (two set layouts), drawn with two
+sets bound (`pbr_draw` on the RTX 4080; the harness stopped after the first device, so llvmpipe was not reached). The
+validation layer rejected it at `vkCreateGraphicsPipelines` for each of the three set-2 bindings: "SPIR-V
+([VK_SHADER_STAGE_FRAGMENT_BIT]) uses descriptor [Set 2, Binding 1] but the binding was not declared in the
+VkPipelineLayoutCreateInfo::pSetLayouts[2]" (VUID-VkGraphicsPipelineCreateInfo-layout-07988, "If a resource variable is declared
+in a shader and layout is not VK_NULL_HANDLE, the corresponding descriptor set in layout must match the shader stage"), and at
+`vkCmdDrawIndexed`: "The VkPipeline ... statically uses descriptor set 2, but all sets 0 to 2 are not compatible ... The set (2)
+is out of bounds for the number of sets bound (2)" (VUID for sets a bound shader statically uses). So the layer counts a declared
+resource as statically used whatever the specialization-constant branch, as the module is not specialized before this check.
+The experiment was reverted; the two-blob design stays.
 ### Descriptor sets
 
 Set 2 exists in the `directional_ibl` mode only; the table is the `directional_ibl` one, `directional_ambient` has sets 0
