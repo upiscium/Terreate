@@ -1,9 +1,9 @@
 #version 450
 // The fragment shader of the `pbr` mesh preset (#289, part 2): the glTF metallic-roughness
-// material lit by ONE directional light and image-based lighting (docs/architecture/
-// rendering_graphics.md, "The PBR preset", has the formulas and the tables). One SPIR-V blob; what
-// differs between draws is a specialization constant (the pipeline) or data in the material block
-// (the material).
+// material lit by ONE directional light and, as the lighting mode (see "Lighting modes" below),
+// image-based lighting or a constant ambient colour (docs/architecture/rendering_graphics.md, "The
+// PBR preset", has the formulas and the tables). Two SPIR-V blobs, one per lighting mode; what
+// differs between draws is a specialization constant (the pipeline) or data in the material block.
 //
 // Specialization constants (PbrVariant, one 4-byte value each, in the FRAGMENT stage):
 //   0 ALPHA_MODE   1 opaque (the output alpha is 1), 2 mask (discard below the cutoff, alpha 1),

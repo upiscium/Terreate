@@ -14,7 +14,7 @@
 // The SHA-256 of the GLSL these words were made from (the CTest
 // integration.rendering_graphics.mesh_shader_drift compares them with the files):
 // pbr.vert SHA-256: c610a8002232b04c5a52ce0243812df094036a54b35ce44c91eadc35802612e6
-// pbr.frag SHA-256: c6780435def9992d8f3bec331e504c6a904b6521873b53dc7a608cc70f600e56
+// pbr.frag SHA-256: 49a52604f61def38ed3ecf4d256c1d887faa4337a86069aa2ec0854959d1e447
 
 #include <terreate/integration/rendering_graphics/pbr_shaders.hpp>
 

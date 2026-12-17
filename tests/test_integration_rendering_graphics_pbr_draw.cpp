@@ -437,8 +437,9 @@ struct Case {
   std::array<double, 9> rotation = asset::kIdentityRotation;
   rendering::DirectionalLight light{{1, 1, 1}, 0.0F, {0, 0, -1}};
   float ibl_intensity = 1.0F;
-  // The lighting mode of the pipeline, the layouts and the draw (required by the library; the test
-  // names it in every case, the default is the one most cases use).
+  // The lighting mode of the pipeline, the layouts and the draw. The library requires it; this
+  // test struct defaults to `directional_ibl` (the mode of the older cases) and the no-IBL cases
+  // set it.
   rg::PbrLighting lighting = rg::PbrLighting::directional_ibl;
   std::array<float, 3> ambient{0, 0, 0};
   float tint_alpha = 1.0F;
@@ -1759,6 +1760,42 @@ void checkValidation(Rig &rig, const std::string &device) {
       wrong.draw.placement = rg::MeshDataPlacement::push_compact;
       bad(rg::validatePbrDraw(wrong), rg::PbrError::unsupported_placement,
           "the recorder refuses push_compact");
+    }
+    {
+      // The other direction: a pipeline made for directional_ambient (the IBL blob ignores the
+      // unknown constant id 4) drawn as directional_ibl.
+      rg::PbrPipelineRequest other;
+      other.placement = rg::MeshDataPlacement::uniform;
+      other.color_format = target_format;
+      other.variant = rg::pbrVariantOf(rendering::defaultMaterial(), true, false,
+                                       rg::PbrLighting::directional_ambient);
+      auto vertex = rg::createPbrShaderModule(inspect.device, rg::pbrVertexShaderFor(false, true));
+      auto fragment = rg::createPbrShaderModule(
+          inspect.device, rg::pbrFragmentShader(rg::PbrLighting::directional_ibl));
+      const auto description = rg::pbrPipelineDescription(inspect.mesh, other);
+      if (context.succeeded(vertex, "vertex") && context.succeeded(fragment, "fragment") &&
+          context.succeeded(description, "description for the ambient mode")) {
+        auto pipeline = graphics::createGraphicsPipeline(inspect.device, inspect.layout, *vertex,
+                                                         *fragment, *description);
+        if (context.succeeded(pipeline, "pipeline made for the ambient mode")) {
+          rg::PbrDrawParams wrong = params;
+          wrong.draw.pipeline = &*pipeline;
+          bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+              "a pipeline made for directional_ambient drawn as directional_ibl");
+        }
+        // A pipeline without the lighting entry (made before the mode existed).
+        auto edited = *description;
+        std::erase_if(edited.fragment_specialization.map_entries,
+                      [](const auto &e) { return e.constantID == rg::pbr_spec_lighting; });
+        auto old = graphics::createGraphicsPipeline(inspect.device, inspect.layout, *vertex,
+                                                    *fragment, edited);
+        if (context.succeeded(old, "pipeline without the lighting entry")) {
+          rg::PbrDrawParams wrong = params;
+          wrong.draw.pipeline = &*old;
+          bad(rg::validatePbrDraw(wrong), rg::PbrError::pipeline_mismatch,
+              "a pipeline without the lighting specialization entry");
+        }
+      }
     }
     // The lighting mode against what is given with it (IBL fixture: three sets, an environment).
     {
