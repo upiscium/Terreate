@@ -753,21 +753,25 @@ public:
       std::uint32_t triangle = 0;
       bool exact = false;
       if (mesh && mesh->exact) {
+        // A candidate that cannot be refined (a singular world matrix, a malformed index buffer)
+        // is picked by its box, like a mesh that cannot be read: one bad draw must not make every
+        // pick of the scene an error. Only the view and the viewport are errors of the pick.
         const auto local_from_world = geometry::invertAffine(draw.world);
-        if (!local_from_world)
-          return std::unexpected(local_from_world.error());
-        const auto local = geometry::transformRay(*local_from_world, *ray);
-        if (!local)
-          return std::unexpected(local.error());
-        ++counters.refined;
-        const auto hit = mesh->query(*local, options);
-        if (!hit)
-          return std::unexpected(hit.error());
-        if (!*hit)
-          continue; // the ray passed the box and missed the triangles
-        t = (*hit)->t;
-        triangle = (*hit)->triangle_index;
-        exact = true;
+        const auto local =
+            local_from_world
+                ? geometry::transformRay(*local_from_world, *ray)
+                : terreate::Result<geometry::Ray>(std::unexpected(local_from_world.error()));
+        const auto hit = local ? mesh->query(*local, options)
+                               : terreate::Result<std::optional<geometry::MeshHit>>(
+                                     std::unexpected(local.error()));
+        if (hit) {
+          ++counters.refined;
+          if (!*hit)
+            continue; // the ray passed the box and missed the triangles
+          t = (*hit)->t;
+          triangle = (*hit)->triangle_index;
+          exact = true;
+        }
       }
       if (best && !(t < best->t))
         continue;
@@ -838,7 +842,10 @@ private:
       result.indices16 = *narrow;
     else if (const auto *wide = std::get_if<std::vector<std::uint32_t>>(&mesh->indices))
       result.indices32 = *wide;
-    result.exact = true;
+    // An indexed mesh with no index is not a list of its vertices: box only.
+    result.exact = !std::holds_alternative<std::monostate>(mesh->indices)
+                       ? (!result.indices16.empty() || !result.indices32.empty())
+                       : true;
     return result;
   }
 
