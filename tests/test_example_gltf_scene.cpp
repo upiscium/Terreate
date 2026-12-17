@@ -900,30 +900,31 @@ bool contains(std::span<const std::uint32_t> draws, const ge::Plan &plan, std::s
 gpu_loop::DeviceOutcome exerciseCulling(Rig &rig, const terreate::asset::IblData &data) {
   if (!makeDemoScene(rig, data))
     return gpu_loop::DeviceOutcome::failed;
+  if (!rig.scene)
+    return gpu_loop::DeviceOutcome::failed;
+  ge::Scene &scene = *rig.scene;
   const float aspect = static_cast<float>(width) / static_cast<float>(height);
-  const auto zoomed = rig.scene->view(aspect, {0.0F, 0.0F, 6.0F});
-  const auto whole = rig.scene->view(aspect);
+  const auto zoomed = scene.view(aspect, {0.0F, 0.0F, 6.0F});
+  const auto whole = scene.view(aspect);
   if (!context.succeeded(zoomed, "the zoomed camera") || !context.succeeded(whole, "the camera"))
     return gpu_loop::DeviceOutcome::failed;
-  const ge::Plan &plan = rig.scene->plan();
+  const ge::Plan &plan = scene.plan();
   const std::string device = rig.gpu.device_name;
 
   // Culling on (the default).
-  rig.scene->setCulling(true);
+  scene.setCulling(true);
   const auto culled = renderFrame(rig, *zoomed);
   if (!culled)
     return gpu_loop::DeviceOutcome::failed;
-  const std::vector<std::uint32_t> culled_order(rig.scene->drawOrder().begin(),
-                                                rig.scene->drawOrder().end());
-  const auto culled_stats = rig.scene->cullStats();
+  const std::vector<std::uint32_t> culled_order(scene.drawOrder().begin(), scene.drawOrder().end());
+  const auto culled_stats = scene.cullStats();
   // Culling off: every draw is recorded.
-  rig.scene->setCulling(false);
+  scene.setCulling(false);
   const auto full = renderFrame(rig, *zoomed);
   if (!full)
     return gpu_loop::DeviceOutcome::failed;
-  const std::vector<std::uint32_t> full_order(rig.scene->drawOrder().begin(),
-                                              rig.scene->drawOrder().end());
-  const auto full_stats = rig.scene->cullStats();
+  const std::vector<std::uint32_t> full_order(scene.drawOrder().begin(), scene.drawOrder().end());
+  const auto full_stats = scene.cullStats();
 
   context.check(culled_stats.draws == 8 && culled_stats.visible == 6 && culled_stats.culled == 2,
                 device + ": --zoom 6 keeps 6 of 8 draws (visible " +
@@ -957,10 +958,10 @@ gpu_loop::DeviceOutcome exerciseCulling(Rig &rig, const terreate::asset::IblData
                                            std::to_string(some_geometry) + " pixels)");
 
   // The whole-model camera culls nothing and so cannot change the picture either.
-  rig.scene->setCulling(true);
+  scene.setCulling(true);
   const auto whole_on = renderFrame(rig, *whole);
-  const auto whole_stats = rig.scene->cullStats();
-  rig.scene->setCulling(false);
+  const auto whole_stats = scene.cullStats();
+  scene.setCulling(false);
   const auto whole_off = renderFrame(rig, *whole);
   if (!whole_on || !whole_off)
     return gpu_loop::DeviceOutcome::failed;
@@ -969,24 +970,32 @@ gpu_loop::DeviceOutcome exerciseCulling(Rig &rig, const terreate::asset::IblData
 
   // The pick: the pixel through the box's centre finds the box, tints it, and only pixels inside
   // the box's bounds change.
-  rig.scene->setCulling(true);
+  scene.setCulling(true);
   const Mat4 vp = rendering::viewProjection(*zoomed);
   const auto centre = project(vp, {0.0F, 0.4F, 1.0F});
-  if (!context.check(centre.has_value(), device + ": the box centre is in front of the camera"))
+  if (!centre) {
+    context.check(false, device + ": the box centre is in front of the camera");
     return gpu_loop::DeviceOutcome::failed;
+  }
   const auto picked =
-      rig.scene->pick(*zoomed, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
-                      {centre->x, centre->y});
-  if (!context.succeeded(picked, "pick") ||
-      !context.check(picked->has_value() && plan.draws[(*picked)->draw].node == ge::demo::box,
+      scene.pick(*zoomed, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
+                 {centre->x, centre->y});
+  if (!context.succeeded(picked, "pick"))
+    return gpu_loop::DeviceOutcome::failed;
+  if (!*picked) {
+    context.check(false, device + ": the pixel through the box's centre picks something");
+    return gpu_loop::DeviceOutcome::failed;
+  }
+  const std::size_t picked_draw = (*picked)->draw;
+  if (!context.check(plan.draws[picked_draw].node == ge::demo::box,
                      device + ": the pixel through the box's centre picks the box"))
     return gpu_loop::DeviceOutcome::failed;
-  rig.scene->setHighlight((*picked)->draw);
+  scene.setHighlight(picked_draw);
   const auto tinted = renderFrame(rig, *zoomed);
-  rig.scene->setHighlight(std::nullopt);
+  scene.setHighlight(std::nullopt);
   if (!tinted)
     return gpu_loop::DeviceOutcome::failed;
-  const terreate::geometry::Aabb &box = plan.draws[(*picked)->draw].world_bounds;
+  const terreate::geometry::Aabb &box = plan.draws[picked_draw].world_bounds;
   float min_x = 1e9F, min_y = 1e9F, max_x = -1e9F, max_y = -1e9F;
   for (int corner = 0; corner < 8; ++corner) {
     const auto px = project(vp, {(corner & 1) != 0 ? box.max[0] : box.min[0],

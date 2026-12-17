@@ -541,8 +541,11 @@ void testCulling() {
   if (!check(static_cast<bool>(loaded), "the demo decodes for culling"))
     return;
   auto plan = ge::prepare(std::move(*loaded));
-  if (!check(static_cast<bool>(plan) && plan->bounds.has_value(), "the demo plan is made"))
+  if (!plan || !plan->bounds) {
+    check(false, "the demo plan is made");
     return;
+  }
+  const geometry::Aabb bounds = *plan->bounds;
   ge::Culler culler(*plan);
   check(culler.size() == ge::demo::draw_count, "the culler holds the box of every draw");
 
@@ -615,7 +618,7 @@ void testCulling() {
     for (const float pitch : {0.0F, 0.6F, -0.2F})
       for (const float zoom : {1.0F, 2.0F, 4.0F, 6.0F, 9.0F})
         for (const float aspect : {4.0F / 3.0F, 1.0F, 0.6F}) {
-          const auto view = ge::frameView(*plan->bounds, aspect, {yaw, pitch, zoom});
+          const auto view = ge::frameView(bounds, aspect, {yaw, pitch, zoom});
           if (!check(static_cast<bool>(view), "frameView with a camera option"))
             continue;
           const auto kept = culler.cull(*view);
@@ -637,7 +640,7 @@ void testCulling() {
   check(culled_somewhere > 0, "some camera culls something");
 
   // The viewer's example: `--zoom 6` at 640 x 480 culls ball_a and mask and keeps the other six.
-  const auto zoomed = ge::frameView(*plan->bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
+  const auto zoomed = ge::frameView(bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
   if (check(static_cast<bool>(zoomed), "the zoomed camera")) {
     const auto kept = culler.cull(*zoomed);
     check(kept && nodesOf(*plan, *kept) ==
@@ -648,12 +651,12 @@ void testCulling() {
   }
 
   // 4. A camera option that is not usable is an error, not a silent default.
-  check(!ge::frameView(*plan->bounds, 1.0F, {0.0F, 0.0F, 0.0F}), "a zoom of 0 is refused");
-  check(!ge::frameView(*plan->bounds, 1.0F, {0.0F, 0.0F, -2.0F}), "a negative zoom is refused");
-  check(!ge::frameView(*plan->bounds, 1.0F, {NAN, 0.0F, 1.0F}), "a NaN yaw is refused");
+  check(!ge::frameView(bounds, 1.0F, {0.0F, 0.0F, 0.0F}), "a zoom of 0 is refused");
+  check(!ge::frameView(bounds, 1.0F, {0.0F, 0.0F, -2.0F}), "a negative zoom is refused");
+  check(!ge::frameView(bounds, 1.0F, {NAN, 0.0F, 1.0F}), "a NaN yaw is refused");
   // The default options are the framing camera of before (the existing test also covers it).
-  const auto plain = ge::frameView(*plan->bounds, 4.0F / 3.0F);
-  const auto zero = ge::frameView(*plan->bounds, 4.0F / 3.0F, ge::CameraOptions{});
+  const auto plain = ge::frameView(bounds, 4.0F / 3.0F);
+  const auto zero = ge::frameView(bounds, 4.0F / 3.0F, ge::CameraOptions{});
   check(plain && zero && plain->view == zero->view && plain->projection == zero->projection,
         "default CameraOptions change nothing");
 }
@@ -673,7 +676,8 @@ Vec3 eyeOf(const rendering::View &view) {
 }
 
 float distanceBetween(const Vec3 &a, const Vec3 &b) {
-  return std::sqrt(std::pow(a[0] - b[0], 2) + std::pow(a[1] - b[1], 2) + std::pow(a[2] - b[2], 2));
+  return static_cast<float>(
+      std::sqrt(std::pow(a[0] - b[0], 2) + std::pow(a[1] - b[1], 2) + std::pow(a[2] - b[2], 2)));
 }
 
 void testPicking() {
@@ -681,11 +685,13 @@ void testPicking() {
   if (!check(static_cast<bool>(loaded), "the demo decodes for picking"))
     return;
   auto plan = ge::prepare(std::move(*loaded));
-  if (!check(static_cast<bool>(plan) && plan->bounds.has_value(),
-             "the demo plan is made for picking"))
+  if (!plan || !plan->bounds) {
+    check(false, "the demo plan is made for picking");
     return;
+  }
+  const geometry::Aabb bounds = *plan->bounds;
   const auto picker = ge::Picker::create(*plan);
-  const auto view = ge::frameView(*plan->bounds, 640.0F / 480.0F);
+  const auto view = ge::frameView(bounds, 640.0F / 480.0F);
   if (!check(static_cast<bool>(view), "the picking camera"))
     return;
   const Mat4 vp = rendering::viewProjection(*view);
@@ -717,9 +723,10 @@ void testPicking() {
   }};
   for (const Case &c : cases) {
     const auto hit = pickAt(pixelOf(vp, c.through));
-    if (!check(static_cast<bool>(hit), std::string(c.what) + ": pick") ||
-        !check(hit->has_value(), std::string(c.what) + ": hit"))
+    if (!hit || !*hit) {
+      check(false, std::string(c.what) + ": pick finds a draw");
       continue;
+    }
     const ge::PickHit &h = **hit;
     check(h.node == c.node && h.exact, std::string(c.what) + ": the node is " +
                                            std::to_string(c.node) + ", got " +
@@ -773,6 +780,7 @@ void testPicking() {
     const auto ray = geometry::screenToRayFromViewProj(picture, {pixel[0], pixel[1]}, vp,
                                                        rendering::unprojectOptions(view->options));
     std::vector<geometry::PickTarget> targets;
+    targets.reserve(plan->draws.size());
     for (std::size_t i = 0; i < plan->draws.size(); ++i)
       targets.push_back({i, plan->draws[i].world_bounds});
     const auto coarse = ray ? geometry::pickNearestAabb(*ray, targets) : std::nullopt;
@@ -795,7 +803,7 @@ void testPicking() {
   // A pick does not depend on what is drawn or culled (the Picker owns no culling): in the picture
   // of --zoom 6 the box is picked at its pixel, and ball_a, which that picture does not show (its
   // pixel is outside the picture), is still found by a pixel outside it.
-  const auto zoomed = ge::frameView(*plan->bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
+  const auto zoomed = ge::frameView(bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
   if (check(static_cast<bool>(zoomed), "the zoomed camera for picking")) {
     const Mat4 zoomed_vp = rendering::viewProjection(*zoomed);
     const auto box_pixel = pixelOf(zoomed_vp, {0.0F, 0.4F, 1.0F});
