@@ -48,13 +48,17 @@
 /// intensity, mip count) | | 2 | 1 | combined image sampler | fragment | the prefiltered specular
 /// cube | | 2 | 2 | combined image sampler | fragment | the BRDF lookup table |
 ///
+/// Set 2 exists in the `PbrLighting::directional_ibl` mode only. In `directional_ambient` (no
+/// image-based lighting) the shader, the pipeline layout and the draw have sets 0 and 1, and the
+/// application never creates the environment's buffer, textures or set.
+///
 /// What the application does (the draw is the last step), after the mesh is on the GPU as for
 /// `mesh_draw.hpp`:
 /// 1. `createPbrShaderModule` for `pbrVertexShaderFor(vertex_color, tangent)` and
-///    `pbrFragmentShader()`.
-/// 2. `graphics::createDescriptorSetLayout` for `pbrFrameDescriptorSetLayoutDescription()`,
-///    `pbrMaterialDescriptorSetLayoutDescription()` and `pbrIblDescriptorSetLayoutDescription()`,
-///    and `pbrPipelineLayoutDescription` -> `graphics::createPipelineLayout` with the three set
+///    `pbrFragmentShader(lighting)`.
+/// 2. `graphics::createDescriptorSetLayout` for each of `pbrDescriptorSetLayoutDescriptions(
+///    lighting)` (the frame, material and, for `directional_ibl` only, the environment layout),
+///    and `pbrPipelineLayoutDescription` -> `graphics::createPipelineLayout` with those set
 ///    layouts in that order.
 /// 3. `pbrPipelineDescription(info, request)` (edit it if needed) ->
 ///    `graphics::createGraphicsPipeline`. One pipeline per `PbrVariant`, vertex layout and
@@ -63,8 +67,8 @@
 ///    (`updateMeshFrameDescriptor`, `updateMeshDrawDescriptor` with the per-draw buffer of
 ///    `mesh_draw.hpp`); per material the buffer (`pbrMaterialBufferDescription`,
 ///    `writePbrMaterialUniforms(packPbrMaterial(material))`) and its set
-///    (`updatePbrMaterialDescriptor`); once the environment's buffer (`pbrIblBufferDescription`,
-///    `writePbrIblUniforms`) and its set (`updatePbrIblDescriptor`).
+///    (`updatePbrMaterialDescriptor`); with `directional_ibl` once the environment's buffer
+///    (`pbrIblBufferDescription`, `writePbrIblUniforms`) and its set (`updatePbrIblDescriptor`).
 /// 5. Per frame, inside the application's own Dynamic Rendering scope: `writePbrFrameUniforms`,
 /// then
 ///    `recordPbrDraw` for every mesh.
@@ -108,12 +112,21 @@ inline constexpr std::uint32_t pbr_ibl_brdf_binding = 2;
 [[nodiscard]] auto pbrIblDescriptorSetLayoutDescription()
     -> graphics::DescriptorSetLayoutDescription;
 
+/// The descriptions of the set layouts of a pipeline layout of `lighting`, in the order of the
+/// sets: the frame set (`pbrFrameDescriptorSetLayoutDescription`, set 0), the material set (set 1)
+/// and, for `PbrLighting::directional_ibl` ONLY, the environment set (set 2); `directional_ambient`
+/// gives two descriptions, there is no set 2. `PbrError::invalid_request` for a `lighting` that is
+/// not an enumerator.
+[[nodiscard]] auto pbrDescriptorSetLayoutDescriptions(PbrLighting lighting)
+    -> terreate::Result<std::vector<graphics::DescriptorSetLayoutDescription>>;
+
 /// `graphics::PipelineLayoutDescription` of the preset: NO push-constant range (the per-draw data
 /// is in a uniform buffer and the whole push-constant budget is the application's), followed by the
 /// application's own ranges, checked as `meshPipelineLayoutDescription` checks them
-/// (`MeshDrawError::invalid_push_range`). The three set layouts are passed to
+/// (`MeshDrawError::invalid_push_range`). The set layouts are passed to
 /// `graphics::createPipelineLayout` separately, in the order of `pbr_frame_set`, `pbr_material_set`
-/// and `pbr_ibl_set`.
+/// and, with `directional_ibl` only, `pbr_ibl_set` (`pbrDescriptorSetLayoutDescriptions`); the
+/// push-constant ranges do not depend on the lighting mode.
 [[nodiscard]] auto
 pbrPipelineLayoutDescription(std::span<const vk::PushConstantRange> application_ranges = {},
                              std::uint32_t max_push_constants_size = 128)
@@ -131,7 +144,8 @@ struct PbrPipelineRequest {
   /// binding 1). Stated so that the application says it once for the shaders, the layouts and the
   /// recorder.
   MeshDataPlacement placement{};
-  /// The variant: alpha mode, double sided, unlit, tangent and vertex colour (`pbrVariantOf`).
+  /// The variant: alpha mode, double sided, unlit, tangent, vertex colour and the lighting mode
+  /// (`pbrVariantOf`). `variant.lighting` is required: 0 gives `PbrError::invalid_request`.
   PbrVariant variant{};
   /// The format of colour attachment 0 of the Dynamic Rendering scope the pipeline is used in.
   vk::Format color_format = vk::Format::eUndefined;
@@ -359,20 +373,30 @@ struct PbrDrawParams {
   MeshDrawParams draw{};
   /// The material's set (`updatePbrMaterialDescriptor`), set 1.
   const graphics::DescriptorSet *material_set = nullptr;
-  /// The environment's set (`updatePbrIblDescriptor`), set 2.
+  /// How the surface is lit (`PbrVariant::lighting` of the pipeline). REQUIRED: 0 is invalid. It
+  /// decides whether `ibl_set` is given.
+  PbrLighting lighting{};
+  /// The environment's set (`updatePbrIblDescriptor`), set 2: REQUIRED for `directional_ibl`, and
+  /// MUST be null for `directional_ambient` (there is no environment).
   const graphics::DescriptorSet *ibl_set = nullptr;
 };
 
 /// Pure CPU validation of `params`, with no device: `PbrError::unsupported_placement` first
-/// (anything but `uniform`), `PbrError::null_resource` for a null or invalid set, then
+/// (anything but `uniform`), `PbrError::invalid_request` for a `lighting` that is not an
+/// enumerator, `PbrError::null_resource` for a null or invalid `material_set`,
+/// `PbrError::lighting_mismatch` for an `ibl_set` that is given with `directional_ambient` or
+/// missing with `directional_ibl` (an invalid one is `null_resource`), then
 /// `validateMeshDraw(params.draw)` for the shared parts (its errors unchanged: the mesh and its
 /// buffers, the pipeline's vertex input and topology, set 0 of the layout, the per-draw buffer),
-/// then `PbrError::layout_mismatch` when set 1 or set 2 of the layout is not the description of
-/// `pbrMaterialDescriptorSetLayoutDescription` or `pbrIblDescriptorSetLayoutDescription` (the push
-/// constants are not constrained), and `PbrError::pipeline_mismatch` when the pipeline's fragment
-/// stage has no PBR specialization constants. What it cannot see: that the sets were written with
-/// matching resources, that a material fits the pipeline's `PbrVariant`, and which shaders the
-/// pipeline has.
+/// then `PbrError::layout_mismatch` when set 1 (and, for `directional_ibl`, set 2) of the layout is
+/// not the description of `pbrMaterialDescriptorSetLayoutDescription` (or
+/// `pbrIblDescriptorSetLayoutDescription`), or when a `directional_ambient` layout does not have
+/// exactly two sets (the push constants are not constrained), `PbrError::pipeline_mismatch` when
+/// the pipeline's fragment stage has no PBR specialization constants, and
+/// `PbrError::lighting_mismatch` when the mode recorded in them (`pbr_spec_lighting`) is not
+/// `params.lighting`. What it cannot see: that the sets were written with matching resources, that
+/// a material fits the pipeline's `PbrVariant`, and which shaders the pipeline has (a pipeline
+/// whose specialization says one mode but whose module is the other blob is not detected).
 [[nodiscard]] auto validatePbrDraw(const PbrDrawParams &params) -> terreate::Result<void>;
 
 /// Records the draw of ONE instance of the mesh into `command`, inside `scope`, through the

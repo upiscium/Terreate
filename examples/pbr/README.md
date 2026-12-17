@@ -63,7 +63,8 @@ examples are not installed. Output lines follow the other examples: `example.pbr
    `uploadImageBlocking`; `resolvePbrTextures` turns the material's slots into bindings from the small
    texture table and the default textures (every other material has no texture: all five slots are a
    default texture).
-5. One pipeline per distinct `PbrVariant` (`pbrVariantOf`): opaque, and opaque double sided. Rebuilt by
+5. One pipeline per distinct `PbrVariant` (`pbrVariantOf`, lighting `directional_ibl`: this example lights with the
+   environment; the no-IBL mode `directional_ambient` has no set 2 and is covered by the tests): opaque, and opaque double sided. Rebuilt by
    `rebuildPipelines` when the Swapchain's format changes.
 6. Per frame: `pbrFrameUniforms` (the View, the light, the camera position) and the per-draw blocks
    (`meshPushConstants`) are written into the slot's buffers, then one `recordPbrDraw` per sphere.

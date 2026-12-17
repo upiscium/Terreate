@@ -622,7 +622,8 @@ inline auto Scene::createState(graphics::Device &device, const graphics::Allocat
   materials_.push_back({gltfMaterial()});
   // One pipeline per distinct variant (the mesh has a tangent and no vertex colour).
   for (GpuMaterial &entry : materials_) {
-    const rg::PbrVariant variant = rg::pbrVariantOf(entry.material, true, false);
+    const rg::PbrVariant variant =
+        rg::pbrVariantOf(entry.material, true, false, rg::PbrLighting::directional_ibl);
     auto found = std::ranges::find(variants_, variant);
     if (found == variants_.end()) {
       variants_.push_back(variant);
@@ -635,7 +636,8 @@ inline auto Scene::createState(graphics::Device &device, const graphics::Allocat
   if (!vertex)
     return failed(vertex, "the vertex shader module");
   vertex_module_.emplace(std::move(*vertex));
-  auto fragment = rg::createPbrShaderModule(device, rg::pbrFragmentShader());
+  auto fragment =
+      rg::createPbrShaderModule(device, rg::pbrFragmentShader(rg::PbrLighting::directional_ibl));
   if (!fragment)
     return failed(fragment, "the fragment shader module");
   fragment_module_.emplace(std::move(*fragment));
@@ -853,6 +855,7 @@ inline auto Scene::recordDraws(const graphics::Device &device,
     params.draw.draw_uniform_buffer = &draw_buffers_[slot];
     params.draw.draw_uniform_offset = static_cast<std::uint32_t>(i * slot_bytes_);
     params.material_set = &*material.set;
+    params.lighting = rg::PbrLighting::directional_ibl;
     params.ibl_set = &*ibl_set_;
     if (const auto drawn = rg::recordPbrDraw(device, command, scope, params); !drawn)
       return failed(drawn, "recordPbrDraw");

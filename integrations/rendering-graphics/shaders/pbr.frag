@@ -23,6 +23,16 @@
 // set 2  the environment: binding 0 a uniform block (the SH9 irradiance, the rotation, the
 //        intensity, the number of specular mips), binding 1 the prefiltered specular cube, binding 2
 //        the BRDF lookup table (the sampling contract of docs/architecture/asset_graphics_ibl.md).
+//
+// Lighting modes (PbrLighting): the default build of this file is `directional_ibl` (the text
+// above). Built with -DPBR_NO_IBL it is the `directional_ambient` blob: the same file without the
+// declarations of set 2 and without the image-based term, so the shader has no resource in set 2
+// and the pipeline layout has no third set. It is a second blob and NOT a specialization constant
+// because a constant does not remove a resource declaration: a variable that is in the SPIR-V is
+// statically used whatever the branch, and the layout must then contain its set. The colour of
+// that blob is
+//   directional(l) + ambient * diffuse_color * occlusion + emissive
+// (the terms of the first mode without the image-based term).
 
 layout(constant_id = 0) const uint ALPHA_MODE = 1u;
 layout(constant_id = 1) const bool DOUBLE_SIDED = false;
@@ -58,6 +68,7 @@ layout(set = 1, binding = 3) uniform sampler2D normal_texture;
 layout(set = 1, binding = 4) uniform sampler2D occlusion_texture;
 layout(set = 1, binding = 5) uniform sampler2D emissive_texture;
 
+#ifndef PBR_NO_IBL
 layout(set = 2, binding = 0, std140) uniform Environment {
   vec4 sh[9];    // element k = (red_k, green_k, blue_k, 0): the IRRADIANCE E(n), not E / pi
   vec4 rotation0; // IblData::rotation, row-major, xyz used
@@ -67,6 +78,7 @@ layout(set = 2, binding = 0, std140) uniform Environment {
 } environment;
 layout(set = 2, binding = 1) uniform samplerCube specular_cube;
 layout(set = 2, binding = 2) uniform sampler2D brdf_lut;
+#endif
 
 layout(location = 0) in vec3 v_world_position;
 layout(location = 1) in vec3 v_normal;
@@ -94,6 +106,7 @@ vec2 slotUv(uint slot) {
 
 bool slotPresent(uint slot) { return material.slots[slot].info.x != 0u; }
 
+#ifndef PBR_NO_IBL
 // The rotation of the contract: d_env = R * d_world.
 vec3 toEnvironment(vec3 d_world) {
   return vec3(dot(environment.rotation0.xyz, d_world), dot(environment.rotation1.xyz, d_world),
@@ -114,6 +127,7 @@ vec3 irradiance(vec3 n_world) {
   e += environment.sh[8].rgb * (0.546274 * ((n.x * n.x) - (n.y * n.y)));
   return max(e, vec3(0.0));
 }
+#endif
 
 // GGX normal distribution, alpha = roughness^2.
 float distributionGgx(float n_dot_h, float a2) {
@@ -239,6 +253,7 @@ void main() {
     color += (diffuse + specular) * frame.light_color.rgb * frame.light_color.w * n_dot_l;
   }
 
+#ifndef PBR_NO_IBL
   // Image-based lighting: the split sum. The weight of the specular term is F0 * A + B, the
   // diffuse term gets what is left of it.
   const vec2 ab = texture(brdf_lut, vec2(n_dot_v, roughness)).rg;
@@ -250,6 +265,7 @@ void main() {
   const vec3 ibl_diffuse = (vec3(1.0) - specular_weight) * diffuse_color / PI * irradiance(n);
   const vec3 ibl_specular = prefiltered * specular_weight;
   color += intensity * occlusion * (ibl_diffuse + ibl_specular);
+#endif
 
   // The constant ambient colour of the frame block lights the diffuse colour (and is occluded).
   color += frame.ambient.rgb * diffuse_color * occlusion;

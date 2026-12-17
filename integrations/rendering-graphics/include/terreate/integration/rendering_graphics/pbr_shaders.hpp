@@ -62,6 +62,10 @@ enum class PbrError : std::uint8_t {
   /// specialization
   /// constants of `PbrVariant`.
   pipeline_mismatch,
+  /// The lighting mode (`PbrLighting`) does not agree with what is given with it: the environment
+  /// set is given in the `directional_ambient` mode or missing in the `directional_ibl` mode, or
+  /// the pipeline was made for the other mode.
+  lighting_mismatch,
 };
 
 [[nodiscard]] auto pbr_error_category() noexcept -> const std::error_category &;
@@ -73,8 +77,10 @@ enum class PbrError : std::uint8_t {
 /// The SPIR-V blobs of the PBR preset: four vertex shaders (one source, the colour and the tangent
 /// input each switched by a macro; a vertex input that the pipeline does not provide has no defined
 /// value, and a specialization constant cannot remove a declaration, so these two stay separate
-/// blobs) and ONE fragment shader whose variants are specialization constants (`PbrVariant`). The
-/// vertex shaders read the per-draw data from the `uniform` placement only.
+/// blobs) and TWO fragment shaders of one source, one per lighting mode (`PbrLighting`; the mode
+/// decides which resources the shader declares, which a constant cannot change), whose other
+/// variants are specialization constants (`PbrVariant`). The vertex shaders read the per-draw data
+/// from the `uniform` placement only.
 enum class PbrShader : std::uint8_t {
   /// position (0), normal (1), texcoord set 0 (2).
   vertex_pbr,
@@ -84,9 +90,47 @@ enum class PbrShader : std::uint8_t {
   vertex_pbr_tangent,
   /// and both.
   vertex_pbr_tangent_color,
-  /// the metallic-roughness model, one directional light and image-based lighting.
+  /// the metallic-roughness model, one directional light and image-based lighting
+  /// (`PbrLighting::directional_ibl`; sets 0, 1 and 2).
   fragment_pbr,
+  /// the same model, one directional light and a constant ambient colour, no image-based lighting
+  /// (`PbrLighting::directional_ambient`; sets 0 and 1, the shader has no set 2).
+  fragment_pbr_ambient,
 };
+
+/// How the surface is lit besides the one directional light. REQUIRED: 0 is invalid, there is no
+/// default (`PbrError::invalid_request` from the functions that take it). The mode decides the
+/// fragment shader (`pbrFragmentShader`), the descriptor sets of the pipeline layout (two or three:
+/// `pbrDescriptorSetCount`) and what `recordPbrDraw` binds.
+enum class PbrLighting : std::uint8_t {
+  /// The directional light plus image-based lighting: the diffuse term from the SH9 irradiance and
+  /// the specular term from the prefiltered cube and the BRDF table (set 2), plus the constant
+  /// ambient colour of the frame block.
+  directional_ibl = 1,
+  /// The directional light plus the constant ambient colour of the frame block (`ambient` of
+  /// `MeshFrameUniforms`) and nothing else: no environment, no set 2, no IBL resource at all. A
+  /// metal (no diffuse colour) is then lit by the light's specular lobe only and is black where
+  /// that lobe is absent.
+  directional_ambient,
+};
+
+/// True for the two enumerators.
+[[nodiscard]] constexpr auto validPbrLighting(PbrLighting lighting) noexcept -> bool {
+  return lighting == PbrLighting::directional_ibl || lighting == PbrLighting::directional_ambient;
+}
+
+/// The number of descriptor sets of a pipeline layout of the mode: 3 for `directional_ibl` (frame,
+/// material, environment), 2 for `directional_ambient` (frame, material); 0 for a value that is
+/// not an enumerator.
+[[nodiscard]] constexpr auto pbrDescriptorSetCount(PbrLighting lighting) noexcept -> std::uint32_t {
+  switch (lighting) {
+  case PbrLighting::directional_ibl:
+    return 3;
+  case PbrLighting::directional_ambient:
+    return 2;
+  }
+  return 0;
+}
 
 /// The shader locations the preset reads (those of `defaultMeshAttributeBindings`).
 inline constexpr std::uint32_t pbr_texcoord_location = 2;
@@ -107,9 +151,17 @@ inline constexpr std::uint32_t pbr_tangent_location = 4;
   return vertex_color ? PbrShader::vertex_pbr_color : PbrShader::vertex_pbr;
 }
 
-/// The one fragment shader.
-[[nodiscard]] constexpr auto pbrFragmentShader() noexcept -> PbrShader {
-  return PbrShader::fragment_pbr;
+/// The fragment shader of `lighting`. A value that is not an enumerator gives a value that is not
+/// a `PbrShader` enumerator either (`createPbrShaderModule` then reports
+/// `PbrError::invalid_request`): there is no default mode.
+[[nodiscard]] constexpr auto pbrFragmentShader(PbrLighting lighting) noexcept -> PbrShader {
+  switch (lighting) {
+  case PbrLighting::directional_ibl:
+    return PbrShader::fragment_pbr;
+  case PbrLighting::directional_ambient:
+    return PbrShader::fragment_pbr_ambient;
+  }
+  return static_cast<PbrShader>(255);
 }
 
 // ---- The variant: specialization constants of the fragment shader
@@ -121,6 +173,11 @@ inline constexpr std::uint32_t pbr_spec_alpha_mode = 0;
 inline constexpr std::uint32_t pbr_spec_double_sided = 1;
 inline constexpr std::uint32_t pbr_spec_unlit = 2;
 inline constexpr std::uint32_t pbr_spec_has_tangent = 3;
+/// The lighting mode (`PbrLighting` as its integer value). NO shader declares this constant (the
+/// mode is the choice of the fragment blob, `pbrFragmentShader`); the entry is in the description
+/// so that `validatePbrDraw` can read the mode a pipeline was made for. A map entry for an id the
+/// shader does not declare has no effect on the pipeline (Vulkan ignores it).
+inline constexpr std::uint32_t pbr_spec_lighting = 4;
 
 /// What a pipeline of the preset is specialized for: the choices that change the pipeline state or
 /// the code and not just the data of a material. The per-slot "has a texture" flags are NOT here:
@@ -147,21 +204,27 @@ struct PbrVariant {
   /// The mesh's colour (location 3) is multiplied into the base colour: selects the vertex blob
   /// (`pbrVertexShaderFor`); not a specialization constant.
   bool vertex_color = false;
+  /// How the surface is lit besides the directional light (`PbrLighting`): selects the fragment
+  /// blob (`pbrFragmentShader`) and the number of descriptor sets of the layout. Required: 0 is
+  /// invalid.
+  PbrLighting lighting{};
   [[nodiscard]] friend bool operator==(const PbrVariant &, const PbrVariant &) = default;
 };
 
 /// The variant of `material`: its alpha mode, `double_sided` and `unlit`; `tangent` and
-/// `vertex_color` are about the MESH, so the application states them.
+/// `vertex_color` are about the MESH and `lighting` about the application's lighting, so the
+/// application states them (there is no default lighting).
 [[nodiscard]] constexpr auto pbrVariantOf(const rendering::Material &material, bool tangent,
-                                          bool vertex_color) noexcept -> PbrVariant {
-  return PbrVariant{material.alpha_mode, material.double_sided, material.unlit, tangent,
-                    vertex_color};
+                                          bool vertex_color, PbrLighting lighting) noexcept
+    -> PbrVariant {
+  return PbrVariant{
+      material.alpha_mode, material.double_sided, material.unlit, tangent, vertex_color, lighting};
 }
 
-/// The specialization constants of the fragment shader for `variant`: four entries (ids
-/// `pbr_spec_*`, 4 bytes each; `bool` as 0 or 1) in a plain editable
-/// `graphics::SpecializationDescription`. `PbrError::invalid_request` for an `alpha_mode` that is
-/// not an enumerator.
+/// The specialization constants of the fragment shader for `variant`: five entries (ids
+/// `pbr_spec_*`, 4 bytes each; `bool` as 0 or 1; the fifth is the lighting mode, which no shader
+/// declares) in a plain editable `graphics::SpecializationDescription`.
+/// `PbrError::invalid_request` for an `alpha_mode` or a `lighting` that is not an enumerator.
 [[nodiscard]] auto pbrSpecialization(const PbrVariant &variant)
     -> terreate::Result<graphics::SpecializationDescription>;
 

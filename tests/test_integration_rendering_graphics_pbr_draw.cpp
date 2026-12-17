@@ -138,6 +138,9 @@ struct Lighting {
   V3 ambient{0, 0, 0};
   V3 sky{0.5, 0.4, 0.3}; // L0
   double ibl_intensity = 1.0;
+  // false: the `directional_ambient` mode, no image-based term at all (sky, irradiance and the
+  // lookup table are not read).
+  bool ibl = true;
   // When set, these replace the uniform sky: the irradiance E(n) and the prefiltered radiance at a
   // lod, both of WORLD directions (the rotation is applied by the callbacks).
   std::function<V3(const V3 &)> irradiance{};
@@ -203,16 +206,18 @@ V3 shade(const Surface &s, const Lighting &l, const asset::ImageData &lut) {
     const V3 diffuse = (V3{1, 1, 1} + fresnel * -1.0) * diffuse_color * (1.0 / pi);
     color = color + (diffuse + specular) * l.light_color * (l.light_intensity * n_dot_l);
   }
-  const auto ab = sampleLut(lut, n_dot_v, roughness);
-  const V3 spec_weight = f0 * ab[0] + V3{ab[1], ab[1], ab[1]};
-  const V3 reflection = n * (2.0 * dot(n, v)) + v * -1.0;
-  const V3 irradiance = l.irradiance ? l.irradiance(n) : l.sky * pi;
-  const V3 prefiltered =
-      l.prefiltered ? l.prefiltered(reflection, roughness * (l.mip_count - 1.0)) : l.sky;
-  const V3 ibl_diffuse =
-      (V3{1, 1, 1} + spec_weight * -1.0) * diffuse_color * (1.0 / pi) * irradiance;
-  const V3 ibl_specular = prefiltered * spec_weight;
-  color = color + (ibl_diffuse + ibl_specular) * (l.ibl_intensity * s.occlusion);
+  if (l.ibl) {
+    const auto ab = sampleLut(lut, n_dot_v, roughness);
+    const V3 spec_weight = f0 * ab[0] + V3{ab[1], ab[1], ab[1]};
+    const V3 reflection = n * (2.0 * dot(n, v)) + v * -1.0;
+    const V3 irradiance = l.irradiance ? l.irradiance(n) : l.sky * pi;
+    const V3 prefiltered =
+        l.prefiltered ? l.prefiltered(reflection, roughness * (l.mip_count - 1.0)) : l.sky;
+    const V3 ibl_diffuse =
+        (V3{1, 1, 1} + spec_weight * -1.0) * diffuse_color * (1.0 / pi) * irradiance;
+    const V3 ibl_specular = prefiltered * spec_weight;
+    color = color + (ibl_diffuse + ibl_specular) * (l.ibl_intensity * s.occlusion);
+  }
   color = color + l.ambient * diffuse_color * s.occlusion;
   return color + s.emissive;
 }
@@ -432,6 +437,9 @@ struct Case {
   std::array<double, 9> rotation = asset::kIdentityRotation;
   rendering::DirectionalLight light{{1, 1, 1}, 0.0F, {0, 0, -1}};
   float ibl_intensity = 1.0F;
+  // The lighting mode of the pipeline, the layouts and the draw (required by the library; the test
+  // names it in every case, the default is the one most cases use).
+  rg::PbrLighting lighting = rg::PbrLighting::directional_ibl;
   std::array<float, 3> ambient{0, 0, 0};
   float tint_alpha = 1.0F;
   // The whole world is reflected in the plane x = 0 for this draw: the model matrix is S * M with
@@ -486,6 +494,8 @@ struct Inspect {
   const graphics::DescriptorSetLayout &frame_layout;
   const graphics::PipelineLayout &layout;
   const graphics::MeshDrawInfo &mesh;
+  const graphics::DescriptorSetLayout &material_layout;
+  const graphics::DescriptorSetLayout *ibl_layout; // null without image-based lighting
 };
 using InspectFn = std::function<void(rg::PbrDrawParams &, Inspect &)>;
 
@@ -506,9 +516,10 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
   const GpuMesh &mesh = c.tangent ? rig.quad_tangents : rig.quad_plain;
 
   // Shaders, layouts, pipeline.
-  const rg::PbrVariant variant = rg::pbrVariantOf(c.material, c.tangent, false);
+  const rg::PbrVariant variant = rg::pbrVariantOf(c.material, c.tangent, false, c.lighting);
+  const bool ibl = c.lighting == rg::PbrLighting::directional_ibl;
   auto vertex = rg::createPbrShaderModule(device, rg::pbrVertexShaderFor(false, c.tangent));
-  auto fragment = rg::createPbrShaderModule(device, rg::pbrFragmentShader());
+  auto fragment = rg::createPbrShaderModule(device, rg::pbrFragmentShader(c.lighting));
   if (!context.succeeded(vertex, c.name + ": vertex module") ||
       !context.succeeded(fragment, c.name + ": fragment module"))
     return std::nullopt;
@@ -518,17 +529,23 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
   auto frame_layout = graphics::createDescriptorSetLayout(device, *frame_description);
   auto material_layout =
       graphics::createDescriptorSetLayout(device, rg::pbrMaterialDescriptorSetLayoutDescription());
-  auto ibl_layout =
-      graphics::createDescriptorSetLayout(device, rg::pbrIblDescriptorSetLayoutDescription());
   if (!context.succeeded(frame_layout, "frame layout") ||
-      !context.succeeded(material_layout, "material layout") ||
-      !context.succeeded(ibl_layout, "ibl layout"))
+      !context.succeeded(material_layout, "material layout"))
     return std::nullopt;
+  std::optional<graphics::DescriptorSetLayout> ibl_layout;
+  if (ibl) {
+    auto made =
+        graphics::createDescriptorSetLayout(device, rg::pbrIblDescriptorSetLayoutDescription());
+    if (!context.succeeded(made, "ibl layout"))
+      return std::nullopt;
+    ibl_layout.emplace(std::move(*made));
+  }
   const auto layout_description = rg::pbrPipelineLayoutDescription();
   if (!context.succeeded(layout_description, "layout description"))
     return std::nullopt;
-  const std::array<const graphics::DescriptorSetLayout *, 3> set_layouts{
-      &*frame_layout, &*material_layout, &*ibl_layout};
+  std::vector<const graphics::DescriptorSetLayout *> set_layouts{&*frame_layout, &*material_layout};
+  if (ibl)
+    set_layouts.push_back(&*ibl_layout);
   auto pipeline_layout = graphics::createPipelineLayout(device, set_layouts, *layout_description);
   if (!context.succeeded(pipeline_layout, "pipeline layout"))
     return std::nullopt;
@@ -557,15 +574,18 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
     return std::nullopt;
   auto draw_buffer = graphics::createBuffer(gpu.allocator, *draw_description);
   auto material_buffer = graphics::createBuffer(gpu.allocator, rg::pbrMaterialBufferDescription());
-  auto ibl_buffer = graphics::createBuffer(gpu.allocator, rg::pbrIblBufferDescription());
   if (!context.succeeded(frame_buffer, "frame buffer") ||
       !context.succeeded(draw_buffer, "draw buffer") ||
-      !context.succeeded(material_buffer, "material buffer") ||
-      !context.succeeded(ibl_buffer, "ibl buffer"))
+      !context.succeeded(material_buffer, "material buffer"))
     return std::nullopt;
-  const std::array<const graphics::DescriptorSetLayout *, 3> pool_layouts{
-      &*frame_layout, &*material_layout, &*ibl_layout};
-  const auto pool_description = graphics::descriptorPoolDescriptionFor(pool_layouts, 1);
+  std::optional<graphics::Buffer> ibl_buffer;
+  if (ibl) {
+    auto made = graphics::createBuffer(gpu.allocator, rg::pbrIblBufferDescription());
+    if (!context.succeeded(made, "ibl buffer"))
+      return std::nullopt;
+    ibl_buffer.emplace(std::move(*made));
+  }
+  const auto pool_description = graphics::descriptorPoolDescriptionFor(set_layouts, 1);
   if (!context.succeeded(pool_description, "pool description"))
     return std::nullopt;
   auto pool = graphics::createDescriptorPool(device, *pool_description);
@@ -573,10 +593,16 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
     return std::nullopt;
   auto frame_set = pool->allocate(*frame_layout);
   auto material_set = pool->allocate(*material_layout);
-  auto ibl_set = pool->allocate(*ibl_layout);
   if (!context.succeeded(frame_set, "frame set") ||
-      !context.succeeded(material_set, "material set") || !context.succeeded(ibl_set, "ibl set"))
+      !context.succeeded(material_set, "material set"))
     return std::nullopt;
+  std::optional<graphics::DescriptorSet> ibl_set;
+  if (ibl) {
+    auto made = pool->allocate(*ibl_layout);
+    if (!context.succeeded(made, "ibl set"))
+      return std::nullopt;
+    ibl_set.emplace(std::move(*made));
+  }
 
   const auto resolved = [&]() {
     std::vector<rg::PbrTextureBinding> table(c.table.size());
@@ -588,14 +614,20 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
   const auto packed = rg::packPbrMaterial(c.material);
   if (!context.succeeded(packed, c.name + ": packPbrMaterial"))
     return std::nullopt;
-  const rg::PbrIblBindings ibl_bindings{
-      &*ibl_buffer,
-      {&rig.ibl->images.specular, &rig.ibl->specular_view, &rig.ibl->specular_sampler},
-      {&rig.ibl->images.brdf_lut, &rig.ibl->brdf_view, &rig.ibl->brdf_sampler}};
-  const auto ibl_uniforms = rg::pbrIblUniforms(rig.ibl->irradiance_sh->coefficients, c.rotation,
-                                               c.ibl_intensity, rig.ibl->specular_mip_count);
-  if (!context.succeeded(ibl_uniforms, "pbrIblUniforms"))
-    return std::nullopt;
+  if (ibl) {
+    // The environment exists only in this mode: its buffer, its textures and its set.
+    const rg::PbrIblBindings ibl_bindings{
+        &*ibl_buffer,
+        {&rig.ibl->images.specular, &rig.ibl->specular_view, &rig.ibl->specular_sampler},
+        {&rig.ibl->images.brdf_lut, &rig.ibl->brdf_view, &rig.ibl->brdf_sampler}};
+    const auto ibl_uniforms = rg::pbrIblUniforms(rig.ibl->irradiance_sh->coefficients, c.rotation,
+                                                 c.ibl_intensity, rig.ibl->specular_mip_count);
+    if (!context.succeeded(ibl_uniforms, "pbrIblUniforms") ||
+        !context.succeeded(rg::writePbrIblUniforms(*ibl_buffer, *ibl_uniforms), "write ibl") ||
+        !context.succeeded(rg::updatePbrIblDescriptor(device, *ibl_layout, *ibl_set, ibl_bindings),
+                           "ibl descriptor"))
+      return std::nullopt;
+  }
   const rendering::View view = orthoView(c.eye, c.up);
   const auto frame_uniforms =
       rg::pbrFrameUniforms(view, c.light, {c.ambient[0], c.ambient[1], c.ambient[2]});
@@ -610,7 +642,6 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
                          "write draw") ||
       !context.succeeded(rg::writePbrMaterialUniforms(*material_buffer, *packed),
                          "write material") ||
-      !context.succeeded(rg::writePbrIblUniforms(*ibl_buffer, *ibl_uniforms), "write ibl") ||
       !context.succeeded(
           rg::updateMeshFrameDescriptor(device, *frame_layout, *frame_set, *frame_buffer),
           "frame descriptor") ||
@@ -619,9 +650,7 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
           "draw descriptor") ||
       !context.succeeded(rg::updatePbrMaterialDescriptor(device, *material_layout, *material_set,
                                                          *material_buffer, *resolved),
-                         "material descriptor") ||
-      !context.succeeded(rg::updatePbrIblDescriptor(device, *ibl_layout, *ibl_set, ibl_bindings),
-                         "ibl descriptor"))
+                         "material descriptor"))
     return std::nullopt;
 
   // Record, submit, read back.
@@ -678,9 +707,11 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
   params.draw.draw_uniform_buffer = &*draw_buffer;
   params.draw.draw_uniform_offset = 0;
   params.material_set = &*material_set;
-  params.ibl_set = &*ibl_set;
+  params.lighting = c.lighting;
+  params.ibl_set = ibl ? &*ibl_set : nullptr;
   if (inspect) {
-    Inspect context_for_inspect{device, *frame_layout, *pipeline_layout, mesh.info};
+    Inspect context_for_inspect{device,    *frame_layout,    *pipeline_layout,
+                                mesh.info, *material_layout, ibl ? &*ibl_layout : nullptr};
     inspect(params, context_for_inspect);
   }
   const bool drawn = set && context.succeeded(rg::recordPbrDraw(device, *command, *scope, params),
@@ -775,6 +806,7 @@ Lighting lightingOf(const Case &c, const Rig &rig) {
   l.light_intensity = c.light.intensity;
   l.ambient = {c.ambient[0], c.ambient[1], c.ambient[2]};
   l.ibl_intensity = c.ibl_intensity;
+  l.ibl = c.lighting == rg::PbrLighting::directional_ibl;
   return l;
 }
 
@@ -1430,6 +1462,208 @@ void checkOrientation(Rig &rig, const std::string &device) {
   }
 }
 
+// The `directional_ambient` mode (no image-based lighting): the pipeline, the layout and the draw
+// have no set 2 and the application creates no environment. The colour is
+//   directional(l) + ambient * diffuse_color * occlusion + emissive
+// and `shade` with `ibl = false` is its CPU twin.
+Case noIblCase(const std::string &name, const rendering::Material &material) {
+  Case c;
+  c.name = name;
+  c.material = material;
+  c.lighting = rg::PbrLighting::directional_ambient;
+  c.ambient = {0.10F, 0.20F, 0.30F};
+  return c;
+}
+
+void checkNoIbl(Rig &rig, const std::string &device) {
+  const asset::ImageData &lut = rig.ibl_data->brdf_lut; // unused by the no-IBL maths
+  constexpr double pi = 3.14159265358979323846;
+  const std::string prefix = device + ": no IBL, ";
+
+  // Oblique light and ambient colour: the CPU twin of the whole shading.
+  struct Row {
+    const char *name;
+    rendering::Material material;
+  };
+  const std::vector<Row> rows{
+      {"dielectric, roughness 0.6", lit({0.8F, 0.5F, 0.2F}, {0.0F, 0.6F})},
+      {"metal, roughness 0.3", lit({0.9F, 0.6F, 0.3F}, {1.0F, 0.3F})},
+      {"dielectric, roughness 1", lit({0.8F, 0.5F, 0.2F}, {0.0F, 1.0F})},
+  };
+  for (const Row &row : rows) {
+    Case c = noIblCase(prefix + row.name + ", oblique light", row.material);
+    c.light = obliqueLight(2.0F);
+    if (const auto frame = render(rig, c))
+      expectColor(*frame, shade(surfaceOf(c), lightingOf(c, rig), lut), 1.0, c.name);
+  }
+
+  // The light behind the surface: no directional term, so a dielectric is its ambient light times
+  // the base colour, and a metal (no diffuse colour, no environment to reflect) is BLACK.
+  {
+    Case c = noIblCase(prefix + "dielectric, light behind the surface",
+                       lit({0.8F, 0.5F, 0.2F}, {0.0F, 0.6F}));
+    c.light = {{1.0F, 1.0F, 1.0F}, 5.0F, {0.0F, 0.0F, 1.0F}}; // travels away from the viewer
+    if (const auto frame = render(rig, c))
+      expectColor(*frame, V3{0.10 * 0.8, 0.20 * 0.5, 0.30 * 0.2}, 1.0, c.name, 0.01);
+    Case metal = noIblCase(prefix + "metal, light behind the surface",
+                           lit({0.9F, 0.6F, 0.3F}, {1.0F, 0.3F}));
+    metal.light = c.light;
+    if (const auto frame = render(rig, metal))
+      expectColor(*frame, V3{0, 0, 0}, 1.0, metal.name, 0.0);
+  }
+
+  // The light comes from the viewer's direction (it travels along -v of the pixel), so the half
+  // vector IS the view vector, VdotH = 1 (F = F0) and NdotL = NdotV = NdotH = c = n.v (the camera
+  // is a point, so v is a little off the quad's normal at the centre pixel): a closed form, with E
+  // = intensity * colour, a = roughness^2 (roughness clamped at 0.045 as the shader does):
+  //   diffuse  = (1 - F0) * base * (1 - metallic) / pi * E * c
+  //   specular = F0 * D * Vis * E * c,  D = a^2 / (pi (c^2 (a^2 - 1) + 1)^2),
+  //                                     Vis = 1 / (4 c sqrt(c^2 (1 - a^2) + a^2))
+  // The polished surface (roughness 0, clamped to 0.045) has the narrowest lobe: the tilt of v from
+  // the normal, 0.4 degrees, is already outside it, which the closed form accounts for. The
+  // `mirror` rows put the light at the reflection of v about the normal instead: then the half
+  // vector is exactly the normal (NdotH = 1, VdotH = c, F = F0 to 1e-20) and the polished lobe is
+  // hit head on, D = 1 / (pi a^2).
+  for (const bool mirror : {false, true}) {
+    for (const bool metal : {false, true}) {
+      for (const float roughness : {0.0F, 0.5F, 1.0F}) {
+        const std::array<float, 3> base{0.8F, 0.5F, 0.2F};
+        const float metallic = metal ? 1.0F : 0.0F;
+        Case c = noIblCase(prefix + (metal ? "metal" : "dielectric") +
+                               (mirror ? ", light at the mirror direction, roughness "
+                                       : ", light along the view, roughness ") +
+                               std::to_string(roughness),
+                           lit(base, {metallic, roughness}));
+        c.ambient = {0.05F, 0.05F, 0.05F};
+        c.light = {{1.0F, 1.0F, 1.0F}, 1.0F, {0.0F, 0.0F, -1.0F}};
+        double cosine = 1.0; // n.v of the centre pixel
+        {
+          const Surface s0 = surfaceOf(c);
+          const V3 v = normalize(s0.eye + s0.position * -1.0);
+          const V3 n = normalize(s0.normal);
+          cosine = dot(n, v);
+          const V3 l = mirror ? n * (2.0 * cosine) + v * -1.0 : v; // the direction TO the light
+          c.light.direction = {static_cast<float>(-l[0]), static_cast<float>(-l[1]),
+                               static_cast<float>(-l[2])};
+        }
+        const double a2 = std::pow(std::max(static_cast<double>(roughness), 0.045), 4.0);
+        const double n_dot_h = mirror ? 1.0 : cosine;
+        const double d_term = (n_dot_h * n_dot_h * (a2 - 1.0)) + 1.0;
+        const double distribution = a2 / (pi * d_term * d_term);
+        const double visibility =
+            1.0 / (4.0 * cosine * std::sqrt((cosine * cosine * (1.0 - a2)) + a2));
+        V3 expected{};
+        for (std::size_t k = 0; k < 3; ++k) {
+          const double f0 = metal ? static_cast<double>(base[k]) : 0.04;
+          const double diffuse =
+              metal ? 0.0 : (1.0 - f0) * static_cast<double>(base[k]) / pi * cosine;
+          const double specular = f0 * distribution * visibility * cosine;
+          const double ambient = metal ? 0.0 : 0.05 * static_cast<double>(base[k]);
+          expected[k] = diffuse + specular + ambient;
+        }
+        if (const auto frame = render(rig, c)) {
+          expectColor(*frame, expected, 1.0, c.name, 0.03);
+          // The closed form is the CPU twin's number.
+          const V3 twin = shade(surfaceOf(c), lightingOf(c, rig), lut);
+          for (std::size_t k = 0; k < 3; ++k)
+            context.check(std::fabs(twin[k] - expected[k]) <= 1e-6 + 2e-3 * std::fabs(expected[k]),
+                          c.name + ": the closed form is the CPU twin (" + std::to_string(twin[k]) +
+                              " against " + std::to_string(expected[k]) + ")");
+        }
+      }
+    }
+  }
+
+  // The same inputs with image-based lighting switched off by its intensity (IBL mode, intensity
+  // 0) are the no-IBL picture: the two shaders share the directional and the ambient terms.
+  {
+    Case off = noIblCase(prefix + "equals IBL mode with intensity 0",
+                         lit({0.8F, 0.5F, 0.2F}, {0.0F, 0.6F}));
+    off.light = obliqueLight(2.0F);
+    Case on = off;
+    on.name = off.name + " (IBL mode)";
+    on.lighting = rg::PbrLighting::directional_ibl;
+    on.ibl_intensity = 0.0F;
+    const auto a = render(rig, off);
+    const auto b = render(rig, on);
+    if (a && b) {
+      const Rgba &p = a->center();
+      const Rgba &q = b->center();
+      bool same = true;
+      for (std::size_t k = 0; k < 3; ++k)
+        same = same && std::fabs(p[k] - q[k]) <= 0.002 + 0.01 * std::fabs(q[k]);
+      context.check(same, off.name + ": " + show(p) + " against " + show(q));
+    }
+  }
+
+  // The normal map (a vertex tangent and derivatives), the emissive term and the occlusion of the
+  // ambient light work without an environment.
+  {
+    GpuTexture normal_texture;
+    if (makeTexture(
+            rig, makeRgba8(2, 2, std::vector<std::array<std::uint8_t, 4>>(4, {200, 190, 230, 255})),
+            ag::TextureRole::normal_map, normal_texture)) {
+      for (const bool tangent : {true, false}) {
+        Case c = noIblCase(prefix + "normal map " +
+                               (tangent ? "with a vertex tangent" : "from derivatives"),
+                           lit({0.6F, 0.6F, 0.6F}, {0.0F, 0.8F}));
+        c.material.normal_texture =
+            rendering::TextureSlot{0, 0, std::nullopt, rendering::TextureRole::normal_map};
+        c.tangent = tangent;
+        c.table = {&normal_texture};
+        // A light the tilted normal and the flat one see differently (NdotL 0.96 against 0.85).
+        const double tilt_length = std::sqrt((0.5 * 0.5) + (0.2 * 0.2) + (0.84 * 0.84));
+        c.light = {{1.0F, 0.9F, 0.8F},
+                   3.0F,
+                   {static_cast<float>(-0.5 / tilt_length), static_cast<float>(-0.2 / tilt_length),
+                    static_cast<float>(-0.84 / tilt_length)}};
+        const auto frame = render(rig, c);
+        if (!frame)
+          continue;
+        Surface s = surfaceOf(c);
+        s.normal = {200.0 / 255.0 * 2 - 1, 190.0 / 255.0 * 2 - 1, 230.0 / 255.0 * 2 - 1};
+        expectColor(*frame, shade(s, lightingOf(c, rig), lut), 1.0, c.name, 0.03);
+        // The map is visible: a flat normal gives another colour.
+        Case flat = c;
+        flat.name = c.name + " (no map)";
+        flat.material.normal_texture.reset();
+        flat.table.clear();
+        if (const auto f = render(rig, flat))
+          context.check(std::fabs(frame->center()[0] - f->center()[0]) > 0.05 * f->center()[0],
+                        c.name + ": the normal map changes the picture");
+      }
+    }
+    GpuTexture emissive;
+    if (makeTexture(rig, makeRgba8(1, 1, {{{128, 255, 0, 255}}}), ag::TextureRole::srgb_color,
+                    emissive)) {
+      Case c = noIblCase(prefix + "emissive", lit({0.0F, 0.0F, 0.0F}, {0.0F, 0.5F}));
+      c.material.emissive_factor = {0.2F, 0.1F, 0.05F};
+      c.material.emissive_strength = 3.0F;
+      c.material.emissive_texture =
+          rendering::TextureSlot{0, 0, std::nullopt, rendering::TextureRole::srgb_color};
+      c.table = {&emissive};
+      c.ambient = {0.0F, 0.0F, 0.0F};
+      if (const auto frame = render(rig, c))
+        expectColor(*frame, V3{0.6 * srgbToLinear(128.0 / 255.0), 0.3, 0.0}, 1.0, c.name, 0.01);
+    }
+    GpuTexture occlusion;
+    if (makeTexture(rig, makeRgba8(1, 1, {{{128, 0, 0, 255}}}), ag::TextureRole::linear_data,
+                    occlusion)) {
+      Case c = noIblCase(prefix + "occlusion of the ambient light",
+                         lit({0.7F, 0.7F, 0.7F}, {0.0F, 0.5F}));
+      c.material.occlusion_texture =
+          rendering::TextureSlot{0, 0, std::nullopt, rendering::TextureRole::linear_data};
+      c.material.occlusion_strength = 1.0F;
+      c.table = {&occlusion};
+      c.light = {{1.0F, 1.0F, 1.0F}, 1.0F, {0.0F, 0.0F, 1.0F}}; // behind: ambient only
+      if (const auto frame = render(rig, c)) {
+        const double o = 128.0 / 255.0;
+        expectColor(*frame, V3{0.10 * 0.7 * o, 0.20 * 0.7 * o, 0.30 * 0.7 * o}, 1.0, c.name, 0.02);
+      }
+    }
+  }
+}
+
 void checkValidation(Rig &rig, const std::string &device) {
   const auto bad = [&](const auto &result, auto error, const std::string &what) {
     context.check(!result && result.error().code() == make_error_code(error),
@@ -1437,7 +1671,8 @@ void checkValidation(Rig &rig, const std::string &device) {
   };
   rg::PbrPipelineRequest request;
   request.color_format = target_format;
-  request.variant = rg::pbrVariantOf(rendering::defaultMaterial(), true, false);
+  request.variant =
+      rg::pbrVariantOf(rendering::defaultMaterial(), true, false, rg::PbrLighting::directional_ibl);
   for (const rg::MeshDataPlacement placement :
        {rg::MeshDataPlacement::push_full, rg::MeshDataPlacement::push_compact,
         rg::MeshDataPlacement{}}) {
@@ -1455,6 +1690,10 @@ void checkValidation(Rig &rig, const std::string &device) {
   bad(rg::pbrPipelineDescription(rig.quad_plain.info, request),
       rg::MeshDrawError::missing_attribute, "a vertex colour variant for a mesh without a colour");
   request.variant.vertex_color = false;
+  request.variant.lighting = rg::PbrLighting{};
+  bad(rg::pbrPipelineDescription(rig.quad_plain.info, request), rg::PbrError::invalid_request,
+      "no lighting mode: there is no default");
+  request.variant.lighting = rg::PbrLighting::directional_ibl;
   request.color_format = vk::Format::eUndefined;
   bad(rg::pbrPipelineDescription(rig.quad_plain.info, request), rg::PbrError::invalid_request,
       "an undefined colour format");
@@ -1465,6 +1704,9 @@ void checkValidation(Rig &rig, const std::string &device) {
         "a default PbrDrawParams");
     rg::PbrDrawParams uniform;
     uniform.draw.placement = rg::MeshDataPlacement::uniform;
+    bad(rg::validatePbrDraw(uniform), rg::PbrError::invalid_request,
+        "a uniform PbrDrawParams without a lighting mode");
+    uniform.lighting = rg::PbrLighting::directional_ibl;
     bad(rg::validatePbrDraw(uniform), rg::PbrError::null_resource,
         "a uniform PbrDrawParams without sets");
   }
@@ -1518,6 +1760,103 @@ void checkValidation(Rig &rig, const std::string &device) {
       bad(rg::validatePbrDraw(wrong), rg::PbrError::unsupported_placement,
           "the recorder refuses push_compact");
     }
+    // The lighting mode against what is given with it (IBL fixture: three sets, an environment).
+    {
+      rg::PbrDrawParams wrong = params;
+      wrong.lighting = rg::PbrLighting{};
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::invalid_request, "no lighting mode");
+      wrong = params;
+      wrong.ibl_set = nullptr;
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+          "directional_ibl without the environment set");
+      wrong = params;
+      wrong.lighting = rg::PbrLighting::directional_ambient;
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+          "directional_ambient with an environment set");
+      wrong.ibl_set = nullptr;
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::layout_mismatch,
+          "directional_ambient with a layout that has set 2");
+    }
+    {
+      // An IBL draw with a layout of two sets.
+      const auto description = rg::pbrPipelineLayoutDescription();
+      const std::array<const graphics::DescriptorSetLayout *, 2> two{&inspect.frame_layout,
+                                                                     &inspect.material_layout};
+      auto layout = graphics::createPipelineLayout(inspect.device, two, *description);
+      if (context.succeeded(layout, "two set layout")) {
+        rg::PbrDrawParams wrong = params;
+        wrong.draw.layout = &*layout;
+        bad(rg::validatePbrDraw(wrong), rg::PbrError::layout_mismatch,
+            "directional_ibl with a layout without set 2");
+      }
+    }
+  });
+
+  // The fixture without image-based lighting: sets 0 and 1, no environment anywhere.
+  Case ambient;
+  ambient.name = device + ": no-IBL validation fixture";
+  ambient.material = lit({0.5F, 0.5F, 0.5F}, {0.0F, 0.5F});
+  ambient.lighting = rg::PbrLighting::directional_ambient;
+  render(rig, ambient, [&](rg::PbrDrawParams &params, Inspect &inspect) {
+    context.succeeded(rg::validatePbrDraw(params), "the no-IBL fixture's draw is valid");
+    context.check(params.ibl_set == nullptr && inspect.ibl_layout == nullptr,
+                  "the no-IBL fixture has no environment set or layout");
+    {
+      rg::PbrDrawParams wrong = params;
+      wrong.ibl_set = params.material_set; // any valid set: the mode refuses it
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+          "directional_ambient with an environment set");
+      wrong = params;
+      wrong.lighting = rg::PbrLighting::directional_ibl;
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+          "directional_ibl without the environment set");
+      wrong.ibl_set = params.material_set;
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::layout_mismatch,
+          "directional_ibl with a layout that has no set 2");
+      wrong = params;
+      wrong.lighting = rg::PbrLighting{};
+      bad(rg::validatePbrDraw(wrong), rg::PbrError::invalid_request, "no lighting mode");
+    }
+    {
+      // A layout that has the environment set, used without one.
+      auto ibl_layout = graphics::createDescriptorSetLayout(
+          inspect.device, rg::pbrIblDescriptorSetLayoutDescription());
+      const auto description = rg::pbrPipelineLayoutDescription();
+      if (context.succeeded(ibl_layout, "environment layout")) {
+        const std::array<const graphics::DescriptorSetLayout *, 3> three{
+            &inspect.frame_layout, &inspect.material_layout, &*ibl_layout};
+        auto layout = graphics::createPipelineLayout(inspect.device, three, *description);
+        if (context.succeeded(layout, "three set layout")) {
+          rg::PbrDrawParams wrong = params;
+          wrong.draw.layout = &*layout;
+          bad(rg::validatePbrDraw(wrong), rg::PbrError::layout_mismatch,
+              "directional_ambient with a layout that has set 2");
+        }
+      }
+    }
+    {
+      // A pipeline made for the other mode (its specialization records the mode).
+      rg::PbrPipelineRequest other;
+      other.placement = rg::MeshDataPlacement::uniform;
+      other.color_format = target_format;
+      other.variant = rg::pbrVariantOf(rendering::defaultMaterial(), true, false,
+                                       rg::PbrLighting::directional_ibl);
+      auto vertex = rg::createPbrShaderModule(inspect.device, rg::pbrVertexShaderFor(false, true));
+      auto fragment = rg::createPbrShaderModule(
+          inspect.device, rg::pbrFragmentShader(rg::PbrLighting::directional_ambient));
+      const auto description = rg::pbrPipelineDescription(inspect.mesh, other);
+      if (context.succeeded(vertex, "vertex") && context.succeeded(fragment, "fragment") &&
+          context.succeeded(description, "description for the other mode")) {
+        auto pipeline = graphics::createGraphicsPipeline(inspect.device, inspect.layout, *vertex,
+                                                         *fragment, *description);
+        if (context.succeeded(pipeline, "pipeline made for the other mode")) {
+          rg::PbrDrawParams wrong = params;
+          wrong.draw.pipeline = &*pipeline;
+          bad(rg::validatePbrDraw(wrong), rg::PbrError::lighting_mismatch,
+              "a pipeline made for directional_ibl drawn as directional_ambient");
+        }
+      }
+    }
   });
 
   // Descriptor writes: an empty slot, an invalid buffer.
@@ -1546,6 +1885,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &gpu) {
     checkMirroredNormalMap(rig, gpu.device_name);
     checkOthers(rig, gpu.device_name);
     checkOrientation(rig, gpu.device_name);
+    checkNoIbl(rig, gpu.device_name);
     checkValidation(rig, gpu.device_name);
   }
   return context.failures == before ? gpu_loop::DeviceOutcome::passed
