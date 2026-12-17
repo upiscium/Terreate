@@ -327,7 +327,7 @@ Core; optional: none. There is no native escape hatch: the types are plain data 
 
 ## What is not covered
 
-Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; walking a `ModelData` hierarchy to world matrices (the application owns it; see [Asset-Rendering Integration](asset_rendering.md)); GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
+Lights beyond the three glTF kinds (area lights, IES profiles), precomputed spot cone cosines (add them when a consumer exists), shadows; walking a `ModelData` hierarchy to world matrices (not Rendering: `worldPlacements` of the [Asset-Rendering Integration](asset_rendering.md), called by the application when it wants it); GPU uniform layouts (a `Mat3` is unpadded); asymmetric perspective frusta (an off-centre
 frustum); a camera or controller type; a scene or a draw list (the draw-order helpers sort an index array the application owns); transform hierarchies; the inverse or interpolation of a `Transform`
 (use `geometry::invertAffine` on `toMatrix`); concurrency tests.
 

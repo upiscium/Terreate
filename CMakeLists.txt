@@ -2192,6 +2192,40 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
           "example\\.pbr_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
     endif()
 
+    # The glTF viewer (examples/gltf, refs #286 #287 #289 #290): its CPU half (the model generated
+    # in code, decoding, the plan with the world matrices, the camera and the reporting) needs no
+    # device, and its scene drawn offscreen with the example's own header is read back.
+    if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS AND TERREATE_BUILD_INTEGRATION_ASSET_RENDERING
+       AND TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF AND TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB)
+      add_executable(terreate_example_gltf_plan_tests tests/test_example_gltf_plan.cpp)
+      target_link_libraries(terreate_example_gltf_plan_tests PRIVATE
+        Terreate::IntegrationAssetRendering Terreate::AdapterAssetGltfCgltf
+        Terreate::AdapterAssetImageStb)
+      target_include_directories(terreate_example_gltf_plan_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/gltf")
+      terreate_configure_target(terreate_example_gltf_plan_tests)
+      add_test(NAME example.gltf_plan COMMAND terreate_example_gltf_plan_tests)
+      set_tests_properties(example.gltf_plan PROPERTIES
+        PASS_REGULAR_EXPRESSION "example\\.gltf_plan: gltf_plan=PASS"
+        FAIL_REGULAR_EXPRESSION "example\\.gltf_plan: assertion=FAIL")
+
+      add_executable(terreate_example_gltf_scene_tests tests/test_example_gltf_scene.cpp)
+      target_link_libraries(terreate_example_gltf_scene_tests PRIVATE
+        Terreate::IntegrationRenderingGraphics Terreate::IntegrationAssetGraphics
+        Terreate::IntegrationAssetRendering Terreate::AdapterAssetGltfCgltf
+        Terreate::AdapterAssetImageStb)
+      target_include_directories(terreate_example_gltf_scene_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/gltf" "${PROJECT_SOURCE_DIR}/examples/pbr"
+        "${PROJECT_SOURCE_DIR}/examples/ibl")
+      terreate_configure_target(terreate_example_gltf_scene_tests)
+      add_test(NAME example.gltf_scene COMMAND terreate_example_gltf_scene_tests)
+      set_tests_properties(example.gltf_scene PROPERTIES
+        PASS_REGULAR_EXPRESSION "example\\.gltf_scene: gltf_scene=PASS validation-layer=PASS"
+        SKIP_REGULAR_EXPRESSION "example\\.gltf_scene: gltf_scene=SKIP"
+        FAIL_REGULAR_EXPRESSION
+          "example\\.gltf_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+    endif()
+
     set(_terreate_rendering_graphics_header_sources "")
     foreach(_terreate_rendering_graphics_header IN ITEMS mesh_shaders mesh_draw pbr_shaders pbr_draw)
       set(_terreate_rendering_graphics_header_source
@@ -2960,6 +2994,12 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
           add_subdirectory(examples/mesh)
           # The PBR example (#289) too: the PBR preset of the same Integration.
           add_subdirectory(examples/pbr)
+          # The glTF viewer (#286, #287, #289, #290): the same, with the glTF decoder, the stb
+          # image decoder and the Asset-Rendering Integration (world matrices, materials).
+          if(TERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF AND TERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB
+             AND TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
+            add_subdirectory(examples/gltf)
+          endif()
         endif()
         # The IBL example samples an uploaded IblData (#290): the same Integration.
         add_subdirectory(examples/ibl)

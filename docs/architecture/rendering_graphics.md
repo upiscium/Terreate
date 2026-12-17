@@ -468,8 +468,8 @@ The Asset-Graphics Integration has the helpers that make the Graphics objects th
 (`<terreate/integration/asset_graphics/texture_upload.hpp>`, see [Asset-Graphics](asset_graphics.md)): `TextureRole`,
 `withTextureRole` (the ROLE wins over `ImageData::interpretation`: an sRGB-decoded PNG used as a metallic-roughness texture
 becomes a UNORM image), `textureFormat` and `samplerDescription(asset::SamplerData)`. Walking a `ModelData` (materials,
-textures, images, samplers) to build `rendering::Material`s, textures and descriptor sets is NOT a library function:
-`examples/pbr` shows the assembly, and `resolvePbrTextures` maps a material's slot indices through the application's
+textures, images, samplers) to build `rendering::Material`s, textures and descriptor sets is NOT a library function (the world matrices are: `worldPlacements`, [Asset-Rendering](asset_rendering.md)):
+`examples/pbr` shows the assembly for values and `examples/gltf` for a whole glTF model (decoded, planned, drawn), and `resolvePbrTextures` maps a material's slot indices through the application's
 texture table (and fills the empty slots with the defaults).
 
 **Default textures.** A slot without a texture is bound to a 1x1 default so the set stays complete: white for the base
