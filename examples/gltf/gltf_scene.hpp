@@ -385,9 +385,9 @@ inline auto Scene::createState(graphics::Device &device, const graphics::Allocat
   // One pipeline per distinct (variant, vertex layout) of the draws.
   for (std::size_t i = 0; i < plan_.draws.size(); ++i) {
     const Draw &draw = plan_.draws[i];
-    const PipelineKey key{
-        rg::pbrVariantOf(plan_.materials[draw.material].material, draw.tangent, draw.vertex_color),
-        meshes_[draw_mesh_[i]].layout, draw.mirrored};
+    const PipelineKey key{rg::pbrVariantOf(plan_.materials[draw.material].material, draw.tangent,
+                                           draw.vertex_color, rg::PbrLighting::directional_ibl),
+                          meshes_[draw_mesh_[i]].layout, draw.mirrored};
     auto found = std::ranges::find(keys_, key);
     if (found == keys_.end()) {
       keys_.push_back(key);
@@ -406,7 +406,8 @@ inline auto Scene::createState(graphics::Device &device, const graphics::Allocat
       vertex_modules_[blob].emplace(std::move(*vertex));
     }
   }
-  auto fragment = rg::createPbrShaderModule(device, rg::pbrFragmentShader());
+  auto fragment =
+      rg::createPbrShaderModule(device, rg::pbrFragmentShader(rg::PbrLighting::directional_ibl));
   if (!fragment)
     return failed(fragment, "the fragment shader module");
   fragment_module_.emplace(std::move(*fragment));
@@ -688,6 +689,7 @@ inline auto Scene::recordDraws(const graphics::Device &device,
     params.draw.draw_uniform_buffer = &draw_buffers_[slot];
     params.draw.draw_uniform_offset = static_cast<std::uint32_t>(i * slot_bytes_);
     params.material_set = &*materials_[draw.material].set;
+    params.lighting = rg::PbrLighting::directional_ibl;
     params.ibl_set = &*ibl_set_;
     if (const auto drawn = rg::recordPbrDraw(device, command, scope, params); !drawn)
       return failed(drawn, "recordPbrDraw");

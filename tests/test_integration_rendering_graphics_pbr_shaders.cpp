@@ -72,6 +72,7 @@ std::uint64_t fnv1a(std::span<const std::uint32_t> words) {
 struct Module {
   std::set<std::uint32_t> input_locations;
   std::set<std::uint32_t> spec_ids;
+  std::set<std::uint32_t> descriptor_sets; // the sets the module declares resources in
   std::set<std::uint32_t> capabilities;
   std::vector<std::string> entry_names;
   std::vector<std::uint32_t> entry_models;
@@ -116,6 +117,8 @@ Module parse(std::span<const std::uint32_t> words) {
         locations[w[1]] = w[3];
       if (w[2] == 11)
         builtins.insert(w[1]);
+      if (w[2] == 34) // DescriptorSet
+        module.descriptor_sets.insert(w[3]);
       if (w[2] == 1)
         module.spec_ids.insert(w[3]);
     }
@@ -132,7 +135,8 @@ Module parse(std::span<const std::uint32_t> words) {
 }
 
 void checkBlob(rg::PbrShader shader, const char *name, std::uint32_t model,
-               const std::set<std::uint32_t> &inputs, std::uint64_t golden) {
+               const std::set<std::uint32_t> &inputs, std::uint64_t golden,
+               const std::set<std::uint32_t> &sets = {}) {
   const auto words = rg::pbrShaderSpirv(shader);
   if (!check(!words.empty(), std::string(name) + ": the blob is not empty"))
     return;
@@ -146,8 +150,8 @@ void checkBlob(rg::PbrShader shader, const char *name, std::uint32_t model,
   if (model == 0)
     check(module.input_locations == inputs, std::string(name) + ": the vertex input locations");
   else
-    check(module.spec_ids == std::set<std::uint32_t>{0, 1, 2, 3},
-          std::string(name) + ": the four specialization constants");
+    check(module.spec_ids == std::set<std::uint32_t>{0, 1, 2, 3} && module.descriptor_sets == sets,
+          std::string(name) + ": the four specialization constants and the declared sets");
   const std::uint64_t hash = fnv1a(words);
   check(hash == golden, std::string(name) + ": golden hash is " + std::to_string(hash));
   const auto binary = graphics::SpirvBinary::fromWords(words);
@@ -165,7 +169,10 @@ void testBlobs() {
             6515404542096527883ULL);
   checkBlob(rg::PbrShader::vertex_pbr_tangent_color, "vertex_pbr_tangent_color", 0, {0, 1, 2, 3, 4},
             17756204809533171023ULL);
-  checkBlob(rg::PbrShader::fragment_pbr, "fragment_pbr", 4, {}, 17572480207436133308ULL);
+  checkBlob(rg::PbrShader::fragment_pbr, "fragment_pbr", 4, {}, 17572480207436133308ULL, {0, 1, 2});
+  // The no-IBL blob declares no resource in set 2 (a constant could not remove it).
+  checkBlob(rg::PbrShader::fragment_pbr_ambient, "fragment_pbr_ambient", 4, {},
+            15856158078792577966ULL, {0, 1});
   check(rg::pbrShaderSpirv(rawShader(99)).empty(), "an unknown shader has no words");
   check(rg::pbrVertexShaderFor(false, false) == rg::PbrShader::vertex_pbr &&
             rg::pbrVertexShaderFor(true, false) == rg::PbrShader::vertex_pbr_color &&
@@ -302,15 +309,15 @@ void testOtherBlocks() {
                  rendering::RenderingError::non_finite_input),
         "non-finite SH");
 
-  const auto spec =
-      rg::pbrSpecialization(rg::PbrVariant{rendering::AlphaMode::blend, true, false, true, false});
+  const auto spec = rg::pbrSpecialization(rg::PbrVariant{
+      rendering::AlphaMode::blend, true, false, true, false, rg::PbrLighting::directional_ambient});
   if (check(static_cast<bool>(spec), "pbrSpecialization")) {
-    check(spec->map_entries.size() == 4 && spec->data.size() == 16, "four 4-byte constants");
-    std::array<std::uint32_t, 4> values{};
-    std::memcpy(values.data(), spec->data.data(), 16);
-    check(values == std::array<std::uint32_t, 4>{3, 1, 0, 1},
-          "alpha mode, double sided, unlit, tangent");
-    for (std::size_t i = 0; i < 4; ++i)
+    check(spec->map_entries.size() == 5 && spec->data.size() == 20, "five 4-byte constants");
+    std::array<std::uint32_t, 5> values{};
+    std::memcpy(values.data(), spec->data.data(), 20);
+    check(values == std::array<std::uint32_t, 5>{3, 1, 0, 1, 2},
+          "alpha mode, double sided, unlit, tangent, lighting");
+    for (std::size_t i = 0; i < 5; ++i)
       check(spec->map_entries[i].constantID == i && spec->map_entries[i].offset == 4 * i &&
                 spec->map_entries[i].size == 4,
             "map entry " + std::to_string(i));
@@ -319,6 +326,32 @@ void testOtherBlocks() {
   }
   check(hasError(rg::pbrSpecialization(rg::PbrVariant{}), rg::PbrError::invalid_request),
         "alpha_mode 0 is refused");
+  check(hasError(rg::pbrSpecialization(rg::PbrVariant{rendering::AlphaMode::opaque}),
+                 rg::PbrError::invalid_request),
+        "lighting 0 is refused: no default lighting");
+  check(hasError(rg::pbrSpecialization(rg::PbrVariant{rendering::AlphaMode::opaque, false, false,
+                                                      false, false, rg::PbrLighting{9}}),
+                 rg::PbrError::invalid_request),
+        "a lighting that is not an enumerator is refused");
+
+  // The mode choices: the fragment blob, the set count, the variant.
+  check(rg::pbrFragmentShader(rg::PbrLighting::directional_ibl) == rg::PbrShader::fragment_pbr &&
+            rg::pbrFragmentShader(rg::PbrLighting::directional_ambient) ==
+                rg::PbrShader::fragment_pbr_ambient &&
+            rg::pbrShaderSpirv(rg::pbrFragmentShader(rg::PbrLighting{})).empty(),
+        "pbrFragmentShader picks the blob and gives no blob for no mode");
+  check(rg::pbrDescriptorSetCount(rg::PbrLighting::directional_ibl) == 3 &&
+            rg::pbrDescriptorSetCount(rg::PbrLighting::directional_ambient) == 2 &&
+            rg::pbrDescriptorSetCount(rg::PbrLighting{}) == 0,
+        "pbrDescriptorSetCount");
+  check(!rg::validPbrLighting(rg::PbrLighting{}) &&
+            rg::validPbrLighting(rg::PbrLighting::directional_ibl) &&
+            rg::validPbrLighting(rg::PbrLighting::directional_ambient),
+        "validPbrLighting: zero is invalid");
+  check(rg::pbrVariantOf(rendering::defaultMaterial(), true, false,
+                         rg::PbrLighting::directional_ambient)
+                .lighting == rg::PbrLighting::directional_ambient,
+        "pbrVariantOf carries the lighting");
 }
 
 // ---- 3. the descriptions
@@ -361,6 +394,20 @@ void testDescriptions() {
             ibl.bindings[2].binding == rg::pbr_ibl_brdf_binding,
         "set 2");
 
+  const auto ibl_sets = rg::pbrDescriptorSetLayoutDescriptions(rg::PbrLighting::directional_ibl);
+  const auto ambient_sets =
+      rg::pbrDescriptorSetLayoutDescriptions(rg::PbrLighting::directional_ambient);
+  check(ibl_sets && ibl_sets->size() == 3 && (*ibl_sets)[0].bindings == frame->bindings &&
+            (*ibl_sets)[1].bindings == material.bindings && (*ibl_sets)[2].bindings == ibl.bindings,
+        "the IBL mode has the sets 0, 1 and 2");
+  check(ambient_sets && ambient_sets->size() == 2 &&
+            (*ambient_sets)[0].bindings == frame->bindings &&
+            (*ambient_sets)[1].bindings == material.bindings,
+        "the no-IBL mode has the sets 0 and 1 and no set 2");
+  check(hasError(rg::pbrDescriptorSetLayoutDescriptions(rg::PbrLighting{}),
+                 rg::PbrError::invalid_request),
+        "the set layouts of no lighting mode");
+
   const auto layout = rg::pbrPipelineLayoutDescription();
   check(layout && layout->push_constant_ranges.empty(), "no push constants of the preset");
   const std::array<vk::PushConstantRange, 1> own{vk::PushConstantRange{
@@ -374,20 +421,22 @@ void testDescriptions() {
   request.placement = rg::MeshDataPlacement::uniform;
   request.color_format = vk::Format::eR8G8B8A8Unorm;
   request.depth_format = vk::Format::eD32Sfloat;
-  request.variant = rg::PbrVariant{rendering::AlphaMode::opaque, false, false, true, true};
+  request.variant = rg::PbrVariant{rendering::AlphaMode::opaque,    false, false, true, true,
+                                   rg::PbrLighting::directional_ibl};
   const auto info = makeInfo(true, true);
   const auto opaque = rg::pbrPipelineDescription(info, request);
   if (check(static_cast<bool>(opaque), "an opaque pipeline description")) {
     check(opaque->cull_mode == vk::CullModeFlagBits::eBack, "back faces culled");
     check(opaque->depth_write_enable && opaque->depth_test_enable, "depth on");
     check(!opaque->color_blend_attachments[0].blendEnable, "no blending");
-    check(opaque->fragment_specialization.map_entries.size() == 4 &&
+    check(opaque->fragment_specialization.map_entries.size() == 5 &&
               opaque->vertex_specialization.empty(),
           "the fragment stage is specialized");
     check(opaque->vertex_entry_point == "main" && opaque->fragment_entry_point == "main",
           "entry points");
   }
-  request.variant = rg::PbrVariant{rendering::AlphaMode::blend, true, false, true, true};
+  request.variant = rg::PbrVariant{rendering::AlphaMode::blend,         true, false, true, true,
+                                   rg::PbrLighting::directional_ambient};
   const auto blend = rg::pbrPipelineDescription(info, request);
   if (check(static_cast<bool>(blend), "a blended double-sided pipeline description")) {
     check(blend->cull_mode == vk::CullModeFlags{}, "double sided: no culling");
@@ -422,8 +471,14 @@ void testDescriptions() {
         "an empty PbrDrawParams");
   rg::PbrDrawParams uniform;
   uniform.draw.placement = rg::MeshDataPlacement::uniform;
+  check(hasError(rg::validatePbrDraw(uniform), rg::PbrError::invalid_request),
+        "a uniform draw without a lighting mode");
+  uniform.lighting = rg::PbrLighting::directional_ibl;
   check(hasError(rg::validatePbrDraw(uniform), rg::PbrError::null_resource),
         "a uniform draw without sets");
+  uniform.lighting = rg::PbrLighting::directional_ambient;
+  check(hasError(rg::validatePbrDraw(uniform), rg::PbrError::null_resource),
+        "a uniform no-IBL draw without the material set");
 
   // The default textures.
   check(rg::pbrDefaultTexel(rg::PbrDefaultTexture::white).value() ==
