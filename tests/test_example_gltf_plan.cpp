@@ -369,6 +369,32 @@ void testMirroredPlan() {
   }
 }
 
+// A mirrored node with a TANGENT and a normal map used to be reported (and refused under --strict):
+// the shader inverted its bitangent. It is shaded right now, so nothing is reported.
+void testMirroredNormalMapPlan() {
+  auto loaded = ge::decode(ge::mirroredNormalMapGlb(), "mirrored_normal.glb");
+  if (!check(static_cast<bool>(loaded), "the mirrored normal map model decodes"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!check(static_cast<bool>(plan), "the mirrored normal map plan is made"))
+    return;
+  check(plan->report.problemCount() == 0 && plan->draws.size() == 4,
+        "mirrored normal mapped nodes are drawn and reported as nothing (--strict passes)");
+  for (std::size_t node = 0; node < 4; ++node) {
+    const ge::Draw *draw = drawOf(*plan, node);
+    const bool mirror = node == ge::mirrored_normal::tangent_mirrored ||
+                        node == ge::mirrored_normal::derived_mirrored;
+    const bool tangent =
+        node == ge::mirrored_normal::tangent_plain || node == ge::mirrored_normal::tangent_mirrored;
+    check(draw != nullptr && draw->mirrored == mirror && draw->tangent == tangent &&
+              plan->materials[draw->material].material.normal_texture.has_value(),
+          "node " + std::to_string(node) + ": mirrored " + (mirror ? "yes" : "no") + ", tangent " +
+              (tangent ? "yes" : "no") + ", a normal map");
+    if (draw != nullptr)
+      placedAt(*plan, node, ge::mirrored_normal::centers[node],
+               "mirrored normal map node " + std::to_string(node));
+  }
+}
 void testNormalMapNotShared() {
   // The same image as a normal map and as metallic-roughness: both UNORM, but the mip chain of a
   // normal map is renormalised and data is not, so they are two uploads.
@@ -452,6 +478,7 @@ int main() try {
   testSharedTextures();
   testNormalMapNotShared();
   testMirroredPlan();
+  testMirroredNormalMapPlan();
   testFiles();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", test_name, failures);

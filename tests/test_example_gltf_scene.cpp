@@ -769,6 +769,41 @@ void checkMirrored(const Image &image, const ge::Scene &scene, const rendering::
   }
 }
 
+void checkMirroredNormal(const Image &image, const ge::Scene &scene, const rendering::View &view,
+                         const std::string &device) {
+  const Mat4 vp = rendering::viewProjection(view);
+  checkCorners(image, device);
+  // Single sided, mirrored and not: two pipelines (front face) for each of the two variants.
+  context.check(scene.pipelineCount() == 4, device + ": mirrored normal map pipelines " +
+                                                std::to_string(scene.pipelineCount()));
+  // The normal map tilts along Y only, so a quad and its mirror image (a quad with scale
+  // (-1, 1, 1)) must shade alike, with a vertex tangent and with the derivative frame. The
+  // bitangent used to be inverted on the mirrored node with a tangent: the tilt then went the other
+  // way and the light, which travels down, found a different normal.
+  const std::array<std::pair<std::size_t, std::size_t>, 2> pairs{
+      std::pair<std::size_t, std::size_t>{ge::mirrored_normal::tangent_plain,
+                                          ge::mirrored_normal::tangent_mirrored},
+      {ge::mirrored_normal::derived_plain, ge::mirrored_normal::derived_mirrored}};
+  for (const auto &[plain, mirror] : pairs) {
+    const auto p = patchMean(image, vp, ge::mirrored_normal::centers[plain], 8.0F);
+    const auto m = patchMean(image, vp, ge::mirrored_normal::centers[mirror], 8.0F);
+    if (!p || !m) {
+      context.check(false, device + ": both quads of a pair are drawn");
+      continue;
+    }
+    std::printf("%s: measure device=%s mirrored normal map %s plain=%s mirrored=%s\n", test_name,
+                device.c_str(), plain == ge::mirrored_normal::tangent_plain ? "tangent" : "derived",
+                show(*p).c_str(), show(*m).c_str());
+    for (std::size_t k = 0; k < 3; ++k) {
+      context.check(std::abs((*p)[k] - (*m)[k]) <= 0.1F * std::max((*p)[k], 0.05F),
+                    device + ": the mirrored normal mapped quad looks like the plain one (" +
+                        (plain == ge::mirrored_normal::tangent_plain ? "tangent" : "derived") +
+                        "), channel " + std::to_string(k) + " " + show(*p) + " against " +
+                        show(*m));
+    }
+  }
+}
+
 /// Makes the scene of `glb`, draws one frame and runs `check` on the picture.
 template <class Check>
 gpu_loop::DeviceOutcome drawModel(Rig &rig, const ge::Bytes &glb, const char *name,
@@ -906,6 +941,16 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &run, const terreate::asset
       });
   if (mirrored_outcome != gpu_loop::DeviceOutcome::passed)
     return mirrored_outcome;
+  const auto mirrored_normal_outcome = drawModel(
+      rig, ge::mirroredNormalMapGlb(), "mirrored_normal", data,
+      [](const Image &image, const ge::Scene &scene, const rendering::View &view,
+         const std::string &device) { checkMirroredNormal(image, scene, view, device); },
+      [](const ge::Plan &p) {
+        return context.check(p.report.problemCount() == 0 && p.draws.size() == 4,
+                             "the mirrored normal map model draws four quads and reports nothing");
+      });
+  if (mirrored_normal_outcome != gpu_loop::DeviceOutcome::passed)
+    return mirrored_normal_outcome;
   rig.scene.reset();
   return context.failures == failures_before ? gpu_loop::DeviceOutcome::passed
                                              : gpu_loop::DeviceOutcome::failed;

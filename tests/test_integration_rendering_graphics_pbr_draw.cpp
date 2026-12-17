@@ -8,9 +8,10 @@
 // pixel at the middle of the image is the one compared.
 //
 // Cases: a dielectric and a metal under one directional light plus the environment; the extremes of
-// roughness with the environment alone; a normal map (tangent frame from a vertex tangent, and from
-// derivatives: both must give the same normal); emissive; occlusion; alpha mask (discard below the
-// cutoff) and alpha blend; the KHR_texture_transform offset and scale on an unlit material; a
+// roughness with the environment alone; a mirrored normal map (the picture of a reflected world is
+// the flipped picture of the plain one); a normal map (tangent frame from a vertex tangent, and
+// from derivatives: both must give the same normal); emissive; occlusion; alpha mask (discard below
+// the cutoff) and alpha blend; the KHR_texture_transform offset and scale on an unlit material; a
 // double-sided quad seen from behind and a single-sided one (culled). Validation tests: the
 // placement refusal, the layout and pipeline mismatches, null descriptor resources.
 // The validation layer must be available and stay silent (tests/gpu_device_loop.hpp).
@@ -433,6 +434,10 @@ struct Case {
   float ibl_intensity = 1.0F;
   std::array<float, 3> ambient{0, 0, 0};
   float tint_alpha = 1.0F;
+  // The whole world is reflected in the plane x = 0 for this draw: the model matrix is S * M with
+  // S = diag(-1, 1, 1), so its 3x3 has a NEGATIVE determinant. The pipeline gets the opposite front
+  // face (the winding is reversed), as the glTF viewer does for a mirrored node.
+  bool mirror = false;
 };
 
 struct Frame {
@@ -490,8 +495,9 @@ terreate::geometry::Mat4 quadModel(const Case &c) {
   const V3 y{c.up[0], c.up[1], c.up[2]};
   const V3 x{y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]};
   const auto f = [](double v) { return static_cast<float>(v); };
-  return {f(x[0]), f(x[1]), f(x[2]), 0.0F, f(y[0]), f(y[1]), f(y[2]), 0.0F,
-          f(z[0]), f(z[1]), f(z[2]), 0.0F, 0.0F,    0.0F,    0.0F,    1.0F};
+  const float s = c.mirror ? -1.0F : 1.0F; // S * M negates the x component of every column
+  return {s * f(x[0]), f(x[1]), f(x[2]), 0.0F, s * f(y[0]), f(y[1]), f(y[2]), 0.0F,
+          s * f(z[0]), f(z[1]), f(z[2]), 0.0F, 0.0F,        0.0F,    0.0F,    1.0F};
 }
 
 std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = {}) {
@@ -530,9 +536,11 @@ std::optional<Frame> render(Rig &rig, const Case &c, const InspectFn &inspect = 
   request.placement = rg::MeshDataPlacement::uniform;
   request.variant = variant;
   request.color_format = target_format;
-  const auto pipeline_description = rg::pbrPipelineDescription(mesh.info, request);
+  auto pipeline_description = rg::pbrPipelineDescription(mesh.info, request);
   if (!context.succeeded(pipeline_description, c.name + ": pipeline description"))
     return std::nullopt;
+  if (c.mirror)
+    pipeline_description->front_face = vk::FrontFace::eClockwise;
   auto pipeline = graphics::createGraphicsPipeline(device, *pipeline_layout, *vertex, *fragment,
                                                    *pipeline_description);
   if (!context.succeeded(pipeline, c.name + ": pipeline"))
@@ -855,6 +863,96 @@ void checkNormalMap(Rig &rig, const std::string &device) {
       s.normal = {(200.0 / 255.0 * 2 - 1) * scale, (190.0 / 255.0 * 2 - 1) * scale,
                   230.0 / 255.0 * 2 - 1};
       expectColor(*frame, shade(s, lightingOf(c, rig), lut), 1.0, c.name, 0.03);
+    }
+  }
+}
+
+// A world and its mirror image must shade alike. The same quad with the same normal map is drawn
+// twice: plain, and reflected in the plane x = 0 (model S * M, the camera and the light reflected
+// too, the front face of the pipeline flipped). The second picture must be the first one flipped
+// left to right. Before the bitangent sign followed the determinant of the model matrix, a mirrored
+// node with a vertex tangent had its green channel inverted (the derivative frame was right).
+void checkMirroredNormalMap(Rig &rig, const std::string &device) {
+  GpuTexture normal_texture;
+  if (!makeTexture(
+          rig, makeRgba8(2, 2, std::vector<std::array<std::uint8_t, 4>>(4, {192, 200, 190, 255})),
+          ag::TextureRole::normal_map, normal_texture))
+    return;
+  const double light_length = std::sqrt((0.3 * 0.3) + (0.5 * 0.5) + (0.8 * 0.8));
+  const auto is_clear = [](const Rgba &t) {
+    return std::fabs(t[0] - clear_color[0]) < 1e-3 && std::fabs(t[1] - clear_color[1]) < 1e-3 &&
+           std::fabs(t[2] - clear_color[2]) < 1e-3;
+  };
+  for (const bool tangent : {true, false}) {
+    for (const bool double_sided : {false, true}) {
+      const std::string name = device + ": mirrored normal map " +
+                               (tangent ? "with a vertex tangent" : "from derivatives") +
+                               (double_sided ? ", double sided" : ", single sided");
+      Case plain;
+      plain.name = name + " (plain)";
+      plain.material = lit({0.6F, 0.6F, 0.6F}, {0.0F, 0.5F});
+      plain.material.double_sided = double_sided;
+      plain.material.normal_texture =
+          rendering::TextureSlot{0, 0, std::nullopt, rendering::TextureRole::normal_map};
+      plain.tangent = tangent;
+      plain.table = {&normal_texture};
+      plain.eye = {1.5F, 0.8F, 3.0F};
+      plain.light = {{1.0F, 0.9F, 0.8F},
+                     3.0F,
+                     {static_cast<float>(-0.3 / light_length),
+                      static_cast<float>(-0.5 / light_length),
+                      static_cast<float>(-0.8 / light_length)}};
+      plain.ibl_intensity = 0.0F;
+      Case mirrored = plain;
+      mirrored.name = name + " (mirrored)";
+      mirrored.mirror = true;
+      mirrored.eye[0] = -plain.eye[0];
+      mirrored.light.direction[0] = -plain.light.direction[0];
+      const auto a = render(rig, plain);
+      const auto b = render(rig, mirrored);
+      if (!a || !b)
+        continue;
+      std::size_t compared = 0;
+      std::size_t bad = 0;
+      double worst = 0.0;
+      for (std::uint32_t y = 0; y < size; ++y) {
+        for (std::uint32_t x = 0; x < size; ++x) {
+          const Rgba &p = a->at(x, y);
+          const Rgba &q = b->at(size - 1 - x, y);
+          if (is_clear(p) || is_clear(q))
+            continue; // the edge of the quad: coverage, not shading
+          ++compared;
+          double diff = 0.0;
+          for (std::size_t k = 0; k < 3; ++k)
+            diff = std::max(diff, std::fabs(static_cast<double>(p[k]) - q[k]) /
+                                      (0.01 + std::fabs(static_cast<double>(p[k]))));
+          worst = std::max(worst, diff);
+          bad += diff > 0.03 ? 1U : 0U;
+        }
+      }
+      std::printf("%s: measure device=%s %s: compared=%zu bad=%zu worst_relative=%g plain "
+                  "centre=%s mirrored centre=%s\n",
+                  test_name, device.c_str(), name.c_str(), compared, bad, worst,
+                  show(a->at(size / 2, size / 2)).c_str(),
+                  show(b->at((size / 2) - 1, size / 2)).c_str());
+      context.check(compared > (size * size) / 4,
+                    name + ": the quad covers a quarter of the picture");
+      context.check(bad == 0, name + ": the mirrored picture is the plain one flipped (" +
+                                  std::to_string(bad) + " of " + std::to_string(compared) +
+                                  " pixels differ, worst relative " + std::to_string(worst) + ")");
+      // The test must be able to see the sign: the normal map changes the shading by far more than
+      // the tolerance (else a wrong bitangent could not fail it).
+      Case flat = plain;
+      flat.name = name + " (no normal map)";
+      flat.material.normal_texture.reset();
+      flat.table.clear();
+      if (const auto f = render(rig, flat)) {
+        const Rgba &p = a->at(size / 2, size / 2);
+        const Rgba &q = f->at(size / 2, size / 2);
+        context.check(std::fabs(p[0] - q[0]) > 0.05 * std::fabs(q[0]),
+                      name + ": the normal map is visible in the picture (" + show(p) +
+                          " against " + show(q) + " without it)");
+      }
     }
   }
 }
@@ -1445,6 +1543,7 @@ gpu_loop::DeviceOutcome exercise(gpu_loop::DeviceRun &gpu) {
   if (initRig(rig)) {
     checkLit(rig, gpu.device_name);
     checkNormalMap(rig, gpu.device_name);
+    checkMirroredNormalMap(rig, gpu.device_name);
     checkOthers(rig, gpu.device_name);
     checkOrientation(rig, gpu.device_name);
     checkValidation(rig, gpu.device_name);

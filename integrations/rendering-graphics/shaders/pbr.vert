@@ -3,7 +3,8 @@
 // by macros (see make_mesh_spirv.sh):
 //   PBR_COLOR    reads the vertex colour (location 3) and multiplies it into the base colour;
 //   PBR_TANGENT  reads the tangent (location 4, a vec4: xyz and the sign of the bitangent) and
-//                gives the fragment shader a world-space tangent.
+//                gives the fragment shader a world-space tangent and the bitangent sign (the vertex
+//                sign times the sign of the determinant of the model matrix: mirrored nodes).
 // WITHOUT a macro the shader does not declare, and so does not read, that attribute: a vertex input
 // that the pipeline does not provide has no defined value, and a specialization constant cannot
 // remove a declaration, so these two (and only these two) stay separate blobs. Everything else the
@@ -48,7 +49,7 @@ layout(location = 0) out vec3 v_world_position;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv0;
 layout(location = 3) out vec4 v_color;
-layout(location = 4) out vec4 v_tangent; // xyz: world-space tangent, w: sign; (0, 0, 0, 0) without PBR_TANGENT
+layout(location = 4) out vec4 v_tangent; // xyz: world-space tangent, w: the bitangent sign times sign(det model); 0 without PBR_TANGENT
 
 void main() {
   vec4 world = draw.model * vec4(in_position, 1.0);
@@ -65,8 +66,15 @@ void main() {
   v_color = color;
 #ifdef PBR_TANGENT
   // A tangent is a direction ALONG the surface: it follows the model's linear part, not the normal
-  // matrix.
-  v_tangent = vec4(mat3(draw.model) * in_tangent.xyz, in_tangent.w);
+  // matrix. The fragment shader builds the bitangent as cross(N, T) * sign: N follows the normal
+  // matrix (the inverse transpose) and T the model matrix, and the cross product of two vectors that
+  // a REFLECTION has mirrored is the mirror image of the cross product with the opposite sign. So
+  // when the determinant of the model's 3x3 is negative (a mirrored node: a negative scale) the
+  // handedness sign must be flipped, or the bitangent (the green channel of the normal map) is
+  // inverted. The determinant is the scalar triple product of the columns.
+  mat3 linear = mat3(draw.model);
+  float handedness = dot(cross(linear[0], linear[1]), linear[2]) < 0.0 ? -1.0 : 1.0;
+  v_tangent = vec4(linear * in_tangent.xyz, in_tangent.w * handedness);
 #else
   v_tangent = vec4(0.0);
 #endif
