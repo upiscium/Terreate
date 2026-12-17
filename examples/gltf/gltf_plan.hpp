@@ -486,11 +486,6 @@ inline auto slots(rendering::Material &material)
     const auto *tangent = mesh.find({asset::AttributeSemantic::tangent, 0, {}});
     const auto *color = mesh.find({asset::AttributeSemantic::color, 0, {}});
     draw.mirrored = determinant < 0.0F;
-    if (draw.mirrored && draw.tangent && plan.materials[draw.material].material.normal_texture) {
-      report.refused.push_back(
-          label + "mirrored node with a tangent and a normal map: the shader's bitangent sign is "
-                  "not corrected, the normal map's green channel is inverted");
-    }
     draw.tangent = tangent != nullptr && tangent->format == asset::AttributeFormat::float32x4;
     draw.vertex_color = color != nullptr && (color->format == asset::AttributeFormat::float32x3 ||
                                              color->format == asset::AttributeFormat::float32x4);

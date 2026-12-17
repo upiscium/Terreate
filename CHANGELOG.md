@@ -406,6 +406,17 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ### Fixed
 
+- **PBR preset: a normal map on a mirrored node (a model matrix with a NEGATIVE determinant) is shaded right** (found
+  while merging the glTF viewer): `pbr.vert` (the `PBR_TANGENT` blobs) transformed the vertex tangent with the model
+  matrix and passed its sign `w` on unchanged, so under a mirror (a negative scale) the bitangent `cross(N, T) * w` of
+  the fragment shader pointed the other way and the green channel of the normal map was inverted. The vertex shader now
+  multiplies `w` by the sign of the determinant of the model's 3x3 (the scalar triple product of its columns), per
+  vertex. The path without a tangent attribute (screen-space derivatives) was already right under a mirror. No API,
+  descriptor layout or uniform layout changed; the two `PBR_TANGENT` vertex SPIR-V blobs (and their golden hashes)
+  changed, the other blobs and the fragment shader did not. The glTF viewer example no longer reports a mirrored
+  normal mapped draw (the report branch was written for this limit; `--strict` does not count it). Tests: a quad with
+  a normal map drawn plain and reflected (model, camera, light, front face) must give the flipped picture, with and
+  without a tangent, single and double sided; mirrored normal mapped quads in the viewer's offscreen scene.
 - **Platform: the diagnostic sink is serialized and `~Runtime` waits for an error in flight (#519)**: the GLFW error
   callback now takes one process-wide lock around the sink and the earlier GLFW callback. A thread that posts an empty
   event (or calls GLFW directly) and the Runtime thread can no longer be inside the sink at once, so the sink target

@@ -162,9 +162,9 @@ void testBlobs() {
   checkBlob(rg::PbrShader::vertex_pbr_color, "vertex_pbr_color", 0, {0, 1, 2, 3},
             9826635519973132051ULL);
   checkBlob(rg::PbrShader::vertex_pbr_tangent, "vertex_pbr_tangent", 0, {0, 1, 2, 4},
-            17029578628873544629ULL);
+            6515404542096527883ULL);
   checkBlob(rg::PbrShader::vertex_pbr_tangent_color, "vertex_pbr_tangent_color", 0, {0, 1, 2, 3, 4},
-            3767833824797617076ULL);
+            17756204809533171023ULL);
   checkBlob(rg::PbrShader::fragment_pbr, "fragment_pbr", 4, {}, 17572480207436133308ULL);
   check(rg::pbrShaderSpirv(rawShader(99)).empty(), "an unknown shader has no words");
   check(rg::pbrVertexShaderFor(false, false) == rg::PbrShader::vertex_pbr &&

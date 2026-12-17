@@ -454,6 +454,15 @@ All colours are linear. With `base` = factor x texture x vertex colour x the per
   points towards DECREASING v (green is up in the image; the asset primitives' tangents follow this). The tangent frame is
   the vertex tangent with its sign, or, without a tangent, derived from the screen-space derivatives of the position and
   the texture coordinate (solved for dp/du and dp/dv, so it holds with Vulkan's y-down window axes).
+  **Mirrored nodes** (a model matrix whose 3x3 has a NEGATIVE determinant, e.g. scale -1 on one axis): `N` follows the normal
+  matrix (the inverse transpose), `T` the model matrix, and a reflection turns `cross(N, T)` into the opposite of the
+  cross product of the transformed vectors, so the bitangent sign must change with it. `pbr.vert` therefore passes
+  `w * sign(det(mat3(model)))` (the sign of the scalar triple product of the columns, computed per vertex: no extra
+  uniform, no API change) and the fragment shader uses it as before. The derivative frame needs nothing: it is built from
+  the world-space positions, which are already mirrored. The pipeline of a mirrored draw has the opposite front face
+  (glTF reverses the winding); the application owns that choice (the glTF viewer does it, `examples/gltf`), and
+  `gl_FrontFacing`, hence the double sided flip, follows it. Tested: the same quad and normal map drawn plain and
+  reflected in a plane (model, camera, light and front face) gives the flipped picture, with a tangent and from derivatives.
 
 The CPU reimplementation of this model in `integration.rendering_graphics.pbr_draw` is the executable form of the
 formulas.
@@ -494,7 +503,7 @@ allocated from the layout at its number.
 `integration.rendering_graphics.pbr_shaders` (CPU: blobs, golden hashes, blocks byte by byte, specialization data, the
 descriptions and their errors), `integration.rendering_graphics.pbr_draw` (GPU: the shader against the CPU reimplementation
 at the middle pixel of a flat quad under a UNIFORM environment, which makes the IBL analytic: a dielectric and a metal under
-one light, roughness 0 and 1 with the environment alone, a normal map from a vertex tangent and from derivatives, emissive,
+one light, roughness 0 and 1 with the environment alone, a normal map from a vertex tangent and from derivatives, the same normal map on a mirrored (negative determinant) model against the flipped plain picture, emissive,
 occlusion, alpha mask and blend, the texture-transform offset and scale, a double-sided quad seen from behind and its
 single-sided culled twin; the IBL ORIENTATION with a non-uniform sky: the diffuse term facing each of +X, -X, +Y, -Y, +Z and -Z against `asset::evaluateSh9` (which is itself compared with a numeric integral of the analytic sky), surfaces facing five diagonals (the SH terms xy, yz, xz), a smooth metal reflecting each axis and one seen obliquely (R is not the normal, and the lookup is far from a face centre), a rough metal at four roughness levels against a CPU trilinear lookup of the prefiltered cube at `roughness * (mip_count - 1)` (the LOD is fixed to about a level: half a level changes the value by less than the 6% tolerance; the CPU lookup clamps inside a face while the hardware filters across faces, so the 2 x 2 and 1 x 1 levels towards a cube corner are compared loosely), and a quarter-turn `IblData::rotation`; and the validation errors with real objects), `example.pbr_scene` (the sphere grid drawn offscreen).
 The GPU tests run on every usable device, with the validation layer required and silent, and report SKIP, never PASS,

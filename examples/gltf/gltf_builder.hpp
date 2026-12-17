@@ -20,7 +20,8 @@
 // `craftedGlb` is a smaller model that makes the viewer report: a camera node (unsupported), a
 // KHR_materials_clearcoat material (ignored), a mesh without NORMAL (refused), a mesh without
 // TEXCOORD_0 (drawn with zero UVs, reported) and one box that is drawn as it is. `ormDocument` and
-// `mirroredDocument` are for the texture-sharing and mirrored-matrix tests.
+// `mirroredDocument` and `mirroredNormalMapDocument` are for the texture-sharing and
+// mirrored-matrix tests.
 #ifndef TERREATE_EXAMPLES_GLTF_GLTF_BUILDER_HPP
 #define TERREATE_EXAMPLES_GLTF_GLTF_BUILDER_HPP
 
@@ -195,9 +196,10 @@ public:
   }
 
   /// The accessors of one procedural mesh. `normals` and `uvs` choose which attributes are written
-  /// (a mesh that has none of them is a mesh the viewer refuses).
-  [[nodiscard]] auto addGeometry(const asset::MeshData &mesh, bool normals, bool uvs)
-      -> std::string {
+  /// (a mesh that has none of them is a mesh the viewer refuses); `tangents` also writes TANGENT
+  /// (the mesh must have the stream).
+  [[nodiscard]] auto addGeometry(const asset::MeshData &mesh, bool normals, bool uvs,
+                                 bool tangents = false) -> std::string {
     const auto stream_view = [&](const asset::AttributeStream &stream, std::size_t components) {
       const std::size_t view = addView(stream.data, 34962);
       std::string extra;
@@ -214,7 +216,8 @@ public:
         extra = std::format(R"("min":[{},{},{}],"max":[{},{},{}])", num(low[0]), num(low[1]),
                             num(low[2]), num(high[0]), num(high[1]), num(high[2]));
       }
-      return addAccessor(view, 5126, stream.count, components == 3 ? "VEC3" : "VEC2", extra);
+      return addAccessor(view, 5126, stream.count,
+                         components == 3 ? "VEC3" : (components == 4 ? "VEC4" : "VEC2"), extra);
     };
     const auto *position = mesh.find({asset::AttributeSemantic::position, 0, {}});
     std::string attributes = std::format(R"("POSITION":{})", stream_view(*position, 3));
@@ -225,6 +228,10 @@ public:
     if (uvs) {
       const auto *uv = mesh.find({asset::AttributeSemantic::texcoord, 0, {}});
       attributes += std::format(R"(,"TEXCOORD_0":{})", stream_view(*uv, 2));
+    }
+    if (tangents) {
+      const auto *tangent = mesh.find({asset::AttributeSemantic::tangent, 0, {}});
+      attributes += std::format(R"(,"TANGENT":{})", stream_view(*tangent, 4));
     }
     std::string primitive = "\"attributes\":{" + attributes + "}";
     Bytes index_bytes;
@@ -547,6 +554,54 @@ inline constexpr std::array<std::array<float, 3>, 4> centers{
 }
 
 [[nodiscard]] inline auto mirroredGlb() -> Bytes { return mirroredDocument().glb(); }
+
+// ---- Crafted: mirrored nodes with a normal map
+// ------------------------------------------------------------
+
+/// Quads facing +Z with a normal map whose tangent-space normal tilts along Y only (x = 0, so the
+/// picture does not change when the quad is mirrored along its own X): a quad in a plain node and
+/// the same quad in a node with scale (-1, 1, 1) put the same shape in the world, and the normal
+/// map must shade them alike. Pairs (plain, mirrored): WITH a TANGENT attribute at x = -3 and -1,
+/// WITHOUT one (the shader derives the frame from screen-space derivatives) at x = 1 and 3.
+namespace mirrored_normal {
+inline constexpr std::size_t tangent_plain = 0, tangent_mirrored = 1, derived_plain = 2,
+                             derived_mirrored = 3;
+inline constexpr std::array<std::array<float, 3>, 4> centers{
+    std::array<float, 3>{-3.0F, 0.0F, 0.0F}, std::array<float, 3>{-1.0F, 0.0F, 0.0F},
+    std::array<float, 3>{1.0F, 0.0F, 0.0F}, std::array<float, 3>{3.0F, 0.0F, 0.0F}};
+} // namespace mirrored_normal
+
+[[nodiscard]] inline auto mirroredNormalMapDocument() -> Document {
+  Document doc;
+  doc.samplers.push_back(R"({"magFilter":9728,"minFilter":9728})");
+  // (0.0, 0.57, 0.82) after `2 t - 1` (the texel is 128, 200, 232): tilted towards +Y (decreasing
+  // v is up in the image), a strong tilt for a light that travels down.
+  const std::vector<std::uint8_t> normal =
+      checkerPixels(4, 1, {128, 200, 232, 255}, {128, 200, 232, 255});
+  doc.addTexture(encodePng(normal, 4, 4), 0);
+  doc.materials = {
+      R"({"name":"normal_mapped","normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorFactor":[0.7,0.7,0.7,1],"metallicFactor":0,"roughnessFactor":0.8}})"};
+  asset::QuadDesc with_tangents;
+  with_tangents.width = 1.6F;
+  with_tangents.height = 1.6F;
+  with_tangents.tangents = true;
+  asset::QuadDesc without_tangents = with_tangents;
+  without_tangents.tangents = false;
+  const auto tangent_quad = must(asset::quad(with_tangents));
+  const auto derived_quad = must(asset::quad(without_tangents));
+  doc.addMesh("tangent", doc.addGeometry(tangent_quad, true, true, true), 0);
+  doc.addMesh("derived", doc.addGeometry(derived_quad, true, true), 0);
+  doc.nodes = {R"({"name":"tangent_plain","translation":[-3,0,0],"mesh":0})",
+               R"({"name":"tangent_mirrored","translation":[-1,0,0],"scale":[-1,1,1],"mesh":0})",
+               R"({"name":"derived_plain","translation":[1,0,0],"mesh":1})",
+               R"({"name":"derived_mirrored","translation":[3,0,0],"scale":[-1,1,1],"mesh":1})"};
+  doc.scene_nodes = "0,1,2,3";
+  return doc;
+}
+
+[[nodiscard]] inline auto mirroredNormalMapGlb() -> Bytes {
+  return mirroredNormalMapDocument().glb();
+}
 
 } // namespace gltf_example
 
