@@ -332,7 +332,7 @@ rule as today. Nothing of this is implemented.
 ## The PBR preset (#289 part 2)
 
 `pbr_shaders.hpp` and `pbr_draw.hpp` add a third shader preset: the glTF metallic-roughness material lit by ONE
-directional light and image-based lighting, drawn with the same explicit style as the two presets above (editable
+directional light and, as a required choice, image-based lighting or a constant ambient colour (see "Lighting modes"), drawn with the same explicit style as the two presets above (editable
 descriptions, a pipeline the application creates, ONE validated recorder, no owner, no implicit upload). The CPU value
 that describes the material is `rendering::Material` ([Rendering](rendering.md#materials-289-part-1)); this Integration
 packs it into a uniform block (`packPbrMaterial`) and binds textures the application made. It includes no Asset header:
@@ -354,7 +354,65 @@ push constants stay entirely the application's. `push_full`, `push_compact` and 
 preset (no instanced vertex blob, no instance attributes): it does not fall out of the design for free, because the
 shader reads the per-draw block from a uniform buffer.
 
+### Lighting modes
+
+The lighting mode is an explicit, REQUIRED choice with no default (`PbrLighting`, 0 is invalid): it is
+`PbrVariant::lighting` (so it is in `PbrPipelineRequest::variant` and `pbrVariantOf(material, tangent, vertex_color,
+lighting)`) and `PbrDrawParams::lighting`. Both modes have the one directional light.
+
+| | `directional_ibl` | `directional_ambient` |
+| --- | --- | --- |
+| environment | the SH9 irradiance and the prefiltered specular cube plus the BRDF table (set 2) | none: no set 2, no environment buffer, no texture; the application never creates IBL resources |
+| fragment blob | `PbrShader::fragment_pbr` | `PbrShader::fragment_pbr_ambient` (`pbrFragmentShader(lighting)`) |
+| descriptor sets of the layout | 3: frame, material, environment | 2: frame, material (`pbrDescriptorSetLayoutDescriptions(lighting)`, `pbrDescriptorSetCount`) |
+| `PbrDrawParams::ibl_set` | required | MUST be null |
+| colour | `directional + ibl + ambient * diffuse_color * occlusion + emissive` | `directional + ambient * diffuse_color * occlusion + emissive` |
+
+`directional_ambient` shades with the frame block's `ambient` colour (`MeshFrameUniforms::ambient`, which exists in both
+modes: no field was added) and nothing else. In terms of the shading model below, with `l = -light_direction`:
+
+```
+directional = ((1 - F) diffuse_color / pi + D Vis F) * light_color * intensity * max(n.l, 0)      (zero when n.l <= 0)
+color       = directional + ambient * diffuse_color * occlusion + emissive
+```
+
+- **Diffuse and ambient** use `diffuse_color = base.rgb (1 - metallic)`: the ambient colour is a constant radiance
+  seen from every direction, applied as `ambient * diffuse_color` (no `1/pi`: it is the colour of the diffuse light, as in
+  the IBL mode, where the same term is added). It is occluded by the occlusion texture; the direct light and the emission
+  are not.
+- **Specular** comes from the directional light only (GGX, height-correlated Smith, Schlick Fresnel, as for the direct
+  light of the other mode). There is NO environment reflection and no split-sum term: the ambient colour does not reflect.
+- **Metals.** A metal has `diffuse_color = 0`, so the ambient colour does nothing to it and only the light's specular lobe
+  lights it: it looks black wherever that lobe is absent (the light behind the surface, `n.l <= 0`, or a rough metal away
+  from the lobe's direction). That is the model, not a bug: there is nothing for a metal to reflect. A scene with metals
+  that must not turn black needs `directional_ibl` (or a material with a lower metallic value).
+- The direct term is identical in both modes, so a draw in `directional_ibl` with `IblData::intensity` 0 equals the same
+  draw in `directional_ambient` (tested).
+
+**One blob per mode, not a specialization constant.** The mode decides which resources the shader declares, and a
+constant cannot remove a declaration: a variable present in the SPIR-V is statically used whatever the branch, so a
+layout without set 2 would not match a shader that declares it. `pbr.frag` is therefore compiled twice, the second time
+with `-DPBR_NO_IBL` (no set 2, no image-based code), and the `directional_ibl` blob is unchanged. The mode IS recorded in the
+specialization description (id 4, `pbr_spec_lighting`), though no shader declares that constant (Vulkan ignores a map
+entry for an id the shader lacks), so that `validatePbrDraw` can compare it with `PbrDrawParams::lighting`.
+
+
+**The one-blob alternative was tried and does not work.** `pbr.frag` was changed to ONE module that declares set 2 and has a
+specialization constant `LIGHTING` (id 4: 1 `directional_ibl`, 2 `directional_ambient`) guarding the image-based block with
+`if (LIGHTING == 1u)`; the specialization entry set to 2 and a pipeline layout WITHOUT set 2 (two set layouts), drawn with two
+sets bound (`pbr_draw` on the RTX 4080; the harness stopped after the first device, so llvmpipe was not reached). The
+validation layer rejected it at `vkCreateGraphicsPipelines` for each of the three set-2 bindings: "SPIR-V
+([VK_SHADER_STAGE_FRAGMENT_BIT]) uses descriptor [Set 2, Binding 1] but the binding was not declared in the
+VkPipelineLayoutCreateInfo::pSetLayouts[2]" (VUID-VkGraphicsPipelineCreateInfo-layout-07988, "If a resource variable is declared
+in a shader and layout is not VK_NULL_HANDLE, the corresponding descriptor set in layout must match the shader stage"), and at
+`vkCmdDrawIndexed`: "The VkPipeline ... statically uses descriptor set 2, but all sets 0 to 2 are not compatible ... The set (2)
+is out of bounds for the number of sets bound (2)" (VUID for sets a bound shader statically uses). So the layer counts a declared
+resource as statically used whatever the specialization-constant branch, as the module is not specialized before this check.
+The experiment was reverted; the two-blob design stays.
 ### Descriptor sets
+
+Set 2 exists in the `directional_ibl` mode only; the table is the `directional_ibl` one, `directional_ambient` has sets 0
+and 1 as listed.
 
 | set | binding | type | stages | content |
 | --- | --- | --- | --- | --- |
@@ -407,7 +465,7 @@ not 2^5 times that.
 
 ### Specialization constants and variants
 
-One fragment blob and four vertex blobs (the colour at location 3 and the tangent at location 4 each switch an input
+Two fragment blobs (one per lighting mode, see "Lighting modes") and four vertex blobs (the colour at location 3 and the tangent at location 4 each switch an input
 declaration, and a vertex input the pipeline does not provide has no defined value, which a specialization constant cannot
 fix: this is the one place where the preset has more than one blob per stage). The fragment shader's variants are
 specialization constants, set in `GraphicsPipelineDescription::fragment_specialization` by `pbrSpecialization` (editable
@@ -419,8 +477,9 @@ data):
 | 1 | `DOUBLE_SIDED` | flip the normal and the tangent frame of a back face (the pipeline description also removes culling) |
 | 2 | `UNLIT` | write base colour times vertex colour, no lighting, no emission |
 | 3 | `HAS_TANGENT` | the normal map's tangent frame comes from the vertex tangent; otherwise from screen-space derivatives |
+| 4 | (not declared) | the lighting mode (`PbrLighting`, 1 or 2): read by `validatePbrDraw` only |
 
-`PbrVariant` (`pbrVariantOf(material, tangent, vertex_color)`) is these four plus the vertex colour. **Unlit** is an
+`PbrVariant` (`pbrVariantOf(material, tangent, vertex_color, lighting)`) is the first four plus the vertex colour and the lighting mode. **Unlit** is an
 in-shader branch on a constant, not the existing unlit preset: an unlit glTF material still samples its base colour
 texture, which the unlit preset does not. A pipeline is needed per distinct variant, vertex layout and attachment
 format; whether a material fits the pipeline's variant is the application's to keep (`recordPbrDraw` cannot see it).
@@ -491,11 +550,13 @@ uploaded implicitly. The texels are inspectable (`pbrDefaultTexel`) and any bind
 ### Drawing
 
 `recordPbrDraw(device, command, scope, PbrDrawParams)` records `graphics::recordBindPipeline`, ONE
-`recordBindDescriptorSets` for sets 0, 1 and 2 (with the dynamic offset of the per-draw slot), the vertex buffer, and the
+`recordBindDescriptorSets` for sets 0, 1 and (`directional_ibl` only) 2 (with the dynamic offset of the per-draw slot), the vertex buffer, and the
 indexed or plain draw: no push constants, no rendering scope, no barrier, no submit. `validatePbrDraw` first (no device):
-the placement, null sets, everything `validateMeshDraw` checks for set 0 and the mesh, the layout's sets 1 and 2
-(`PbrError::layout_mismatch`) and that the pipeline's fragment stage carries the preset's specialization constants
-(`PbrError::pipeline_mismatch`). Graphics' own `recordBindDescriptorSets` additionally refuses a set that was not
+the placement, the lighting mode (`PbrError::invalid_request` for 0), null sets, an `ibl_set` given with `directional_ambient`
+or missing with `directional_ibl` (`PbrError::lighting_mismatch`), everything `validateMeshDraw` checks for set 0 and the mesh, the
+layout's sets 1 and 2 (`PbrError::layout_mismatch`; a `directional_ambient` layout must have exactly two sets), that the pipeline's fragment stage carries the
+preset's specialization constants (`PbrError::pipeline_mismatch`) and that the mode recorded in them is the draw's
+(`PbrError::lighting_mismatch`). It cannot see which module the pipeline was created with. Graphics' own `recordBindDescriptorSets` additionally refuses a set that was not
 allocated from the layout at its number.
 
 ### Tests
@@ -505,7 +566,7 @@ descriptions and their errors), `integration.rendering_graphics.pbr_draw` (GPU: 
 at the middle pixel of a flat quad under a UNIFORM environment, which makes the IBL analytic: a dielectric and a metal under
 one light, roughness 0 and 1 with the environment alone, a normal map from a vertex tangent and from derivatives, the same normal map on a mirrored (negative determinant) model against the flipped plain picture, emissive,
 occlusion, alpha mask and blend, the texture-transform offset and scale, a double-sided quad seen from behind and its
-single-sided culled twin; the IBL ORIENTATION with a non-uniform sky: the diffuse term facing each of +X, -X, +Y, -Y, +Z and -Z against `asset::evaluateSh9` (which is itself compared with a numeric integral of the analytic sky), surfaces facing five diagonals (the SH terms xy, yz, xz), a smooth metal reflecting each axis and one seen obliquely (R is not the normal, and the lookup is far from a face centre), a rough metal at four roughness levels against a CPU trilinear lookup of the prefiltered cube at `roughness * (mip_count - 1)` (the LOD is fixed to about a level: half a level changes the value by less than the 6% tolerance; the CPU lookup clamps inside a face while the hardware filters across faces, so the 2 x 2 and 1 x 1 levels towards a cube corner are compared loosely), and a quarter-turn `IblData::rotation`; and the validation errors with real objects), `example.pbr_scene` (the sphere grid drawn offscreen).
+single-sided culled twin; the IBL ORIENTATION with a non-uniform sky: the diffuse term facing each of +X, -X, +Y, -Y, +Z and -Z against `asset::evaluateSh9` (which is itself compared with a numeric integral of the analytic sky), surfaces facing five diagonals (the SH terms xy, yz, xz), a smooth metal reflecting each axis and one seen obliquely (R is not the normal, and the lookup is far from a face centre), a rough metal at four roughness levels against a CPU trilinear lookup of the prefiltered cube at `roughness * (mip_count - 1)` (the LOD is fixed to about a level: half a level changes the value by less than the 6% tolerance; the CPU lookup clamps inside a face while the hardware filters across faces, so the 2 x 2 and 1 x 1 levels towards a cube corner are compared loosely), and a quarter-turn `IblData::rotation`; and the validation errors with real objects), the `directional_ambient` mode (the same quad and CPU twin with the environment switched off: a dielectric and a metal under an oblique light, the light behind the surface (the dielectric is its ambient colour times the base colour, the metal is black), a closed form with the light along the view at roughness 0, 0.5 and 1 (half vector = normal), the normal map from a tangent and from derivatives, emissive, occlusion of the ambient light, equality with the IBL mode at intensity 0, and the mode/set/layout/pipeline mismatches), `example.pbr_scene` (the sphere grid drawn offscreen).
 The GPU tests run on every usable device, with the validation layer required and silent, and report SKIP, never PASS,
 without one.
 

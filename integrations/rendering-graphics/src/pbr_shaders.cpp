@@ -37,6 +37,8 @@ public:
       return "a buffer is too small for the block";
     case PbrError::pipeline_mismatch:
       return "the pipeline is not a PBR pipeline";
+    case PbrError::lighting_mismatch:
+      return "the lighting mode does not agree with the sets or the pipeline given with it";
     }
     return "unknown PBR error";
   }
@@ -87,13 +89,17 @@ auto pbrSpecialization(const PbrVariant &variant)
   if (!validAlphaMode(variant.alpha_mode))
     return std::unexpected(fail(PbrError::invalid_request, "pbrSpecialization",
                                 "alpha_mode is not an enumerator: say how the alpha is used"));
+  if (!validPbrLighting(variant.lighting))
+    return std::unexpected(fail(PbrError::invalid_request, "pbrSpecialization",
+                                "lighting is not an enumerator: say how the surface is lit"));
   graphics::SpecializationDescription description;
   constexpr std::uint32_t size = sizeof(std::uint32_t);
-  const std::array<std::uint32_t, 4> ids{pbr_spec_alpha_mode, pbr_spec_double_sided, pbr_spec_unlit,
-                                         pbr_spec_has_tangent};
-  const std::array<std::uint32_t, 4> values{static_cast<std::uint32_t>(variant.alpha_mode),
+  const std::array<std::uint32_t, 5> ids{pbr_spec_alpha_mode, pbr_spec_double_sided, pbr_spec_unlit,
+                                         pbr_spec_has_tangent, pbr_spec_lighting};
+  const std::array<std::uint32_t, 5> values{static_cast<std::uint32_t>(variant.alpha_mode),
                                             variant.double_sided ? 1U : 0U, variant.unlit ? 1U : 0U,
-                                            variant.tangent ? 1U : 0U};
+                                            variant.tangent ? 1U : 0U,
+                                            static_cast<std::uint32_t>(variant.lighting)};
   for (std::size_t i = 0; i < ids.size(); ++i) {
     description.map_entries.push_back(
         vk::SpecializationMapEntry{ids[i], static_cast<std::uint32_t>(i) * size, size});

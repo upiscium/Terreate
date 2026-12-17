@@ -123,6 +123,22 @@ auto pbrIblDescriptorSetLayoutDescription() -> graphics::DescriptorSetLayoutDesc
   return description;
 }
 
+auto pbrDescriptorSetLayoutDescriptions(PbrLighting lighting)
+    -> terreate::Result<std::vector<graphics::DescriptorSetLayoutDescription>> {
+  if (!validPbrLighting(lighting))
+    return std::unexpected(fail(PbrError::invalid_request, "pbrDescriptorSetLayoutDescriptions",
+                                "lighting is not an enumerator: say how the surface is lit"));
+  auto frame = pbrFrameDescriptorSetLayoutDescription();
+  if (!frame)
+    return std::unexpected(frame.error());
+  std::vector<graphics::DescriptorSetLayoutDescription> descriptions;
+  descriptions.push_back(std::move(*frame));
+  descriptions.push_back(pbrMaterialDescriptorSetLayoutDescription());
+  if (lighting == PbrLighting::directional_ibl)
+    descriptions.push_back(pbrIblDescriptorSetLayoutDescription());
+  return descriptions;
+}
+
 auto pbrPipelineLayoutDescription(std::span<const vk::PushConstantRange> application_ranges,
                                   std::uint32_t max_push_constants_size)
     -> terreate::Result<graphics::PipelineLayoutDescription> {
@@ -508,22 +524,41 @@ auto validatePbrDraw(const PbrDrawParams &params) -> terreate::Result<void> {
   if (params.draw.placement != MeshDataPlacement::uniform)
     return std::unexpected(fail(PbrError::unsupported_placement, operation,
                                 "the PBR preset supports MeshDataPlacement::uniform only"));
-  if (params.material_set == nullptr || !params.material_set->valid() ||
-      params.ibl_set == nullptr || !params.ibl_set->valid())
-    return std::unexpected(fail(PbrError::null_resource, operation,
-                                "material_set and ibl_set must be non-null and valid"));
+  if (!validPbrLighting(params.lighting))
+    return std::unexpected(fail(PbrError::invalid_request, operation,
+                                "lighting is not an enumerator: say how the surface is lit"));
+  const bool ibl = params.lighting == PbrLighting::directional_ibl;
+  if (params.material_set == nullptr || !params.material_set->valid())
+    return std::unexpected(
+        fail(PbrError::null_resource, operation, "material_set must be non-null and valid"));
+  if (ibl && params.ibl_set == nullptr)
+    return std::unexpected(
+        fail(PbrError::lighting_mismatch, operation,
+             "directional_ibl needs the environment set (ibl_set), none is given"));
+  if (!ibl && params.ibl_set != nullptr)
+    return std::unexpected(fail(PbrError::lighting_mismatch, operation,
+                                "directional_ambient has no environment: ibl_set must be null"));
+  if (ibl && !params.ibl_set->valid())
+    return std::unexpected(
+        fail(PbrError::null_resource, operation, "ibl_set must be a valid descriptor set"));
   if (const auto shared = validateMeshDraw(params.draw); !shared)
     return shared;
   const auto &layout = params.draw.layout->configuration()->set_layout_descriptions;
-  if (layout.size() < 3 ||
+  const bool layout_ok =
+      ibl ? layout.size() >= pbrDescriptorSetCount(params.lighting) : layout.size() == 2;
+  if (!layout_ok ||
       !sameBindings(layout[pbr_material_set].bindings,
                     pbrMaterialDescriptorSetLayoutDescription().bindings) ||
-      !sameBindings(layout[pbr_ibl_set].bindings, pbrIblDescriptorSetLayoutDescription().bindings))
+      (ibl && !sameBindings(layout[pbr_ibl_set].bindings,
+                            pbrIblDescriptorSetLayoutDescription().bindings)))
     return std::unexpected(fail(
         PbrError::layout_mismatch, operation,
-        "the pipeline layout needs the set layouts of pbrFrameDescriptorSetLayoutDescription, "
-        "pbrMaterialDescriptorSetLayoutDescription and pbrIblDescriptorSetLayoutDescription as "
-        "sets 0, 1 and 2"));
+        ibl ? "the pipeline layout needs the set layouts of "
+              "pbrFrameDescriptorSetLayoutDescription, pbrMaterialDescriptorSetLayoutDescription "
+              "and pbrIblDescriptorSetLayoutDescription as sets 0, 1 and 2"
+            : "directional_ambient needs exactly two sets, the layouts of "
+              "pbrFrameDescriptorSetLayoutDescription and "
+              "pbrMaterialDescriptorSetLayoutDescription (no environment set)"));
   const auto &specialization =
       params.draw.pipeline->configuration()->effective.fragment_specialization;
   const auto has = [&](std::uint32_t id) {
@@ -531,10 +566,25 @@ auto validatePbrDraw(const PbrDrawParams &params) -> terreate::Result<void> {
                                [&](const auto &entry) { return entry.constantID == id; });
   };
   if (!has(pbr_spec_alpha_mode) || !has(pbr_spec_double_sided) || !has(pbr_spec_unlit) ||
-      !has(pbr_spec_has_tangent))
+      !has(pbr_spec_has_tangent) || !has(pbr_spec_lighting))
     return std::unexpected(fail(PbrError::pipeline_mismatch, operation,
                                 "the pipeline's fragment stage has no PBR specialization "
                                 "constants: build it from pbrPipelineDescription"));
+  // The mode the pipeline was made for (the entry that pbrSpecialization records).
+  for (const auto &entry : specialization.map_entries) {
+    if (entry.constantID != pbr_spec_lighting)
+      continue;
+    std::uint32_t recorded = 0;
+    if (entry.size != sizeof(recorded) ||
+        entry.offset + sizeof(recorded) > specialization.data.size())
+      return std::unexpected(fail(PbrError::pipeline_mismatch, operation,
+                                  "the lighting specialization entry is not 4 bytes in the data"));
+    std::memcpy(&recorded, specialization.data.data() + entry.offset, sizeof(recorded));
+    if (recorded != static_cast<std::uint32_t>(params.lighting))
+      return std::unexpected(fail(PbrError::lighting_mismatch, operation,
+                                  "the pipeline was made for another lighting mode than "
+                                  "params.lighting"));
+  }
   return {};
 }
 
@@ -550,12 +600,15 @@ auto recordPbrDraw(const graphics::Device &device, const graphics::CommandBuffer
   if (const auto bound = graphics::recordBindPipeline(device, command, *draw.pipeline, state);
       !bound)
     return bound;
+  // Two sets without an environment, three with it (validatePbrDraw made them agree).
   const std::array<const graphics::DescriptorSet *, 3> sets{draw.frame_set, params.material_set,
                                                             params.ibl_set};
+  const std::span<const graphics::DescriptorSet *const> bound_sets{
+      sets.data(), pbrDescriptorSetCount(params.lighting)};
   const std::array<std::uint32_t, 1> dynamic_offsets{draw.draw_uniform_offset};
   if (const auto bound =
           graphics::recordBindDescriptorSets(device, command, vk::PipelineBindPoint::eGraphics,
-                                             *draw.layout, 0, sets, dynamic_offsets);
+                                             *draw.layout, 0, bound_sets, dynamic_offsets);
       !bound)
     return bound;
   const std::array<graphics::VertexBufferBinding, 1> vertex_buffers{
