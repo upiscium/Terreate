@@ -53,6 +53,10 @@
 //                         the cursor the same way and tints the picked draw (Geometry's
 //                         screenToRay, pickSortedAabbs, transformRay and rayMesh, gltf_plan.hpp
 //                         Picker)
+//   --click X,Y[@K]       (repeatable) a left click at the window coordinates (X, Y) once K frames
+//                         were presented (default 1), fed to the same handler as the window's
+//                         events (a CursorMoved, then a left MouseButtonInput press); meant for the
+//                         640 x 480 window of a bare X server, else it reports SKIP
 //   --frames N            present N frames, then exit
 //   --resize-at K         ask the window system to resize the window at frame K
 //   --require-validation  fail unless the validation layer is present and silent
@@ -116,6 +120,12 @@ namespace ge = gltf_example;
 namespace geometry = terreate::geometry;
 namespace rg = terreate::integration::rendering_graphics;
 
+struct ScriptedClick {
+  double x = 0.0;
+  double y = 0.0;
+  std::size_t frame = 1;
+};
+
 struct Options {
   bool strict = false;
   std::optional<std::string> model{};
@@ -127,6 +137,9 @@ struct Options {
   ge::CameraOptions camera{};
   /// --pick X,Y: framebuffer pixels.
   std::optional<std::array<float, 2>> pick{};
+  /// --click X,Y[@K]: a left click at the window coordinates (X, Y) injected when K frames were
+  /// presented (default 1), through the handler real window events go through.
+  std::vector<ScriptedClick> clicks{};
 };
 
 int fail(const char *what) {
@@ -181,6 +194,8 @@ struct Outcome {
   std::size_t presented = 0;
   // --require-resize was given and the window system did not resize the window.
   bool resize_skipped = false;
+  // --click was given and the window was not the 640 x 480 the click coordinates are meant for.
+  bool click_skipped = false;
   // The chosen device cannot sample the environment (no linear filtering of 32-bit floats, or a
   // limit): the reason, and nothing was run.
   std::string unsupported{};
@@ -278,6 +293,28 @@ bool parseOptions(int argc, char **argv, Options &options) {
           y < 0.0F)
         return false;
       options.pick = {x, y};
+    } else if (argument == "--click") {
+      if (i + 1 >= argc)
+        return false;
+      char *end = nullptr;
+      const double x = std::strtod(argv[++i], &end);
+      if (end == argv[i] || *end != ',')
+        return false;
+      char *second = end + 1;
+      const double y = std::strtod(second, &end);
+      if (end == second || !std::isfinite(x) || !std::isfinite(y) || x < 0.0 || y < 0.0)
+        return false;
+      ScriptedClick click{x, y, 1};
+      if (*end == '@') {
+        char *third = end + 1;
+        const unsigned long long frame = std::strtoull(third, &end, 10);
+        if (end == third)
+          return false;
+        click.frame = static_cast<std::size_t>(frame);
+      }
+      if (*end != '\0')
+        return false;
+      options.clicks.push_back(click);
     } else if (argument == "--frames") {
       if (!number(options.frames))
         return false;
@@ -298,6 +335,9 @@ bool parseOptions(int argc, char **argv, Options &options) {
       return false;
     }
   }
+  for (const ScriptedClick &click : options.clicks)
+    if (options.frames && click.frame >= *options.frames)
+      return false; // a click after the last frame would never happen
   // Requiring a resize needs one to be asked for.
   if (options.require_resize && !options.resize_at)
     return false;
@@ -709,28 +749,56 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   // for at the first frame, and the draw that is tinted.
   std::optional<std::array<double, 2>> cursor;
   bool click_pending = false;
+  std::vector<bool> click_done(options.clicks.size(), false);
   bool option_pick_pending = options.pick.has_value();
   std::optional<std::array<std::size_t, 2>> cull_reported; // {visible, culled} last printed
   ge::Scene::CullStats last_cull{};
 
-  // Events, from poll or wait alike: nothing the window reports is dropped.
-  const auto handle_events = [&](const platform::EventBatch &batch) {
-    for (const auto &event : batch.events) {
-      if (const auto *moved = std::get_if<platform::CursorMoved>(&event.data)) {
-        cursor = {moved->x, moved->y};
-      } else if (const auto *button = std::get_if<platform::MouseButtonInput>(&event.data)) {
-        if (button->button == GLFW_MOUSE_BUTTON_LEFT &&
-            button->action == platform::InputAction::press)
-          click_pending = true;
-      }
-      if (std::holds_alternative<platform::CloseRequested>(event.data))
-        close_requested = true;
-      else if (std::holds_alternative<platform::FramebufferResized>(event.data)) {
-        needs_recreation = true;
-        if (resize_requested)
-          resize_event_after_request = true;
-      }
+  // One event, whether the window reported it or --click made it: the cursor position and the left
+  // button are handled HERE, so a scripted click reaches the same state a real one does.
+  const auto handle_event = [&](const platform::WindowEvent &event) {
+    if (const auto *moved = std::get_if<platform::CursorMoved>(&event.data)) {
+      cursor = {moved->x, moved->y};
+    } else if (const auto *button = std::get_if<platform::MouseButtonInput>(&event.data)) {
+      if (button->button == GLFW_MOUSE_BUTTON_LEFT &&
+          button->action == platform::InputAction::press)
+        click_pending = true;
     }
+    if (std::holds_alternative<platform::CloseRequested>(event.data))
+      close_requested = true;
+    else if (std::holds_alternative<platform::FramebufferResized>(event.data)) {
+      needs_recreation = true;
+      if (resize_requested)
+        resize_event_after_request = true;
+    }
+  };
+  const auto handle_events = [&](const platform::EventBatch &batch) {
+    for (const auto &event : batch.events)
+      handle_event(event);
+  };
+  // --click: the scripted clicks that are due (K frames presented) become a CursorMoved and a
+  // left MouseButtonInput press, as the window system would report them. The coordinates are
+  // window coordinates and are meant for the 640 x 480 window of a bare X server: with another
+  // window size the click is not made and the run says SKIP.
+  const auto inject_clicks = [&]() -> bool {
+    for (std::size_t k = 0; k < options.clicks.size(); ++k) {
+      const ScriptedClick &click = options.clicks[k];
+      if (click_done[k] || presented < click.frame)
+        continue;
+      click_done[k] = true;
+      const auto size = window->size();
+      if (size && (size->width != 640 || size->height != 480)) {
+        std::printf("example.gltf: click=SKIP reason=the window is %ux%u, not 640x480\n",
+                    size->width, size->height);
+        outcome.click_skipped = true;
+        return false;
+      }
+      handle_event({{}, platform::CursorMoved{click.x, click.y}});
+      handle_event(
+          {{},
+           platform::MouseButtonInput{GLFW_MOUSE_BUTTON_LEFT, platform::InputAction::press, 0}});
+    }
+    return true;
   };
   // A suboptimal status only asks for a recreation when the Swapchain really has
   // another extent than the window (some systems report it permanently).
@@ -752,6 +820,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     if (!batch)
       return fail("poll events", batch);
     handle_events(*batch);
+    inject_clicks();
     if (close_requested || window->shouldClose().value_or(false))
       break;
     if (options.frames && presented >= *options.frames && !resize_pending())
@@ -867,6 +936,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       if (!*picked) {
         std::printf("example.gltf: pick source=%s x=%.1f y=%.1f miss\n", source, x, y);
         scene->setHighlight(std::nullopt);
+        std::puts("example.gltf: highlight none");
         return true;
       }
       const ge::PickHit &hit = **picked;
@@ -877,6 +947,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                   hit.exact ? ("triangle=" + std::to_string(hit.triangle)).c_str() : "box-only",
                   hit.box_hits, hit.refined);
       scene->setHighlight(hit.draw);
+      std::printf("example.gltf: highlight draw=%zu node=%zu\n", hit.draw, hit.node);
       return true;
     };
     if (option_pick_pending) {
@@ -1105,6 +1176,8 @@ int run(const Options &options) {
     std::printf(
         "example.gltf: frames=SKIP reason=the device cannot sample the environment images: %s\n",
         outcome.unsupported.c_str());
+  else if (status == EXIT_SUCCESS && outcome.click_skipped)
+    std::puts("example.gltf: click=SKIP reason=the window is not 640x480");
   else if (status == EXIT_SUCCESS && outcome.resize_skipped)
     std::puts("example.gltf: resize=SKIP reason=the window system did not resize the window");
   else if (status == EXIT_SUCCESS)
@@ -1116,10 +1189,12 @@ int run(const Options &options) {
 int main(int argc, char **argv) {
   Options options;
   if (!parseOptions(argc, argv, options)) {
-    std::fprintf(stderr, "usage: terreate_example_gltf [--frames N] [--resize-at K] "
-                         "[--model PATH] [--strict] [--require-validation] [--require-resize]"
-                         " [--no-cull] [--zoom F] [--camera-yaw DEG] [--camera-pitch DEG]"
-                         " [--pick X,Y]   (K must be smaller than N; F > 0; pitch within +-80)\n");
+    std::fprintf(
+        stderr,
+        "usage: terreate_example_gltf [--frames N] [--resize-at K] "
+        "[--model PATH] [--strict] [--require-validation] [--require-resize]"
+        " [--no-cull] [--zoom F] [--camera-yaw DEG] [--camera-pitch DEG]"
+        " [--pick X,Y] [--click X,Y[@K]]   (K must be smaller than N; F > 0; pitch within +-80)\n");
     return EXIT_FAILURE;
   }
   // A scripted run without a window system is reported as SKIP, never PASS.

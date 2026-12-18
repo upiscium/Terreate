@@ -920,6 +920,91 @@ void testPickingStrip() {
         "a triangle strip is converted to a list and refined");
 }
 
+// The early break: the boxes are visited nearest entry first and the loop stops at the first box
+// entered after the best surface hit, because nothing inside it can be nearer. Through the middle
+// of the box of the demo the ray crosses a second box (the ground's) behind the surface it hit, and
+// that one is never refined: `refined` counts the refinements made.
+void testPickingEarlyBreak() {
+  auto loaded = ge::decode(ge::demoGlb(), "demo.glb");
+  if (!check(static_cast<bool>(loaded), "the demo decodes for the early break"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!plan || !plan->bounds) {
+    check(false, "the plan for the early break");
+    return;
+  }
+  const auto picker = ge::Picker::create(*plan);
+  const auto view = ge::frameView(*plan->bounds, 640.0F / 480.0F);
+  if (!check(static_cast<bool>(view), "the early break camera"))
+    return;
+  const auto pixel = pixelOf(rendering::viewProjection(*view), {0.0F, 0.4F, 1.0F});
+  const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+  if (!hit || !*hit) {
+    check(false, "the box is picked");
+    return;
+  }
+  check((*hit)->node == ge::demo::box && (*hit)->exact, "the nearest surface is the box");
+  check((*hit)->box_hits >= 2, "the ray crosses at least a second box behind it (" +
+                                   std::to_string((*hit)->box_hits) + " boxes)");
+  check((*hit)->refined == 1, "only the nearest box is refined, the loop broke at the next (" +
+                                  std::to_string((*hit)->refined) + " refinements)");
+}
+
+// A candidate that cannot be refined is picked by its box instead of failing the pick: a world
+// matrix that cannot be inverted, an index outside the mesh (rayMesh refuses it), and a mesh the
+// picker could not read. The other draws of the scene are still picked exactly.
+void testPickingBoxOnly() {
+  for (const char *what : {"singular world matrix", "index out of range"}) {
+    auto loaded = ge::decode(ge::mirroredGlb(), "mirrored.glb");
+    if (!check(static_cast<bool>(loaded), "the model decodes for the box-only pick"))
+      return;
+    auto plan = ge::prepare(std::move(*loaded));
+    if (!plan || !plan->bounds || plan->draws.size() != 4) {
+      check(false, std::string(what) + ": the plan");
+      return;
+    }
+    const auto view = viewWith(
+        {0.0F, 4.0F, 8.0F}, {0.0F, 0.0F, 0.0F},
+        {.depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false});
+    if (!check(static_cast<bool>(view), "the box-only camera"))
+      return;
+    const Mat4 vp = rendering::viewProjection(*view);
+    // Spoil node 0's draw only after the plan is made: the plan's boxes stay as they were.
+    ge::Draw &spoiled = plan->draws[0];
+    if (std::string_view(what) == "singular world matrix") {
+      spoiled.world[0] = 0.0F; // a column of zeros: no inverse (the box stays where it was)
+      spoiled.world[1] = 0.0F;
+      spoiled.world[2] = 0.0F;
+    } else {
+      // Only the index buffer of the geometry of draw 0 is spoiled (each primitive has its own
+      // MeshData); the draws of the other nodes are checked intact below.
+      auto &indices = plan->model.meshes[spoiled.mesh].indices;
+      if (auto *narrow = std::get_if<std::vector<std::uint16_t>>(&indices); narrow != nullptr)
+        (*narrow)[0] = 60000;
+      else if (auto *wide = std::get_if<std::vector<std::uint32_t>>(&indices); wide != nullptr)
+        (*wide)[0] = 4000000;
+      else
+        check(false, "the box mesh is indexed");
+    }
+    const auto picker = ge::Picker::create(*plan);
+    const auto centre = ge::mirrored::centers[0];
+    const auto pixel = pixelOf(vp, {centre[0], centre[1] + 0.5F, centre[2]});
+    const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+    if (!hit || !*hit) {
+      check(false, std::string(what) + ": the spoiled draw is still picked, not an error");
+      continue;
+    }
+    check((*hit)->node == 0 && !(*hit)->exact,
+          std::string(what) + ": picked by its box (box-only), node 0");
+    // A draw that is intact is still refined in the same scene.
+    const auto other = ge::mirrored::centers[2];
+    const auto other_pixel = pixelOf(vp, {other[0], other[1] + 0.5F, other[2]});
+    const auto exact = picker.pick(*plan, *view, picture, {other_pixel[0], other_pixel[1]});
+    check(exact && *exact && (*exact)->node == 2 && (*exact)->exact,
+          std::string(what) + ": the other draws are still refined");
+  }
+}
+
 } // namespace
 
 int main() try {
@@ -936,6 +1021,8 @@ int main() try {
   testPicking();
   testPickingMirrored();
   testPickingStrip();
+  testPickingEarlyBreak();
+  testPickingBoxOnly();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", test_name, failures);
     return EXIT_FAILURE;

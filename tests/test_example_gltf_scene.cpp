@@ -995,35 +995,64 @@ gpu_loop::DeviceOutcome exerciseCulling(Rig &rig, const terreate::asset::IblData
   scene.setHighlight(std::nullopt);
   if (!tinted)
     return gpu_loop::DeviceOutcome::failed;
-  const terreate::geometry::Aabb &box = plan.draws[picked_draw].world_bounds;
-  float min_x = 1e9F, min_y = 1e9F, max_x = -1e9F, max_y = -1e9F;
-  for (int corner = 0; corner < 8; ++corner) {
-    const auto px = project(vp, {(corner & 1) != 0 ? box.max[0] : box.min[0],
-                                 (corner & 2) != 0 ? box.max[1] : box.min[1],
-                                 (corner & 4) != 0 ? box.max[2] : box.min[2]});
-    if (!px)
-      continue;
-    min_x = std::min(min_x, px->x);
-    max_x = std::max(max_x, px->x);
-    min_y = std::min(min_y, px->y);
-    max_y = std::max(max_y, px->y);
-  }
-  std::size_t inside = 0;
-  std::size_t outside = 0;
-  for (std::uint32_t y = 0; y < height; ++y)
-    for (std::uint32_t x = 0; x < width; ++x) {
-      if (culled->at(x, y) == tinted->at(x, y))
+  // How many pixels of `image` differ from the untinted picture, inside and outside the screen
+  // bounds of the box of draw `draw` (the world box projected, one pixel of margin).
+  const auto changedAround = [&](const Image &image, std::size_t draw) {
+    const terreate::geometry::Aabb &box = plan.draws[draw].world_bounds;
+    float min_x = 1e9F, min_y = 1e9F, max_x = -1e9F, max_y = -1e9F;
+    for (int corner = 0; corner < 8; ++corner) {
+      const auto px = project(vp, {(corner & 1) != 0 ? box.max[0] : box.min[0],
+                                   (corner & 2) != 0 ? box.max[1] : box.min[1],
+                                   (corner & 4) != 0 ? box.max[2] : box.min[2]});
+      if (!px)
         continue;
-      const bool in_box =
-          static_cast<float>(x) + 1.0F >= min_x && static_cast<float>(x) <= max_x + 1.0F &&
-          static_cast<float>(y) + 1.0F >= min_y && static_cast<float>(y) <= max_y + 1.0F;
-      (in_box ? inside : outside) += 1;
+      min_x = std::min(min_x, px->x);
+      max_x = std::max(max_x, px->x);
+      min_y = std::min(min_y, px->y);
+      max_y = std::max(max_y, px->y);
     }
+    std::pair<std::size_t, std::size_t> counts{0, 0}; // inside, outside
+    for (std::uint32_t y = 0; y < height; ++y)
+      for (std::uint32_t x = 0; x < width; ++x) {
+        if (culled->at(x, y) == image.at(x, y))
+          continue;
+        const bool in_box =
+            static_cast<float>(x) + 1.0F >= min_x && static_cast<float>(x) <= max_x + 1.0F &&
+            static_cast<float>(y) + 1.0F >= min_y && static_cast<float>(y) <= max_y + 1.0F;
+        (in_box ? counts.first : counts.second) += 1;
+      }
+    return counts;
+  };
+  const auto [inside, outside] = changedAround(*tinted, picked_draw);
   std::printf(
       "%s: measure device=%s highlight changed %zu pixels inside the box bounds, %zu outside\n",
       test_name, device.c_str(), inside, outside);
   context.check(inside > 500 && outside == 0,
                 device + ": the highlight tints the picked box and nothing else");
+
+  // A second pick moves the highlight: plain_ball is tinted, the box is not any more (the pixels
+  // that differ from the untinted picture are all inside plain_ball's bounds); clearing it gives
+  // the untinted picture again, bit for bit.
+  std::size_t second_draw = plan.draws.size();
+  for (std::size_t i = 0; i < plan.draws.size(); ++i)
+    if (plan.draws[i].node == ge::demo::plain_ball)
+      second_draw = i;
+  if (!context.check(second_draw < plan.draws.size(), device + ": plain_ball is a draw"))
+    return gpu_loop::DeviceOutcome::failed;
+  scene.setHighlight(second_draw);
+  const auto moved = renderFrame(rig, *zoomed);
+  scene.setHighlight(std::nullopt);
+  const auto cleared = renderFrame(rig, *zoomed);
+  if (!moved || !cleared)
+    return gpu_loop::DeviceOutcome::failed;
+  const auto [second_inside, second_outside] = changedAround(*moved, second_draw);
+  context.check(second_inside > 200 && second_outside == 0,
+                device + ": the moved highlight tints plain_ball only (" +
+                    std::to_string(second_inside) + " inside, " + std::to_string(second_outside) +
+                    " outside)");
+  context.check(differingPixels(*moved, *tinted) > 0, device + ": the highlight moved");
+  context.check(differingPixels(*cleared, *culled) == 0,
+                device + ": clearing the highlight gives the untinted picture");
   return gpu_loop::DeviceOutcome::passed;
 }
 

@@ -65,3 +65,20 @@ set_tests_properties(example.gltf_pick PROPERTIES
   SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize)=SKIP"
   FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
   TIMEOUT 120)
+
+# The mouse CLICK path (refs #326 #328): `--click X,Y@K` hands a CursorMoved and a left
+# MouseButtonInput press to the SAME handler the window's events go through (cursor state, then the
+# pick with the view of the frame being drawn). Four clicks at 640 x 480 window coordinates: the box
+# is picked and highlighted (draw 3, node 6), the background clears the highlight, the ground is
+# picked (draw 4, node 7), and a click on the box again moves the highlight back. A window that is
+# not 640 x 480 (a window manager that resizes it) reports `click=SKIP`, never PASS. The pixels that
+# the tint changes are checked by example.gltf_scene; a click made by the OS itself is not
+# (examples/gltf/README.md, "A real click").
+add_test(NAME example.gltf_click
+  COMMAND terreate_example_gltf --frames 8 --require-validation
+          --click 300,300@1 --click 5,5@3 --click 320,330@5 --click 305,300@6)
+set_tests_properties(example.gltf_click PROPERTIES
+  PASS_REGULAR_EXPRESSION "pick source=click x=300\\.0 y=300\\.0 hit node 6 'box' mesh 1 'box' material 2 'stone' distance=11\\.1[0-9]+ .*highlight draw=3 node=6.*pick source=click x=5\\.0 y=5\\.0 miss.*highlight none.*pick source=click x=320\\.0 y=330\\.0 hit node 7 'ground' .*highlight draw=4 node=7.*pick source=click x=305\\.0 y=300\\.0 hit node 6 'box' .*highlight draw=3 node=6.*example\\.gltf: frames=PASS"
+  SKIP_REGULAR_EXPRESSION "example\\.gltf: (frames|resize|click)=SKIP"
+  FAIL_REGULAR_EXPRESSION "example\\.gltf: error"
+  TIMEOUT 120)

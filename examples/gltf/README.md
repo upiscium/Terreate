@@ -15,7 +15,7 @@ terreate_example_gltf --zoom 6 --pick 300,300  # culling and picking, see below
 
 Options: `--model PATH` loads a `.gltf` or `.glb`; `--strict` exits with an error when anything is unsupported, ignored
 or refused (below); `--frames N`, `--resize-at K`, `--require-validation` and `--require-resize` are those of the other
-examples (see `examples/pbr`). `--no-cull`, `--zoom F`, `--camera-yaw DEG`, `--camera-pitch DEG` and `--pick X,Y` are the culling and picking options (below).
+examples (see `examples/pbr`). `--no-cull`, `--zoom F`, `--camera-yaw DEG`, `--camera-pitch DEG` and `--pick X,Y` and `--click X,Y[@K]` are the culling and picking options (below).
 
 ## The model
 
@@ -111,6 +111,39 @@ terreate_example_gltf --pick 300,300 --frames 5      # pick once at the first fr
   multiplied into the material's base colour; a click on the background clears it). `--pick X,Y` picks once, at the first
   frame, at a pixel of the framebuffer, so a scripted or headless (Xvfb) run can exercise the path; it prints a hit or a miss.
 
+### The click, tested
+
+`--click X,Y[@K]` (repeatable) is the test's way to the mouse click: when K frames were presented (default 1) the viewer hands
+a `CursorMoved` and a left `MouseButtonInput` press to **the same handler function that the window's events go through**
+(`handle_event` in `main.cpp`; `pollEvents` calls it for every event), so the cursor state and the pending click are set exactly
+as a real click sets them, and the pick then runs with the view of the frame being drawn. The coordinates are window
+coordinates for the 640 x 480 window of a bare X server; with another window size the run prints `click=SKIP` and the CTest
+`example.gltf_click` is reported as skipped, never passed. It asserts, in order: a click on the box hits `node 6 'box'` with its
+mesh, material and distance and highlights draw 3; a click on the background is a miss and clears the highlight; a click on the
+ground hits `node 7 'ground'` and moves the highlight to draw 4; a click on the box again moves it back. That the tint changes
+the pixels of the picked draw only, moves with a second pick and clears again is checked by `example.gltf_scene`.
+
+**A real click** (the window system's own event, through GLFW and Platform) is not a CTest: it needs an XTEST client
+(libXtst), `xdotool` or `xte`, none of which is guaranteed in the dev shell (and the flake is not changed for it). To try it by
+hand under Xvfb, with libXtst available:
+
+```c
+// click.c: gcc click.c -o click -lX11 -lXtst
+#include <X11/Xlib.h>
+#include <X11/extensions/XTest.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int c, char **v) {
+  Display *d = XOpenDisplay(0);
+  XTestFakeMotionEvent(d, -1, atoi(v[1]), atoi(v[2]), 0); XFlush(d); usleep(200000);
+  XTestFakeButtonEvent(d, 1, True, 0); XFlush(d); usleep(50000);
+  XTestFakeButtonEvent(d, 1, False, 0); XFlush(d); usleep(100000);
+}
+```
+
+Start `Xvfb :87 -screen 0 1024x768x24`, run the viewer with `DISPLAY=:87` (no `--frames`), then `DISPLAY=:87 ./click 300 300` prints
+the same `pick source=click ... hit node 6 'box'` line. This was done by hand for this change (box, background, ground).
+
 What is not done: no scene index (the loop over the draws is linear), no multi-threaded culling (`cullAabbs` has a range
 overload for it), no sphere culling, no GPU ID-buffer picking, no skinned or animated bounds (the world matrices are static),
 and a primitive whose positions cannot be read as triangles would be picked by its box only (`box-only` in the report; none of
@@ -123,6 +156,7 @@ the primitives the viewer draws is such).
 | `example.gltf_plan` (`tests/test_example_gltf_plan.cpp`) | CPU only: the PNG encoder, the generated model decoded with nothing reported, the world place of every node computed by hand, the camera framing, the reporting on a crafted model (a camera node, a clearcoat material, a mesh without NORMAL refused, one without TEXCOORD_0 drawn with zero UVs), shared and duplicated texture uploads (ORM image; one image in two formats), mirrored nodes flagged (also with a normal map and a tangent: nothing reported), dropped texture slots, FRUSTUM CULLING (the visible set of a hand-made camera, a draw straddling the frustum and one behind the eye, every projection variant: reversed Z, finite and infinite far, both depth ranges; many `frameView` cameras against a clip-space oracle) and PICKING (known pixels give the expected nodes: instanced, matrix, mirrored, transparent and double sided draws; a ray through a box that misses its triangles is no hit; a strip), the file route (`.glb`; `.gltf` + `.bin` through the resolver; `..`, absolute, URL and missing references refused) | yes |
 | `example.gltf_scene` (`tests/test_example_gltf_scene.cpp`) | offscreen 640 x 480 with depth on every device (the validation layer must stay silent): each sphere drawn where the hierarchy puts it (TRS chain, matrix node, instancing), textured against untextured, the alpha mask, the blend ordering against the blend equation, the draw order, the pipeline count, the crafted model (box and zero-UV mesh drawn, the mesh without NORMAL not), the ORM model (one upload; occlusion darkens one box against its twin without it; two uploads in the mixed-format case) and the mirrored models (mirrored boxes, single and double sided, look like their unmirrored twins: 4 pipelines; mirrored normal mapped quads, with and without a tangent, look like their plain twins); CULLING: with `--zoom 6` the culled draws (ball_a, mask) are not in the recorded draw list and the picture is identical, pixel for pixel, to the one with culling off; the highlight of a pick changes pixels inside the picked box only. SKIP, never PASS, without a device | yes (SKIP without a device) |
 | `example.gltf`, `example.gltf_strict` | the window, resize and validation, as `example.pbr`; `--strict` on the generated model | SKIP without a window system |
+| `example.gltf_click` | four scripted left clicks through the window's event handler: hit and highlight, miss clears, a second hit moves the highlight (SKIP when the window is not 640 x 480) | SKIP without a window system |
 | `example.gltf_cull`, `example.gltf_nocull`, `example.gltf_pick` | the window with `--zoom 6` reports draws culled, with `--no-cull` none, and `--pick` prints a hit or a miss (the exact nodes are in the two tests above); validation required silent | SKIP without a window system |
 
 `TERREATE_GLTF_DUMP=<prefix>` makes `example.gltf_scene` write the pictures as `<prefix>-<model>.png`.
