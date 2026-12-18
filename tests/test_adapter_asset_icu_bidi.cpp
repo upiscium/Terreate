@@ -245,6 +245,18 @@ void testParagraphs() {
          {{0, 2, 0}, {2, 3, 0}, {3, 4, 0}});
 }
 
+void testMarkAfterBracket() {
+  // A nonspacing mark (U+0331, 2 bytes) after a bracket at the end of the paragraph has the level
+  // of the bracket, not the paragraph level (ICU alone says the paragraph level;
+  // BidiCharacterTest.txt).
+  expect1("mark after bracket, ltr", S(u8"אב(ג)\u0331"), Dir::ltr, 0, {{0, 10, 1}});
+  expect1("mark after bracket, rtl", "a(b)" + S(u8"\u0331"), Dir::rtl, 1, {{0, 6, 2}});
+  // After a ZWJ that follows the bracket the mark and the ZWJ take the same level.
+  expect1("mark after bracket and ZWJ", S(u8"א(ב)\u200D\u0331"), Dir::ltr, 0, {{0, 11, 1}});
+  // A mark after a letter is untouched (it already has the level of the letter).
+  expect1("mark after letter", S(u8"אב\u0331"), Dir::ltr, 0, {{0, 6, 1}});
+}
+
 void testAutoWithoutStrong() {
   // No strong character: left to right (documented); an rtl paragraph direction is kept.
   expect1("no strong auto", "123 !", Dir::auto_first_strong, 0, {{0, 5, 0}});
@@ -428,6 +440,7 @@ int main() {
     testExplicit();
     testParagraphs();
     testAutoWithoutStrong();
+    testMarkAfterBracket();
     testEmpty();
     testInvalidUtf8();
     testMultibyteOffsets();

@@ -229,12 +229,11 @@ never passed); when the variable is set and a file cannot be found or read, or i
 17.0 files:
 - `BidiTest.txt` (class sequences, each class replaced by one representative character, paragraph directions auto-LTR, ltr and rtl as the bit set says): **490846 lines,
   770241 cases, 2226648 levels, 0 differences.**
-- `BidiCharacterTest.txt` (code points, with paragraph directions 0, 1 and 2 and the resolved paragraph level): **91707 lines, 717178 levels; 91677 lines match and 30 lines differ**
-  in the levels (the paragraph levels all match). The 30 are **known and pinned** (line numbers of the file in the test): the test fails if any other line differs and also if one of the 30 now
-  matches (the list shrinks with a new ICU). They are limits of `ubidi`, not of the Adapter (the same inputs give the same levels from `ubidi_setPara` and `ubidi_getLevels`), in four groups:
+- `BidiCharacterTest.txt` (code points, with paragraph directions 0, 1 and 2 and the resolved paragraph level): **91707 lines, 717178 levels; 91686 lines match and 21 lines differ**
+  in the levels (the paragraph levels all match). The 21 are **known and pinned** (line numbers of the file in the test): the test fails if any other line differs and also if one of the 21 now
+  matches (the list shrinks with a new ICU). They are limits of `ubidi`, not of the Adapter (the same inputs give the same levels from `ubidi_setPara` and `ubidi_getLevels`), in three groups:
   an isolate between two embeddings or overrides (4 lines, "isolates tightly flanked by embeddings"); a paired bracket under an embedding or override and PDF (16, "explicit directional
-  overrides applied to paired brackets"): ICU pairs the brackets without the override rule N0 respects; a nonspacing mark after a bracket, or after a ZWJ or ZWSP after a bracket, at the end of
-  the line (9): ICU gives the mark the paragraph level; and 64 nested bracket pairs (1), one more than the 63 of the algorithm's stack. For every case the test also resolves the same data
+  overrides applied to paired brackets"): ICU pairs the brackets without the override rule N0 respects; and 64 nested bracket pairs (1), one more than the 63 of the algorithm's stack. A fourth group, a nonspacing mark after a bracket (or after a ZWJ or ZWSP after it) at the end of the line (9 lines), was ICU giving the mark the paragraph level; the Adapter corrects it (`fixMarksAfterBrackets`: only a mark at the paragraph level whose bracket has another level changes). Removing the X9 characters before calling ICU was tried and does not work (the explicit characters are what rules X1 to X8 need; BN removal changed nothing); the remaining 21 would need the explicit-level and bracket rules written again in the Adapter. For every case the test also resolves the same data
   with the other fixed paragraph direction as a control, and fails if the control matches (the comparison cannot pass vacuously).
 - Not covered by the data files and so not by the conformance test: several paragraphs in one text (the files have one paragraph per line; the unit test has hand-written cases) and the reordering
   of the levels (rule L2) and L3, L4.

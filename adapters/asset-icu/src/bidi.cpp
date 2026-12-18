@@ -68,6 +68,37 @@ bool endsParagraph(const std::vector<asset::DecodedCodepoint> &cps, std::size_t 
   return !(cps[index].cp == U'\r' && index + 1 < cps.size() && cps[index + 1].cp == U'\n');
 }
 
+// ICU gives a nonspacing mark that follows a paired bracket (directly, or after boundary neutrals
+// such as ZWJ) the paragraph level when the mark ends the paragraph, as if it were whitespace for
+// rule L1; it is not (L1 lists whitespace and isolate formatting characters), and by W1 and N0 the
+// mark has the resolved level of the bracket. BidiCharacterTest.txt has nine such lines. Only a
+// mark at the paragraph level whose bracket has another level is changed, so a case ICU resolves
+// rightly is never touched; the boundary neutrals between the bracket and the mark take the same
+// level.
+void fixMarksAfterBrackets(const std::vector<asset::DecodedCodepoint> &cps, std::size_t first,
+                           std::size_t last, UBiDiLevel base, std::vector<UBiDiLevel> &levels) {
+  for (std::size_t i = first; i < last; ++i) {
+    const auto direction = u_charDirection(static_cast<UChar32>(cps[i].cp));
+    if (direction != U_DIR_NON_SPACING_MARK || levels[i - first] != base)
+      continue;
+    std::size_t j = i;
+    while (j > first) {
+      const auto before = u_charDirection(static_cast<UChar32>(cps[j - 1].cp));
+      if (before != U_BOUNDARY_NEUTRAL && before != U_DIR_NON_SPACING_MARK)
+        break;
+      --j;
+    }
+    if (j == first || u_getIntPropertyValue(static_cast<UChar32>(cps[j - 1].cp),
+                                            UCHAR_BIDI_PAIRED_BRACKET_TYPE) == U_BPT_NONE)
+      continue;
+    const UBiDiLevel bracket_level = levels[j - 1 - first];
+    if (bracket_level == base)
+      continue;
+    for (std::size_t k = j; k <= i; ++k)
+      levels[k - first] = bracket_level;
+  }
+}
+
 auto fail(const char *detail) -> std::unexpected<terreate::Error> {
   return std::unexpected(makeError(IcuError::backend_failure, kOperation, detail));
 }
@@ -98,9 +129,13 @@ auto resolveParagraph(const std::vector<asset::DecodedCodepoint> &cps, std::size
   paragraph.text_end = cps[last - 1].byte_offset + cps[last - 1].byte_length;
   paragraph.base_level = base;
   paragraph.run_begin = static_cast<std::uint32_t>(out.runs.size());
+  // The level of each code point (both units of a surrogate pair carry the level of the character).
+  std::vector<UBiDiLevel> cp_levels(last - first);
+  for (std::size_t i = first; i < last; ++i)
+    cp_levels[i - first] = levels[text.unit_begin[i - first]];
+  fixMarksAfterBrackets(cps, first, last, base, cp_levels);
   for (std::size_t i = first; i < last; ++i) {
-    // Both units of a surrogate pair carry the level of the character.
-    const UBiDiLevel level = levels[text.unit_begin[i - first]];
+    const UBiDiLevel level = cp_levels[i - first];
     if (level > asset::kMaxBidiLevel) {
       // UAX #9 allows one level above the 125 explicit ones (a strong character of the opposite
       // direction inside the deepest embedding); asset::ShapedRun::bidi_level does not.

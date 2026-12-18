@@ -97,10 +97,11 @@ struct BidiResult {
 /// for a text whose characters are all of one direction (it returns the paragraph level for all;
 /// for example `LRE a` in an ltr paragraph has level 2 by the rules and 0 by ICU's shortcut): the
 /// Adapter avoids that shortcut, so the levels are the algorithm's. The conformance test
-/// (docs/architecture/asset_icu.md) shows where ICU 78.3 still differs from the data (30 of 91707
+/// (docs/architecture/asset_icu.md) shows where ICU 78.3 still differs from the data (21 of 91707
 /// lines of `BidiCharacterTest.txt`, none of 770241 cases of `BidiTest.txt`): an isolate between
-/// embeddings, a bracket pair under an embedding or override, a nonspacing mark after a bracket
-/// at the end of a line, and 64 nested brackets.
+/// embeddings, a bracket pair under an embedding or override, and 64 nested brackets. A nonspacing
+/// mark after a bracket at the end of a paragraph, which ICU leaves at the paragraph level, is
+/// corrected by the Adapter.
 ///
 /// **Explicit formatting characters** (LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI, and the marks
 /// LRM, RLM and ALM) STAY in the text: nothing is removed and no offset moves. The isolate

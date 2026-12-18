@@ -284,30 +284,27 @@ bool headerMatches(const std::string &path, const std::string &prefix) {
 
 // The lines of BidiCharacterTest-17.0.0.txt (by line number in the file) that ICU 78.3 does NOT
 // reproduce. They are known and pinned: the test fails when any other line differs, and when one of
-// these now matches (so a new ICU shrinks the list). They fall in four groups, each a limit of
+// these now matches (so a new ICU shrinks the list). They fall in three groups, each a limit of
 // ICU's ubidi and not of the Adapter (the same text and options give the same levels from
-// ubidi_setPara and ubidi_getLevels directly):
+// ubidi_setPara and ubidi_getLevels directly); fixing them would need the explicit-level rules
+// (X1 to X8) and the bracket rule (N0) of the algorithm to be written again in the Adapter:
 //  - 61-64: an isolate (FSI/LRI) between two embeddings or overrides ("isolates tightly flanked by
 //    embeddings", UBA 8.0): ICU, which keeps the embedding controls in the text, gives the isolate
 //    initiator and the PDI the level of the characters around them.
 //  - 67-82: a paired bracket (N0) whose characters are under LRE/RLE/LRO/RLO and PDF ("explicit
 //    directional overrides applied to paired brackets", UBA 8.0): ICU pairs the brackets without
 //    the override that the rule N0 respects, so the bracket gets the pair's direction.
-//  - 85-90 and 104, 110, 115: a nonspacing mark after a bracket or after a ZWJ/ZWSP that follows a
-//    bracket, at the end of the line: ICU gives the mark the paragraph level (rule L1 on the mark)
-//    where the algorithm gives it the level of the bracket.
 //  - 122: 64 nested bracket pairs, one more than the 63 the UBA's bracket stack holds (BD16): ICU
 //    has a stack of another size.
+// (The nine lines of a nonspacing mark after a bracket at the end of the line, 85-90, 104, 110 and
+// 115, that ICU got wrong, are corrected by the Adapter: fixMarksAfterBrackets.)
 std::vector<std::size_t> knownDeviations() {
   std::vector<std::size_t> lines;
   for (std::size_t number = 61; number <= 64; ++number)
     lines.push_back(number);
   for (std::size_t number = 67; number <= 82; ++number)
     lines.push_back(number);
-  for (std::size_t number = 85; number <= 90; ++number)
-    lines.push_back(number);
-  for (const std::size_t number : {104, 110, 115, 122})
-    lines.push_back(number);
+  lines.push_back(122);
   return lines;
 }
 
