@@ -373,6 +373,8 @@ _terreate_case(clean ""
   "adapters/asset-freetype/include/terreate/adapter/asset_freetype/rasterizer.hpp" "#include <terreate/asset/font.hpp>"
   "adapters/asset-harfbuzz/src/harfbuzz_backend.hpp" "#include <hb.h>\n#include <hb-ot.h>\n#include <terreate/adapter/asset_harfbuzz/shaper.hpp>\n#include <terreate/asset/text_shaper.hpp>"
   "adapters/asset-harfbuzz/include/terreate/adapter/asset_harfbuzz/shaper.hpp" "#include <terreate/asset/text_shaper.hpp>"
+  "adapters/asset-icu/src/icu_backend.hpp" "#include <unicode/ubrk.h>\n#include <unicode/utext.h>\n#include <terreate/adapter/asset_icu/line_break.hpp>\n#include <terreate/asset/text_layout.hpp>"
+  "adapters/asset-icu/include/terreate/adapter/asset_icu/line_break.hpp" "#include <terreate/asset/text_layout.hpp>"
   "integrations/asset-graphics/src/upload.cpp" "#include <terreate/asset/image.hpp>\n#include <terreate/graphics/device.hpp>"
   "tests/test_a.cpp" "#include <terreate/graphics/device.hpp>\n#include <terreate/asset/image.hpp>\n#include \"fixture.hpp\"\n#include <vulkan/vulkan.hpp>"
   "tests/fixture.hpp" "// local")
@@ -578,6 +580,15 @@ _terreate_case(harfbuzz_leaks
 _terreate_case(harfbuzz_adapter_includes_freetype
   "third-party: adapters/asset-harfbuzz/src/s\\.cpp:1: component 'adapter/asset_harfbuzz' includes the freetype header"
   "adapters/asset-harfbuzz/src/s.cpp" "#include <ft2build.h>")
+_terreate_case(icu_leaks
+  "third-party: modules/asset/src/f\\.cpp:1: component 'asset' includes the icu header;third-party: adapters/asset-icu/include/terreate/adapter/asset_icu/c\\.hpp:1: public header of 'adapter/asset_icu' includes the icu header;third-party: adapters/asset-harfbuzz/src/h\\.cpp:1: component 'adapter/asset_harfbuzz' includes the icu header"
+  "modules/asset/src/f.cpp" "#include <unicode/ubrk.h>"
+  "adapters/asset-icu/include/terreate/adapter/asset_icu/c.hpp" "#include <unicode/utext.h>"
+  "adapters/asset-harfbuzz/src/h.cpp" "#include <unicode/uloc.h>")
+# Neither backend's regex matches the other's: HarfBuzz in the ICU Adapter's sources is a leak.
+_terreate_case(icu_adapter_includes_harfbuzz
+  "third-party: adapters/asset-icu/src/s\\.cpp:1: component 'adapter/asset_icu' includes the harfbuzz header"
+  "adapters/asset-icu/src/s.cpp" "#include <hb.h>")
 
 # The table covers every component directory.
 _terreate_case(component_without_table_row

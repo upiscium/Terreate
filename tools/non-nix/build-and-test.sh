@@ -101,6 +101,14 @@ else
   echo "AdapterAssetHarfbuzz: not built (no HarfBuzz >= 13.2.1; set TERREATE_HARFBUZZ_DIR to build it)"
 fi
 
+# The ICU Adapter (#561) needs ICU 78.3 or newer; Debian 13 has 76.1 (below the minimum, not run) and the image installs
+# none, so the Adapter is off here and its tests are not run (not an error: no sufficient ICU is supplied).
+if grep -q '^TERREATE_BUILD_ADAPTER_ASSET_ICU:BOOL=ON$' "$build/CMakeCache.txt"; then
+  echo "AdapterAssetIcu: enabled"
+else
+  echo "AdapterAssetIcu: not built (no ICU >= 78.3; set TERREATE_ICU_DIR to build it)"
+fi
+
 echo "== build"
 cmake --build "$build" -j "$jobs"
 

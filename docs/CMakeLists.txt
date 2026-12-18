@@ -22,7 +22,7 @@ foreach(_tree IN ITEMS core/include modules/asset/include modules/geometry/inclu
         adapters/asset-draco/include adapters/asset-meshopt/include
         adapters/asset-basisu/include adapters/graphics-spirv-reflect/include
         adapters/graphics-shaderc/include adapters/asset-freetype/include
-        adapters/asset-harfbuzz/include)
+        adapters/asset-harfbuzz/include adapters/asset-icu/include)
   if(EXISTS "${PROJECT_SOURCE_DIR}/${_tree}")
     list(APPEND _terreate_doxygen_inputs "\"${PROJECT_SOURCE_DIR}/${_tree}\"")
   endif()

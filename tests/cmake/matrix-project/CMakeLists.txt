@@ -542,7 +542,8 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     terreate_integration_platform_graphics terreate_integration_asset_graphics
     terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
     terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
-    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc terreate_adapter_asset_harfbuzz)
+    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc terreate_adapter_asset_harfbuzz
+    terreate_adapter_asset_icu)
   if(TARGET ${_other_target})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_target_property(_other_links ${_other_target} ${_link_property})
@@ -618,7 +619,73 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
       endif()
     endforeach()
   endif()
-endforeach()# Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
+endforeach()
+# The ICU Adapter (#561): present exactly when expected. Its public dependency is Asset (Core
+# comes through it), never Graphics or Platform. ICU is linked privately through the imported
+# target terreate_icu_backend, which a static library exports as a link-only requirement (so a
+# consumer's link finds it) and which appears in no public include directory, definition or option:
+# no consumer compiles against an ICU header.
+if(TERREATE_EXPECT_ADAPTER_ASSET_ICU)
+  if(NOT TARGET Terreate::AdapterAssetIcu)
+    message(FATAL_ERROR "expected enabled target Terreate::AdapterAssetIcu")
+  endif()
+  get_target_property(_icu_links terreate_adapter_asset_icu LINK_LIBRARIES)
+  if(NOT "${_icu_links}" STREQUAL "Terreate::Asset;terreate_icu_backend")
+    message(FATAL_ERROR
+      "the ICU Adapter must link exactly Asset publicly and ICU privately in "
+      "LINK_LIBRARIES: ${_icu_links}")
+  endif()
+  get_target_property(_icu_interface_links terreate_adapter_asset_icu
+    INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_icu_interface_links}" STREQUAL
+     "Terreate::Asset;$<LINK_ONLY:terreate_icu_backend>")
+    message(FATAL_ERROR
+      "the ICU Adapter must expose exactly Asset and a link-only ICU in "
+      "INTERFACE_LINK_LIBRARIES: ${_icu_interface_links}")
+  endif()
+  get_target_property(_icu_backend_includes terreate_icu_backend INTERFACE_INCLUDE_DIRECTORIES)
+  get_target_property(_icu_backend_library terreate_icu_backend IMPORTED_LOCATION)
+  foreach(_interface_property IN ITEMS
+      INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+      INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+    get_target_property(_icu_interface terreate_adapter_asset_icu ${_interface_property})
+    set(_icu_leaked FALSE)
+    foreach(_icu_path IN ITEMS "${_icu_backend_includes}" "${_icu_backend_library}")
+      if(NOT "${_icu_path}" STREQUAL "" AND NOT "${_icu_interface}" STREQUAL "" AND
+         NOT "${_icu_interface}" MATCHES "NOTFOUND")
+        string(FIND "${_icu_interface}" "${_icu_path}" _icu_position)
+        if(NOT _icu_position EQUAL -1)
+          set(_icu_leaked TRUE)
+        endif()
+      endif()
+    endforeach()
+    if(_icu_leaked OR "${_icu_interface}" MATCHES "libicu|include/unicode")
+      message(FATAL_ERROR
+        "ICU leaked into the public ${_interface_property} of the Adapter: ${_icu_interface}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR "disabled component unexpectedly created Terreate::AdapterAssetIcu")
+endif()
+# Nothing else receives ICU, and no Adapter links another Adapter.
+foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
+    terreate_integration_platform_graphics terreate_integration_asset_graphics
+    terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
+    terreate_adapter_asset_draco terreate_adapter_asset_meshopt terreate_adapter_asset_basisu
+    terreate_adapter_graphics_spirv_reflect terreate_adapter_graphics_shaderc
+    terreate_adapter_asset_freetype terreate_adapter_asset_harfbuzz)
+  if(TARGET ${_other_target})
+    foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(_other_links ${_other_target} ${_link_property})
+      if("${_other_links}" MATCHES "[Ii][Cc][Uu]")
+        message(FATAL_ERROR
+          "${_other_target} must not link ICU or the ICU Adapter in ${_link_property}: "
+          "${_other_links}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
+# Nothing else receives SPIRV-Reflect or SPIRV-Tools, and no Adapter links another Adapter.
 foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform terreate_graphics
     terreate_integration_platform_graphics terreate_integration_asset_graphics
     terreate_adapter_asset_image_stb terreate_adapter_asset_gltf_cgltf
@@ -730,7 +797,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz|AdapterAssetIcu)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -1097,6 +1164,39 @@ int main() {
   auto shaper = terreate::adapter::asset_harfbuzz::HarfbuzzShaper::create();
   return shaper.has_value() && shaper->valid() && shaper->faceCount() == 0 ? 0 : 1;
 }
+]=])
+
+elseif(_component STREQUAL "AdapterAssetIcu")
+  # One include proves the Adapter's and Asset's usage requirements reach a consumer, that the
+  # consumer sees no ICU (neither the include guards of its headers nor U_ICU_VERSION nor the types
+  # UBreakIterator and UText), no Graphics and no GLFW through them, and (by linking) that the
+  # Adapter's archive finds ICU at link time. The program (built here, run by nothing in the
+  # matrix) calls the Adapter's version function, which needs ICU at run time.
+  set(_consumer_source [=[
+#include <terreate/adapter/asset_icu/line_break.hpp>
+
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+#if defined(UBRK_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
+    defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the ICU Adapter must not expose ICU, Vulkan or GLFW"
+#endif
+
+// UBreakIterator is a typedef of ICU: declaring a struct of that name at global scope fails to
+// compile when the Adapter's public headers declared it.
+struct UBreakIterator {};
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_icu::lineBreakOpportunities(
+        std::declval<std::string_view>(),
+        std::declval<const terreate::adapter::asset_icu::LineBreakOptions &>(),
+        std::declval<const terreate::asset::ShapeLimits &>(),
+        std::declval<std::vector<terreate::asset::BreakOpportunity> &>())),
+    terreate::Result<void>>);
+
+int main() { return terreate::adapter::asset_icu::backendVersion().empty() ? 1 : 0; }
 ]=])
 
 elseif(_component STREQUAL "IntegrationAssetGraphics")

@@ -26,6 +26,7 @@ graphics_spirv_reflect
 graphics_shaderc
 asset_freetype
 asset_harfbuzz
+asset_icu
 ```
 
 ## Components
@@ -51,6 +52,7 @@ asset_harfbuzz
 | shaderc Adapter | `Terreate::AdapterGraphicsShaderc` | `terreate::adapter::graphics_shaderc` | [shaderc Adapter](graphics_shaderc.md) |
 | FreeType Adapter | `Terreate::AdapterAssetFreetype` | `terreate::adapter::asset_freetype` | [FreeType Adapter](asset_freetype.md) |
 | HarfBuzz Adapter | `Terreate::AdapterAssetHarfbuzz` | `terreate::adapter::asset_harfbuzz` | [HarfBuzz Adapter](asset_harfbuzz.md) |
+| ICU Adapter | `Terreate::AdapterAssetIcu` | `terreate::adapter::asset_icu` | [ICU Adapter](asset_icu.md) |
 
 ## Graphics headers by topic
 

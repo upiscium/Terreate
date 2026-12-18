@@ -116,6 +116,14 @@
             name = "harfbuzz-root";
             paths = [ pkgs.harfbuzz.dev pkgs.harfbuzz ];
           }}";
+          # The root of an ICU installation (the dev output with the headers, include/unicode, and
+          # the lib output with libicuuc.so and its data library are joined into one tree); read by
+          # the AdapterAssetIcu configure step. ICU (Unicode License v3) is a compiled shared
+          # library that is not bundled, so the installed package needs it again.
+          ICU_DIR = "${pkgs.symlinkJoin {
+            name = "icu-root";
+            paths = [ pkgs.icu.dev pkgs.icu ];
+          }}";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -180,6 +188,10 @@
             # HarfBuzz (MIT): the backend of the optional AdapterAssetHarfbuzz component (#301).
             harfbuzz
             harfbuzz.dev
+
+            # ICU (Unicode License v3): the backend of the optional AdapterAssetIcu component (#561).
+            icu
+            icu.dev
 
             # GLFW/Vulkan window-system development headers and libraries.
             wayland
