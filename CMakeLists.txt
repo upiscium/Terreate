@@ -3355,6 +3355,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       COMMAND terreate_adapter_asset_icu_conformance_tests)
     set_tests_properties(adapter.asset_icu.conformance PROPERTIES
       SKIP_RETURN_CODE 77
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: conformance=PASS"
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: assertion=FAIL")
   endif()
 
