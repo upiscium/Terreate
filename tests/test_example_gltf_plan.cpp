@@ -24,8 +24,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -468,6 +471,540 @@ void testFiles() {
   fs::remove_all(dir, ignored);
 }
 
+// ---- Frustum culling and picking (#326, #327, #328) ------------------------------------------
+
+using Mat4 = geometry::Mat4;
+using Vec3 = geometry::Vec3;
+
+/// The clip coordinates of a world point.
+std::array<float, 4> clipOf(const Mat4 &vp, const Vec3 &point) {
+  const std::array<float, 4> p{point[0], point[1], point[2], 1.0F};
+  std::array<float, 4> clip{};
+  for (std::size_t row = 0; row < 4; ++row)
+    for (std::size_t column = 0; column < 4; ++column)
+      clip[row] += vp[(column * 4) + row] * p[column];
+  return clip;
+}
+
+/// The oracle of the culling test, independent of Geometry's plane extraction: a box is outside the
+/// view volume exactly when its eight corners are on the outer side of one clip plane (x or y
+/// beyond +-w, z below 0 or beyond w; the Vulkan range 0..w, standard or reversed, finite or
+/// infinite far, where z never exceeds w).
+bool outsideByCorners(const Mat4 &vp, const geometry::Aabb &box) {
+  for (std::size_t plane = 0; plane < 6; ++plane) {
+    bool all_outside = true;
+    for (int corner = 0; corner < 8; ++corner) {
+      const auto c = clipOf(vp, {(corner & 1) != 0 ? box.max[0] : box.min[0],
+                                 (corner & 2) != 0 ? box.max[1] : box.min[1],
+                                 (corner & 4) != 0 ? box.max[2] : box.min[2]});
+      const float w = c[3];
+      const bool outside = plane == 0   ? c[0] < -w
+                           : plane == 1 ? c[0] > w
+                           : plane == 2 ? c[1] < -w
+                           : plane == 3 ? c[1] > w
+                           : plane == 4 ? c[2] < 0.0F
+                                        : c[2] > w;
+      if (!outside) {
+        all_outside = false;
+        break;
+      }
+    }
+    if (all_outside)
+      return true;
+  }
+  return false;
+}
+
+std::vector<std::size_t> nodesOf(const ge::Plan &plan, std::span<const std::uint32_t> draws) {
+  std::vector<std::size_t> nodes;
+  for (const std::uint32_t i : draws)
+    nodes.push_back(plan.draws[i].node);
+  return nodes;
+}
+
+/// A perspective View with the given projection options, looking from `eye` at `target`.
+terreate::Result<rendering::View> viewWith(const geometry::Vec3 &eye, const geometry::Vec3 &target,
+                                           const rendering::ProjectionOptions &options,
+                                           float aspect = 4.0F / 3.0F) {
+  const auto look = rendering::lookAt(eye, target, {0.0F, 1.0F, 0.0F});
+  if (!look)
+    return std::unexpected(look.error());
+  const auto projection =
+      rendering::perspectiveFov({ge::camera_fov_y, aspect, 0.1F, 30.0F}, options);
+  if (!projection)
+    return std::unexpected(projection.error());
+  return rendering::makeView(*look, *projection, options);
+}
+
+void testCulling() {
+  auto loaded = ge::decode(ge::demoGlb(), "demo.glb");
+  if (!check(static_cast<bool>(loaded), "the demo decodes for culling"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!plan || !plan->bounds) {
+    check(false, "the demo plan is made");
+    return;
+  }
+  const geometry::Aabb bounds = *plan->bounds;
+  ge::Culler culler(*plan);
+  check(culler.size() == ge::demo::draw_count, "the culler holds the box of every draw");
+
+  // 1. A camera put by hand: the eye at (0, 1, 1) looks down -Z at (0, 1, 0), 45 degrees vertical,
+  // aspect 4:3, near 0.1, far 30. At a distance d in front of the eye the picture is 0.552 d wide
+  // on each side and 0.414 d high on each side. By hand (boxes in gltf_plan.hpp's world):
+  //   ball_a  x 1.5..2.5, z -0.5..0.5 (depth 0.5..1.5): its nearest x/depth is 1.0 > 0.552: culled
+  //   ball_b  x -2.4..-1.6, likewise on the left: culled
+  //   plain_ball z -2.5..-1.5 (depth 2.5..3.5), x +-0.5, y 0..1: inside: kept
+  //   box     z 0.4..1.6 and the eye at z = 1 is INSIDE it: crosses the near plane: kept
+  //   ground  y = 0, z -3..3, x +-3: spans the sides, the bottom and the near plane: kept
+  //   mask    x -3.3..-1.9 at depth 1: beyond the left plane: culled
+  //   glass_near z = 1.2: BEHIND the eye (depth -0.2): culled
+  //   glass_far z = 0.2 (depth 0.8), y 1.5..2.5: the top plane is at y = 1.33 there: culled
+  const auto standard = rendering::ProjectionOptions{
+      .depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false};
+  const auto by_hand = viewWith({0.0F, 1.0F, 1.0F}, {0.0F, 1.0F, 0.0F}, standard);
+  if (!check(static_cast<bool>(by_hand), "the hand-made camera"))
+    return;
+  const std::vector<std::size_t> expected_nodes{ge::demo::plain_ball, ge::demo::box,
+                                                ge::demo::ground};
+  const auto visible = culler.cull(*by_hand);
+  if (!check(static_cast<bool>(visible), "cull"))
+    return;
+  check(nodesOf(*plan, *visible) == expected_nodes,
+        "the hand-made camera sees exactly plain_ball, box and ground");
+  // The straddling draws are 'intersecting', not 'inside', and the one behind the eye is 'outside'.
+  const auto frustum = geometry::extractFrustum(rendering::viewProjection(*by_hand),
+                                                rendering::frustumOptions(by_hand->options, true));
+  if (check(static_cast<bool>(frustum), "extractFrustum")) {
+    check(geometry::classify(*frustum, drawOf(*plan, ge::demo::ground)->world_bounds) ==
+              geometry::Intersection::intersecting,
+          "the ground straddles the frustum edges");
+    check(geometry::classify(*frustum, drawOf(*plan, ge::demo::box)->world_bounds) ==
+              geometry::Intersection::intersecting,
+          "the box around the eye straddles the near plane");
+    check(geometry::classify(*frustum, drawOf(*plan, ge::demo::plain_ball)->world_bounds) ==
+              geometry::Intersection::inside,
+          "plain_ball is entirely inside");
+    check(geometry::classify(*frustum, drawOf(*plan, ge::demo::glass_near)->world_bounds) ==
+              geometry::Intersection::outside,
+          "glass_near, behind the eye, is outside");
+  }
+
+  // 2. The same view and the same boxes, every projection variant the Geometry options name:
+  // reversed Z, a finite or an infinite far plane, and the OpenGL depth range. The View carries
+  // the options, so the culling reads them from it (rendering::frustumOptions).
+  for (const auto depth :
+       {geometry::DepthRange::zero_to_one, geometry::DepthRange::minus_one_to_one})
+    for (const bool reversed : {false, true})
+      for (const bool infinite : {false, true}) {
+        const rendering::ProjectionOptions options{
+            .depth = depth, .reversed_z = reversed, .infinite_far = infinite};
+        const std::string name =
+            std::string(depth == geometry::DepthRange::zero_to_one ? "0..1" : "-1..1") +
+            (reversed ? " reversed" : " standard") + (infinite ? " infinite far" : " finite far");
+        const auto view = viewWith({0.0F, 1.0F, 1.0F}, {0.0F, 1.0F, 0.0F}, options);
+        if (!check(static_cast<bool>(view), name + ": the camera"))
+          continue;
+        const auto kept = culler.cull(*view);
+        check(kept && nodesOf(*plan, *kept) == expected_nodes,
+              name + ": the same three draws are seen");
+      }
+
+  // 3. The viewer's own camera (frameView) with a zoom and a turn: the kept set is exactly the one
+  // the clip-space oracle gives, for a wide, a square and a tall picture. Something must be culled
+  // in at least one of them (the test is not vacuous), and the whole-model camera culls nothing.
+  std::size_t culled_somewhere = 0;
+  for (const float yaw : {0.0F, 0.5F, 1.57F, 3.14F, -1.0F})
+    for (const float pitch : {0.0F, 0.6F, -0.2F})
+      for (const float zoom : {1.0F, 2.0F, 4.0F, 6.0F, 9.0F})
+        for (const float aspect : {4.0F / 3.0F, 1.0F, 0.6F}) {
+          const auto view = ge::frameView(bounds, aspect, {yaw, pitch, zoom});
+          if (!check(static_cast<bool>(view), "frameView with a camera option"))
+            continue;
+          const auto kept = culler.cull(*view);
+          if (!check(static_cast<bool>(kept), "cull the framing camera"))
+            continue;
+          const Mat4 vp = rendering::viewProjection(*view);
+          std::vector<std::uint32_t> oracle;
+          for (std::uint32_t i = 0; i < plan->draws.size(); ++i)
+            if (!outsideByCorners(vp, plan->draws[i].world_bounds))
+              oracle.push_back(i);
+          check(std::ranges::equal(*kept, oracle),
+                "frameView yaw " + std::to_string(yaw) + " pitch " + std::to_string(pitch) +
+                    " zoom " + std::to_string(zoom) + " aspect " + std::to_string(aspect) +
+                    ": the kept draws are the ones the clip-space oracle keeps");
+          culled_somewhere += plan->draws.size() - kept->size();
+          if (zoom == 1.0F && yaw == 0.0F && pitch == 0.0F)
+            check(kept->size() == plan->draws.size(), "the framing camera sees every draw");
+        }
+  check(culled_somewhere > 0, "some camera culls something");
+
+  // The viewer's example: `--zoom 6` at 640 x 480 culls ball_a and mask and keeps the other six.
+  const auto zoomed = ge::frameView(bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
+  if (check(static_cast<bool>(zoomed), "the zoomed camera")) {
+    const auto kept = culler.cull(*zoomed);
+    check(kept && nodesOf(*plan, *kept) ==
+                      std::vector<std::size_t>{ge::demo::ball_b, ge::demo::plain_ball,
+                                               ge::demo::box, ge::demo::ground,
+                                               ge::demo::glass_near, ge::demo::glass_far},
+          "--zoom 6 keeps six draws and culls ball_a and mask");
+  }
+
+  // 4. A camera option that is not usable is an error, not a silent default.
+  check(!ge::frameView(bounds, 1.0F, {0.0F, 0.0F, 0.0F}), "a zoom of 0 is refused");
+  check(!ge::frameView(bounds, 1.0F, {0.0F, 0.0F, -2.0F}), "a negative zoom is refused");
+  check(!ge::frameView(bounds, 1.0F, {NAN, 0.0F, 1.0F}), "a NaN yaw is refused");
+  // The default options are the framing camera of before (the existing test also covers it).
+  const auto plain = ge::frameView(bounds, 4.0F / 3.0F);
+  const auto zero = ge::frameView(bounds, 4.0F / 3.0F, ge::CameraOptions{});
+  check(plain && zero && plain->view == zero->view && plain->projection == zero->projection,
+        "default CameraOptions change nothing");
+}
+
+/// The pixel (as floats) a world point lands on for `vp` and a 640 x 480 picture.
+std::array<float, 2> pixelOf(const Mat4 &vp, const Vec3 &point) {
+  const auto clip = clipOf(vp, point);
+  return {((clip[0] / clip[3]) + 1.0F) * 0.5F * 640.0F,
+          ((clip[1] / clip[3]) + 1.0F) * 0.5F * 480.0F};
+}
+
+constexpr geometry::Viewport picture{0.0F, 0.0F, 640.0F, 480.0F};
+
+Vec3 eyeOf(const rendering::View &view) {
+  const auto inverse = geometry::invertAffine(view.view);
+  return geometry::transformPoint(*inverse, {0.0F, 0.0F, 0.0F});
+}
+
+float distanceBetween(const Vec3 &a, const Vec3 &b) {
+  return static_cast<float>(
+      std::sqrt(std::pow(a[0] - b[0], 2) + std::pow(a[1] - b[1], 2) + std::pow(a[2] - b[2], 2)));
+}
+
+void testPicking() {
+  auto loaded = ge::decode(ge::demoGlb(), "demo.glb");
+  if (!check(static_cast<bool>(loaded), "the demo decodes for picking"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!plan || !plan->bounds) {
+    check(false, "the demo plan is made for picking");
+    return;
+  }
+  const geometry::Aabb bounds = *plan->bounds;
+  const auto picker = ge::Picker::create(*plan);
+  const auto view = ge::frameView(bounds, 640.0F / 480.0F);
+  if (!check(static_cast<bool>(view), "the picking camera"))
+    return;
+  const Mat4 vp = rendering::viewProjection(*view);
+  const Vec3 eye = eyeOf(*view);
+
+  const auto pickAt = [&](const std::array<float, 2> &pixel) {
+    return picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+  };
+  // A pixel through a world point: the node that must be there, and the surface point it is hit at
+  // (it lies on the node's own mesh, checked in local space with the inverse of the draw's world).
+  struct Case {
+    std::size_t node;
+    Vec3 through;
+    const char *what;
+  };
+  const std::array<Case, 8> cases{{
+      {ge::demo::ball_a,
+       {2.0F, 0.5F, 0.0F},
+       "ball_a, TRS under TRS (instance 1 of the shared mesh)"},
+      {ge::demo::ball_b,
+       {-2.0F, 0.5F, 0.0F},
+       "ball_b, a matrix node (instance 2 of the shared mesh)"},
+      {ge::demo::box, {0.0F, 0.4F, 1.0F}, "box, non uniform scale"},
+      {ge::demo::ground, {2.5F, 0.0F, 2.0F}, "the double sided ground"},
+      {ge::demo::mask, {-2.6F, 2.0F, 0.0F}, "the alpha mask quad"},
+      {ge::demo::glass_near, {0.9F, 2.0F, 1.2F}, "the near blend pane (transparent)"},
+      {ge::demo::glass_far, {-0.9F, 1.6F, 0.2F}, "the far blend pane (transparent)"},
+      {ge::demo::plain_ball, {0.0F, 0.9F, -2.0F}, "plain_ball"},
+  }};
+  for (const Case &c : cases) {
+    const auto hit = pickAt(pixelOf(vp, c.through));
+    if (!hit || !*hit) {
+      check(false, std::string(c.what) + ": pick finds a draw");
+      continue;
+    }
+    const ge::PickHit &h = **hit;
+    check(h.node == c.node && h.exact, std::string(c.what) + ": the node is " +
+                                           std::to_string(c.node) + ", got " +
+                                           std::to_string(h.node));
+    check(ge::describe(*plan, plan->draws[h.draw]).find("node " + std::to_string(c.node)) == 0,
+          std::string(c.what) + ": the description names the node");
+    // The distance is that of the world point to the eye, and it is the nearest surface along the
+    // ray: not farther than the point the pixel was made from (the ray crosses that point).
+    check(near(h.distance, distanceBetween(h.point, eye), 1e-3),
+          std::string(c.what) + ": distance");
+    check(h.distance <= distanceBetween(c.through, eye) + 1e-3F,
+          std::string(c.what) + ": the hit is not behind the point the pixel went through");
+    // The hit point is on the mesh in the node's local space: refine with the inverse world.
+    const auto local = geometry::invertAffine(plan->draws[h.draw].world);
+    if (local) {
+      const Vec3 p = geometry::transformPoint(*local, h.point);
+      const bool sphere = c.node == ge::demo::ball_a || c.node == ge::demo::ball_b ||
+                          c.node == ge::demo::plain_ball;
+      if (sphere) {
+        const float radius = std::sqrt((p[0] * p[0]) + (p[1] * p[1]) + (p[2] * p[2]));
+        check(radius > 0.49F && radius <= 0.5001F, std::string(c.what) +
+                                                       ": the hit is on the local sphere (radius " +
+                                                       std::to_string(radius) + ")");
+      } else if (c.node == ge::demo::box) {
+        check(near(std::max({std::abs(p[0]), std::abs(p[1]), std::abs(p[2])}), 0.5, 1e-3),
+              std::string(c.what) + ": the hit is on the local unit box");
+      } else if (c.node == ge::demo::ground) {
+        check(near(h.point[1], 0.0, 1e-3), std::string(c.what) + ": the hit is on y = 0");
+      }
+    }
+  }
+  // The two instances of one mesh are told apart by their matrices: the same local hit pixel
+  // offset gives different nodes, and both are exact.
+  const ge::Draw *a = drawOf(*plan, ge::demo::ball_a);
+  const ge::Draw *b = drawOf(*plan, ge::demo::ball_b);
+  check(a != nullptr && b != nullptr && a->mesh == b->mesh && a->world != b->world,
+        "ball_a and ball_b are one mesh with two matrices");
+
+  // A pixel that sees only the background: no hit (not an error).
+  const auto empty = pickAt({2.0F, 2.0F});
+  check(empty && !empty->has_value(), "a pixel of the background picks nothing");
+
+  // The refinement: rays that pass ball_a's BOX and miss the sphere in it (every point below is in
+  // the box, 0.65 to 0.78 from the centre of a sphere of radius 0.5). Coarse picking alone says
+  // ball_a for both. The exact phase finds the triangles missed and goes on: the first ray leaves
+  // the scene (nothing), the second, through the bottom corner, goes on to the ground behind.
+  for (const auto &[corner, expected_node] :
+       {std::pair<Vec3, std::optional<std::size_t>>{{2.45F, 0.97F, 0.0F}, std::nullopt},
+        {{2.45F, 0.05F, 0.45F}, ge::demo::ground}}) {
+    const auto pixel = pixelOf(vp, corner);
+    const auto ray = geometry::screenToRayFromViewProj(picture, {pixel[0], pixel[1]}, vp,
+                                                       rendering::unprojectOptions(view->options));
+    std::vector<geometry::PickTarget> targets;
+    targets.reserve(plan->draws.size());
+    for (std::size_t i = 0; i < plan->draws.size(); ++i)
+      targets.push_back({i, plan->draws[i].world_bounds});
+    const auto coarse = ray ? geometry::pickNearestAabb(*ray, targets) : std::nullopt;
+    check(coarse && plan->draws[coarse->index].node == ge::demo::ball_a,
+          "the coarse phase alone picks ball_a's box at (" + std::to_string(corner[0]) + ", " +
+              std::to_string(corner[1]) + ", " + std::to_string(corner[2]) + ")");
+    const auto refined = pickAt(pixel);
+    if (!check(static_cast<bool>(refined), "the refined pick"))
+      continue;
+    if (!expected_node) {
+      check(!refined->has_value(),
+            "the ray that passes the box and misses the sphere hits nothing");
+    } else {
+      check(refined->has_value() && (*refined)->node == *expected_node && (*refined)->exact &&
+                (*refined)->box_hits >= 2 && (*refined)->refined >= 2,
+            "the ray that passes the box and misses the sphere goes on to the ground behind");
+    }
+  }
+
+  // A pick does not depend on what is drawn or culled (the Picker owns no culling): in the picture
+  // of --zoom 6 the box is picked at its pixel, and ball_a, which that picture does not show (its
+  // pixel is outside the picture), is still found by a pixel outside it.
+  const auto zoomed = ge::frameView(bounds, 640.0F / 480.0F, {0.0F, 0.0F, 6.0F});
+  if (check(static_cast<bool>(zoomed), "the zoomed camera for picking")) {
+    const Mat4 zoomed_vp = rendering::viewProjection(*zoomed);
+    const auto box_pixel = pixelOf(zoomed_vp, {0.0F, 0.4F, 1.0F});
+    const auto box_hit = picker.pick(*plan, *zoomed, picture, {box_pixel[0], box_pixel[1]});
+    check(box_hit && box_hit->has_value() && (*box_hit)->node == ge::demo::box,
+          "the zoomed picture picks the box");
+    const auto ball_pixel = pixelOf(zoomed_vp, {2.0F, 0.5F, 0.0F});
+    check(ball_pixel[0] > 640.0F || ball_pixel[0] < 0.0F, "ball_a is outside the zoomed picture");
+    const auto ball_hit = picker.pick(*plan, *zoomed, picture, {ball_pixel[0], ball_pixel[1]});
+    check(ball_hit && ball_hit->has_value() && (*ball_hit)->node == ge::demo::ball_a,
+          "a pixel outside the viewport is not clamped: it still finds ball_a");
+  }
+
+  // An unusable viewport is an error from Geometry, passed through.
+  check(!picker.pick(*plan, *view, {0.0F, 0.0F, 0.0F, 480.0F}, {1.0F, 1.0F}),
+        "a viewport without a width is an error");
+}
+
+void testPickingMirrored() {
+  auto loaded = ge::decode(ge::mirroredGlb(), "mirrored.glb");
+  if (!check(static_cast<bool>(loaded), "the mirrored model decodes for picking"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!check(static_cast<bool>(plan) && plan->bounds.has_value(), "the mirrored plan is made"))
+    return;
+  const auto picker = ge::Picker::create(*plan);
+  // Every projection variant: the pick reads the View's options (unprojectOptions), so a reversed
+  // or infinite projection picks the same nodes at the same distances.
+  std::optional<std::array<float, 4>> reference;
+  for (const bool reversed : {false, true})
+    for (const bool infinite : {false, true}) {
+      const rendering::ProjectionOptions options{.depth = geometry::DepthRange::zero_to_one,
+                                                 .reversed_z = reversed,
+                                                 .infinite_far = infinite};
+      const std::string name = std::string(reversed ? "reversed" : "standard") +
+                               (infinite ? " infinite far" : " finite far");
+      const auto view = viewWith({0.0F, 4.0F, 8.0F}, {0.0F, 0.0F, 0.0F}, options);
+      if (!check(static_cast<bool>(view), name + ": the camera"))
+        continue;
+      const Mat4 vp = rendering::viewProjection(*view);
+      std::array<float, 4> distances{};
+      for (std::size_t node = 0; node < 4; ++node) {
+        const auto &centre = ge::mirrored::centers[node];
+        const auto pixel = pixelOf(vp, {centre[0], centre[1] + 0.5F, centre[2]});
+        const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+        if (!check(hit && hit->has_value() && (*hit)->node == node && (*hit)->exact,
+                   name + ": the box of node " + std::to_string(node) +
+                       " (mirrored: " + (node == 1 || node == 3 ? "yes" : "no") + ") is picked"))
+          continue;
+        distances[node] = (*hit)->distance;
+        // The hit lies on the unit box in the node's LOCAL space, through the inverse of a matrix
+        // with a negative determinant.
+        const auto local = geometry::invertAffine(plan->draws[(*hit)->draw].world);
+        if (local) {
+          const Vec3 p = geometry::transformPoint(*local, (*hit)->point);
+          check(near(std::max({std::abs(p[0]), std::abs(p[1]), std::abs(p[2])}), 0.5, 2e-3),
+                name + ": the hit of node " + std::to_string(node) + " is on its local box");
+        }
+        check(plan->draws[(*hit)->draw].mirrored == (node == 1 || node == 3),
+              name + ": the draw's mirrored flag");
+      }
+      if (!reference) {
+        reference = distances;
+      } else {
+        for (std::size_t node = 0; node < 4; ++node)
+          check(near(distances[node], (*reference)[node], 1e-2), name + ": the distance of node " +
+                                                                     std::to_string(node) +
+                                                                     " does not depend on the "
+                                                                     "projection options");
+      }
+    }
+}
+
+// A triangle strip is converted to a triangle list for the exact phase (asset::convertTopology), so
+// it is refined like a list; the plan draws strips, and a pick must not miss them.
+void testPickingStrip() {
+  auto loaded = ge::decode(ge::mirroredGlb(), "mirrored.glb");
+  if (!check(static_cast<bool>(loaded), "the model decodes for the strip pick"))
+    return;
+  // The first mesh becomes a strip of four vertices (a quad in the XY plane, no index buffer).
+  const auto stream = [&](asset::AttributeSemantic semantic, asset::AttributeFormat format,
+                          const std::vector<float> &values) {
+    return asset::makeAttributeStream({semantic, 0, {}}, format, values);
+  };
+  auto positions =
+      stream(asset::AttributeSemantic::position, asset::AttributeFormat::float32x3,
+             {-0.5F, -0.5F, 0.0F, 0.5F, -0.5F, 0.0F, -0.5F, 0.5F, 0.0F, 0.5F, 0.5F, 0.0F});
+  auto normals = stream(asset::AttributeSemantic::normal, asset::AttributeFormat::float32x3,
+                        {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1});
+  auto uvs = stream(asset::AttributeSemantic::texcoord, asset::AttributeFormat::float32x2,
+                    {0, 0, 1, 0, 0, 1, 1, 1});
+  if (!check(positions && normals && uvs, "the strip streams"))
+    return;
+  asset::MeshData strip;
+  strip.topology = asset::PrimitiveTopology::triangle_strip;
+  strip.attributes.push_back(std::move(*positions));
+  strip.attributes.push_back(std::move(*normals));
+  strip.attributes.push_back(std::move(*uvs));
+  loaded->model.meshes[loaded->model.primitives[0].mesh] = std::move(strip);
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!check(static_cast<bool>(plan) && plan->draws.size() == 4, "the plan with a strip quad"))
+    return;
+  const auto picker = ge::Picker::create(*plan);
+  const auto view = viewWith(
+      {0.0F, 0.0F, 8.0F}, {0.0F, 0.0F, 0.0F},
+      {.depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false});
+  if (!check(static_cast<bool>(view), "the strip camera"))
+    return;
+  const Mat4 vp = rendering::viewProjection(*view);
+  const auto &centre = ge::mirrored::centers[0];
+  const auto pixel = pixelOf(vp, {centre[0], centre[1], centre[2]});
+  const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+  check(hit && hit->has_value() && (*hit)->node == 0 && (*hit)->exact,
+        "a triangle strip is converted to a list and refined");
+}
+
+// The early break: the boxes are visited nearest entry first and the loop stops at the first box
+// entered after the best surface hit, because nothing inside it can be nearer. Through the middle
+// of the box of the demo the ray crosses a second box (the ground's) behind the surface it hit, and
+// that one is never refined: `refined` counts the refinements made.
+void testPickingEarlyBreak() {
+  auto loaded = ge::decode(ge::demoGlb(), "demo.glb");
+  if (!check(static_cast<bool>(loaded), "the demo decodes for the early break"))
+    return;
+  auto plan = ge::prepare(std::move(*loaded));
+  if (!plan || !plan->bounds) {
+    check(false, "the plan for the early break");
+    return;
+  }
+  const auto picker = ge::Picker::create(*plan);
+  const auto view = ge::frameView(*plan->bounds, 640.0F / 480.0F);
+  if (!check(static_cast<bool>(view), "the early break camera"))
+    return;
+  const auto pixel = pixelOf(rendering::viewProjection(*view), {0.0F, 0.4F, 1.0F});
+  const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+  if (!hit || !*hit) {
+    check(false, "the box is picked");
+    return;
+  }
+  check((*hit)->node == ge::demo::box && (*hit)->exact, "the nearest surface is the box");
+  check((*hit)->box_hits >= 2, "the ray crosses at least a second box behind it (" +
+                                   std::to_string((*hit)->box_hits) + " boxes)");
+  check((*hit)->refined == 1, "only the nearest box is refined, the loop broke at the next (" +
+                                  std::to_string((*hit)->refined) + " refinements)");
+}
+
+// A candidate that cannot be refined is picked by its box instead of failing the pick: a world
+// matrix that cannot be inverted, an index outside the mesh (rayMesh refuses it), and a mesh the
+// picker could not read. The other draws of the scene are still picked exactly.
+void testPickingBoxOnly() {
+  for (const char *what : {"singular world matrix", "index out of range"}) {
+    auto loaded = ge::decode(ge::mirroredGlb(), "mirrored.glb");
+    if (!check(static_cast<bool>(loaded), "the model decodes for the box-only pick"))
+      return;
+    auto plan = ge::prepare(std::move(*loaded));
+    if (!plan || !plan->bounds || plan->draws.size() != 4) {
+      check(false, std::string(what) + ": the plan");
+      return;
+    }
+    const auto view = viewWith(
+        {0.0F, 4.0F, 8.0F}, {0.0F, 0.0F, 0.0F},
+        {.depth = geometry::DepthRange::zero_to_one, .reversed_z = false, .infinite_far = false});
+    if (!check(static_cast<bool>(view), "the box-only camera"))
+      return;
+    const Mat4 vp = rendering::viewProjection(*view);
+    // Spoil node 0's draw only after the plan is made: the plan's boxes stay as they were.
+    ge::Draw &spoiled = plan->draws[0];
+    if (std::string_view(what) == "singular world matrix") {
+      spoiled.world[0] = 0.0F; // a column of zeros: no inverse (the box stays where it was)
+      spoiled.world[1] = 0.0F;
+      spoiled.world[2] = 0.0F;
+    } else {
+      // Only the index buffer of the geometry of draw 0 is spoiled (each primitive has its own
+      // MeshData); the draws of the other nodes are checked intact below.
+      auto &indices = plan->model.meshes[spoiled.mesh].indices;
+      if (auto *narrow = std::get_if<std::vector<std::uint16_t>>(&indices); narrow != nullptr)
+        (*narrow)[0] = 60000;
+      else if (auto *wide = std::get_if<std::vector<std::uint32_t>>(&indices); wide != nullptr)
+        (*wide)[0] = 4000000;
+      else
+        check(false, "the box mesh is indexed");
+    }
+    const auto picker = ge::Picker::create(*plan);
+    const auto centre = ge::mirrored::centers[0];
+    const auto pixel = pixelOf(vp, {centre[0], centre[1] + 0.5F, centre[2]});
+    const auto hit = picker.pick(*plan, *view, picture, {pixel[0], pixel[1]});
+    if (!hit || !*hit) {
+      check(false, std::string(what) + ": the spoiled draw is still picked, not an error");
+      continue;
+    }
+    check((*hit)->node == 0 && !(*hit)->exact,
+          std::string(what) + ": picked by its box (box-only), node 0");
+    // A draw that is intact is still refined in the same scene.
+    const auto other = ge::mirrored::centers[2];
+    const auto other_pixel = pixelOf(vp, {other[0], other[1] + 0.5F, other[2]});
+    const auto exact = picker.pick(*plan, *view, picture, {other_pixel[0], other_pixel[1]});
+    check(exact && *exact && (*exact)->node == 2 && (*exact)->exact,
+          std::string(what) + ": the other draws are still refined");
+  }
+}
+
 } // namespace
 
 int main() try {
@@ -480,6 +1017,12 @@ int main() try {
   testMirroredPlan();
   testMirroredNormalMapPlan();
   testFiles();
+  testCulling();
+  testPicking();
+  testPickingMirrored();
+  testPickingStrip();
+  testPickingEarlyBreak();
+  testPickingBoxOnly();
   if (failures != 0) {
     std::fprintf(stderr, "%s: assertion=FAIL (%d)\n", test_name, failures);
     return EXIT_FAILURE;

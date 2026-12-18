@@ -20,9 +20,11 @@
 //      and a per-draw buffer, and ONE PIPELINE PER (PbrVariant, vertex layout): the variant is
 //      `pbrVariantOf(material, mesh has a tangent, mesh has a colour)`, so a double sided material
 //      is a pipeline with no culling, a blend material one with the alpha blend state;
-//   6. per frame (`updateFrame`) writes the frame uniforms and the per-draw blocks, and sorts the
-//      draws: opaque front to back, then alpha-mask front to back, then blend BACK TO FRONT (the
-//      view depth of the centre of each draw's world bounds, `rendering::viewDepth` and
+//   6. per frame (`updateFrame`) culls the draws against the camera frustum (Culler: Geometry's
+//      extractFrustum and cullAabbs; `setCulling(false)` keeps every draw), writes the frame
+//      uniforms and the per-draw blocks of the draws that remain, and sorts those draws: opaque
+//      front to back, then alpha-mask front to back, then blend BACK TO FRONT (the view depth of
+//      the centre of each draw's world bounds, `rendering::viewDepth` and
 //      `rendering::sortByDepth`); `recordDraws` records them in that order.
 // It never begins rendering, sets no viewport or scissor, records no barrier for the frame, submits
 // nothing for the frame and waits for nothing except the uploads of Scene::create.
@@ -87,14 +89,43 @@ public:
   [[nodiscard]] auto rebuildPipelines(const graphics::Device &device, vk::Format color_format,
                                       vk::Format depth_format) -> terreate::Result<void>;
 
-  /// The camera that frames the model for a render area of `aspect` (width / height).
-  [[nodiscard]] auto view(float aspect) const -> terreate::Result<rendering::View> {
-    return frameView(*plan_.bounds, aspect);
+  /// The camera that frames the model for a render area of `aspect` (width / height), turned and
+  /// moved by `camera` (the default is the one that frames all of it).
+  [[nodiscard]] auto view(float aspect, const CameraOptions &camera = {}) const
+      -> terreate::Result<rendering::View> {
+    return frameView(*plan_.bounds, aspect, camera);
   }
 
-  /// Writes the frame uniforms of `view`, the per-draw blocks, and sorts the draws for `view`.
-  /// Call it, then `recordDraws` with the same `slot`; the GPU must not be reading the slot's
-  /// buffers.
+  /// Frustum culling on (the default) or off (every draw is recorded). The application's choice per
+  /// frame: it takes effect at the next `updateFrame`.
+  void setCulling(bool enabled) noexcept { culling_ = enabled; }
+  [[nodiscard]] auto culling() const noexcept -> bool { return culling_; }
+
+  /// What the last `updateFrame` kept: the draws of the plan, the ones it recorded, and the ones
+  /// the frustum culled (`draws == visible + culled`; with culling off `culled` is 0).
+  struct CullStats {
+    std::size_t draws = 0;
+    std::size_t visible = 0;
+    std::size_t culled = 0;
+  };
+  [[nodiscard]] auto cullStats() const noexcept -> const CullStats & { return stats_; }
+
+  /// Tints one draw (the base colour tint of its per-draw block, multiplied into the material's
+  /// base colour) so a pick can be seen; none removes it. Takes effect at the next `updateFrame`.
+  void setHighlight(std::optional<std::size_t> draw) noexcept { highlight_ = draw; }
+
+  /// The draw under `point` (pixels of `viewport`, origin top left) for `view`: `Picker::pick`
+  /// over the plan's draws. The same boxes and meshes as the drawing, whatever was culled.
+  [[nodiscard]] auto pick(const rendering::View &view, const geometry::Viewport &viewport,
+                          const geometry::ScreenPoint &point) const
+      -> terreate::Result<std::optional<PickHit>> {
+    return picker_->pick(plan_, view, viewport, point);
+  }
+
+  /// Culls the draws with `view` (unless culling is off), writes the frame uniforms of `view` and
+  /// the per-draw blocks of the draws that are kept, and sorts them for `view`. Call it, then
+  /// `recordDraws` with the same `slot`; the GPU must not be reading the slot's buffers. A culled
+  /// draw is not in `drawOrder()`, so `recordDraws` does not record it.
   [[nodiscard]] auto updateFrame(std::uint32_t slot, const rendering::View &view)
       -> terreate::Result<void>;
 
@@ -115,7 +146,8 @@ public:
     return static_cast<std::size_t>(std::ranges::count_if(
         textures_, [](const GpuTexture &texture) { return texture.image.has_value(); }));
   }
-  /// The indices of `plan().draws` in the order of the last `updateFrame`.
+  /// The indices of `plan().draws` that were kept (not culled), in the order of the last
+  /// `updateFrame`.
   [[nodiscard]] auto drawOrder() const noexcept -> std::span<const std::uint32_t> { return order_; }
   /// What the GPU stage did without (a texture that failed to upload).
   [[nodiscard]] auto notes() const noexcept -> const std::vector<std::string> & { return notes_; }
@@ -152,6 +184,11 @@ private:
   std::vector<std::size_t> draw_mesh_{};
   std::vector<std::size_t> draw_pipeline_{};
   std::vector<std::uint32_t> order_{};
+  std::optional<Culler> culler_{};
+  std::optional<Picker> picker_{};
+  bool culling_ = true;
+  CullStats stats_{};
+  std::optional<std::size_t> highlight_{};
   std::vector<std::string> notes_{};
   std::vector<GpuMesh> meshes_{};
   std::vector<GpuTexture> textures_{};
@@ -550,6 +587,9 @@ inline auto Scene::create(graphics::Device &device, const graphics::Allocator &a
   scene.order_.resize(scene.plan_.draws.size());
   for (std::size_t i = 0; i < scene.order_.size(); ++i)
     scene.order_[i] = static_cast<std::uint32_t>(i);
+  scene.culler_.emplace(scene.plan_);
+  scene.picker_.emplace(Picker::create(scene.plan_));
+  scene.stats_ = {scene.plan_.draws.size(), scene.plan_.draws.size(), 0};
   return scene;
 }
 
@@ -558,6 +598,23 @@ inline auto Scene::updateFrame(std::uint32_t slot, const rendering::View &view)
   if (slot >= frame_buffers_.size())
     return std::unexpected(terreate::Error(std::make_error_code(std::errc::invalid_argument),
                                            "Scene::updateFrame", "no such frame slot"));
+  // Culling first: the application's per-frame decision, with this frame's camera. The draws that
+  // are outside get no block and no place in the draw order, so recordDraws does not record them.
+  std::vector<std::uint32_t> everything;
+  std::span<const std::uint32_t> visible;
+  if (culling_) {
+    const auto culled = culler_->cull(view);
+    if (!culled)
+      return std::unexpected(culled.error());
+    visible = *culled;
+  } else {
+    everything.resize(plan_.draws.size());
+    for (std::size_t i = 0; i < everything.size(); ++i)
+      everything[i] = static_cast<std::uint32_t>(i);
+    visible = everything;
+  }
+  stats_ = {plan_.draws.size(), visible.size(), plan_.draws.size() - visible.size()};
+
   const rendering::DirectionalLight light = plan_.light ? *plan_.light : defaultLight();
   const auto uniforms = rg::pbrFrameUniforms(view, light, pe::ambient_color);
   if (!uniforms)
@@ -565,9 +622,13 @@ inline auto Scene::updateFrame(std::uint32_t slot, const rendering::View &view)
   if (const auto written = rg::writePbrFrameUniforms(frame_buffers_[slot], *uniforms); !written)
     return written;
   // The per-draw blocks: the model and normal matrices; the base colour tint is white (the base
-  // colour is the material's), the draw's alpha 1.
-  for (std::size_t i = 0; i < plan_.draws.size(); ++i) {
-    const auto block = rg::meshPushConstants(plan_.draws[i].world, {1.0F, 1.0F, 1.0F, 1.0F});
+  // colour is the material's) except for the highlighted draw, the draw's alpha 1.
+  constexpr std::array<float, 4> highlight_tint{2.0F, 0.7F, 0.2F, 1.0F};
+  for (const std::uint32_t i : visible) {
+    const auto block = rg::meshPushConstants(plan_.draws[i].world,
+                                             highlight_ && *highlight_ == i
+                                                 ? highlight_tint
+                                                 : std::array<float, 4>{1.0F, 1.0F, 1.0F, 1.0F});
     if (!block)
       return failed(block,
                     "the draw block of " + detail::nodeLabel(plan_.model, plan_.draws[i].node));
@@ -581,17 +642,17 @@ inline auto Scene::updateFrame(std::uint32_t slot, const rendering::View &view)
   // then blend BACK to FRONT (it does not write depth, so the order is the picture).
   std::vector<float> depth(plan_.draws.size());
   std::array<std::vector<std::uint32_t>, 3> groups; // opaque, mask, blend
-  for (std::size_t i = 0; i < plan_.draws.size(); ++i) {
+  for (const std::uint32_t i : visible) {
     depth[i] = rendering::viewDepth(view, plan_.draws[i].world_bounds);
     switch (plan_.draws[i].alpha) {
     case rendering::AlphaMode::opaque:
-      groups[0].push_back(static_cast<std::uint32_t>(i));
+      groups[0].push_back(i);
       break;
     case rendering::AlphaMode::mask:
-      groups[1].push_back(static_cast<std::uint32_t>(i));
+      groups[1].push_back(i);
       break;
     case rendering::AlphaMode::blend:
-      groups[2].push_back(static_cast<std::uint32_t>(i));
+      groups[2].push_back(i);
       break;
     }
   }
