@@ -72,6 +72,8 @@ bool compare(const Case &item, icu::ParagraphDirection direction, int base, Coun
     std::fprintf(stderr, "%s: assertion=FAIL: %s: %s\n", test_name, done.error().detail().c_str(),
                  description.c_str());
     ++counts.mismatches;
+    ++counts.cases;
+    counts.mismatch_lines.push_back(file_line);
     return false;
   }
   const std::size_t count = item.offsets.size() - 1;

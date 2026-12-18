@@ -74,8 +74,11 @@ auto itemizeBidiRuns(std::span<const DecodedCodepoint> codepoints,
       for (std::uint32_t i = font_run.cp_begin; i < font_run.cp_end; ++i) {
         const DecodedCodepoint &point = codepoints[i];
         const std::uint32_t end = point.byte_offset + point.byte_length;
-        while (point.byte_offset >= levels[level_index].text_end)
-          ++level_index; // in range: the level runs end at the end of the text
+        while (level_index < levels.size() && point.byte_offset >= levels[level_index].text_end)
+          ++level_index;
+        if (level_index == levels.size())
+          return fail(TextShapeError::invalid_run, op,
+                      "the code points are not in increasing byte order inside the text");
         if (end > levels[level_index].text_end)
           return fail(TextShapeError::invalid_run, op,
                       "level run " + std::to_string(level_index) + " ends at byte " +
