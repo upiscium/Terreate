@@ -101,6 +101,7 @@ Breaks breaksOf(const std::string &text, const icu::LineBreakOptions &opts) {
   return *result;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void expect(const std::string &name, const std::string &text, const icu::LineBreakOptions &opts,
             const std::vector<Want> &want) {
   const Breaks got = breaksOf(text, opts);
@@ -111,6 +112,7 @@ void expect(const std::string &name, const std::string &text, const icu::LineBre
     return;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void expectOffsets(const std::string &name, const std::string &text,
                    const icu::LineBreakOptions &opts, std::initializer_list<std::uint32_t> want) {
   const Breaks got = breaksOf(text, opts);
@@ -406,6 +408,7 @@ void testInvalidUtf8() {
 
 void testErrorsAndLimits() {
   const auto limits = asset::defaultShapeLimits();
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   auto bad_strictness = options("", static_cast<Strict>(0));
   expectError(run("a b", bad_strictness), icu::IcuError::invalid_option, "strictness 0");
   expectError(run("a b", options("", static_cast<Strict>(4))), icu::IcuError::invalid_option,
@@ -488,12 +491,14 @@ Breaks simpleOf(const std::string &text) {
   return out;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void expectAgree(const std::string &name, const std::string &text) {
   const Breaks full = breaksOf(text, options("ja", Strict::normal));
   const Breaks simple = simpleOf(text);
   check(full == simple, name + ": ICU " + describe(full) + "simple " + describe(simple));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void expectDiffer(const std::string &name, const std::string &text, const Breaks &icu_wants,
                   const Breaks &simple_wants) {
   const Breaks full = breaksOf(text, options("ja", Strict::normal));
@@ -651,6 +656,7 @@ void testThreads() {
   const Breaks reference = breaksOf(text, options("ja", Strict::strict));
   std::vector<Breaks> results(4);
   std::vector<std::thread> threads;
+  threads.reserve(results.size());
   for (std::size_t i = 0; i < results.size(); ++i) {
     threads.emplace_back([&, i] {
       Breaks local;
