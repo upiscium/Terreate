@@ -1,11 +1,11 @@
 // #561: the conformance of the ICU Adapter against the Unicode Consortium's LineBreakTest.txt (the
 // UAX #14 test data, in the Unicode Character Database under auxiliary/). The file is NOT part of
-// this repository (its licence and vendoring are not decided): the test reads it from the path
-// the environment variable TERREATE_LINE_BREAK_TEST names, and reports SKIP (exit code 77, which
-// CTest shows as skipped, never as passed) when the variable is not set. With the Nix devShell,
-// the unicode-character-database package of nixpkgs has it, for example
-//   TERREATE_LINE_BREAK_TEST=<store path>/share/unicode/auxiliary/LineBreakTest.txt
-// but the devShell does not provide that package or the variable.
+// this repository: the test reads it from the path the environment variable
+// TERREATE_LINE_BREAK_TEST names (the Nix devShell sets it to the file of the
+// unicode-character-database package, so the test runs in the gate under Nix) and reports SKIP
+// (exit code 77, which CTest shows as skipped, never as passed) when the variable is not set. A set
+// variable with an unreadable file, or a file for another Unicode version than the loaded ICU's, is
+// a failure. A control at `normal` must differ from the file, or the comparison proves nothing.
 //
 // The file lists, per line, a sequence of code points with "×" (no break) or "÷" (break) between
 // them. The test makes the text, calls the Adapter with the root locale and the `strict` level
@@ -58,31 +58,19 @@ bool parse(const std::string &line, TestLine &out) {
   return !out.codepoints.empty() && out.breaks.size() == out.codepoints.size() + 1;
 }
 
-} // namespace
-
-int main() {
-  const char *path = std::getenv("TERREATE_LINE_BREAK_TEST");
-  if (path == nullptr || *path == '\0') {
-    std::printf("%s: conformance=SKIP (TERREATE_LINE_BREAK_TEST is not set; LineBreakTest.txt is "
-                "not vendored)\n",
-                test_name);
-    return 77;
-  }
+// Counts the lines of the file the Adapter does not reproduce at `strictness` (-1 on an error).
+long countMismatches(const char *path, icu::LineBreakStrictness strictness, std::size_t &lines,
+                     bool print) {
+  const auto tag = asset::makeLanguageTag("", asset::defaultShapeLimits());
+  const icu::LineBreakOptions options(*tag, strictness, asset::Utf8Policy::error);
+  const asset::ShapeLimits limits = asset::defaultShapeLimits();
+  lines = 0;
+  std::size_t mismatches = 0;
   std::ifstream file(path);
   if (!file) {
     std::fprintf(stderr, "%s: assertion=FAIL: cannot read %s\n", test_name, path);
-    return 1;
+    return -1;
   }
-  std::printf("%s: icu=%s unicode=%s file=%s\n", test_name,
-              std::string(icu::backendVersion()).c_str(),
-              std::string(icu::unicodeVersion()).c_str(), path);
-
-  const auto tag = asset::makeLanguageTag("", asset::defaultShapeLimits());
-  const icu::LineBreakOptions options(*tag, icu::LineBreakStrictness::strict,
-                                      asset::Utf8Policy::error);
-  asset::ShapeLimits limits = asset::defaultShapeLimits();
-  std::size_t lines = 0;
-  std::size_t mismatches = 0;
   std::string text_line;
   while (std::getline(file, text_line)) {
     if (text_line.empty() || text_line[0] == '#')
@@ -90,7 +78,7 @@ int main() {
     TestLine parsed;
     if (!parse(text_line, parsed)) {
       std::fprintf(stderr, "%s: assertion=FAIL: cannot parse: %s\n", test_name, text_line.c_str());
-      return 1;
+      return -1;
     }
     ++lines;
     std::string text;
@@ -100,7 +88,7 @@ int main() {
       if (!asset::encodeUtf8(cp, text)) {
         std::fprintf(stderr, "%s: assertion=FAIL: cannot encode: %s\n", test_name,
                      text_line.c_str());
-        return 1;
+        return -1;
       }
     }
     offsets.push_back(static_cast<std::uint32_t>(text.size()));
@@ -108,7 +96,7 @@ int main() {
     if (auto done = icu::lineBreakOpportunities(text, options, limits, got); !done) {
       std::fprintf(stderr, "%s: assertion=FAIL: %s: %s\n", test_name, done.error().detail().c_str(),
                    text_line.c_str());
-      return 1;
+      return -1;
     }
     std::set<std::uint32_t> got_offsets;
     for (const auto &item : got)
@@ -122,16 +110,62 @@ int main() {
       same = same && parsed.breaks.back();
     if (!same) {
       ++mismatches;
-      if (mismatches <= 20)
+      if (print && mismatches <= 20)
         std::fprintf(stderr, "%s: mismatch: %s\n", test_name, text_line.c_str());
     }
   }
-  std::printf("%s: lines=%zu mismatches=%zu\n", test_name, lines, mismatches);
+  return static_cast<long>(mismatches);
+}
+
+} // namespace
+
+int main() {
+  const char *path = std::getenv("TERREATE_LINE_BREAK_TEST");
+  if (path == nullptr || *path == '\0') {
+    std::printf("%s: conformance=SKIP (TERREATE_LINE_BREAK_TEST is not set; the Nix devShell sets "
+                "it)\n",
+                test_name);
+    return 77;
+  }
+  // The variable is set: from here a missing or unreadable file is a failure, never a skip.
+  std::string header;
+  {
+    std::ifstream file(path);
+    if (!file || !std::getline(file, header)) {
+      std::fprintf(stderr, "%s: assertion=FAIL: cannot read %s\n", test_name, path);
+      return 1;
+    }
+  }
+  std::printf("%s: icu=%s unicode=%s file=%s (%s)\n", test_name,
+              std::string(icu::backendVersion()).c_str(),
+              std::string(icu::unicodeVersion()).c_str(), path, header.c_str());
+  // The data file must be the one of the Unicode version of the ICU that is tested.
+  const std::string expected = "# LineBreakTest-" + std::string(icu::unicodeVersion()) + ".";
+  if (header.rfind(expected, 0) != 0) {
+    std::fprintf(stderr, "%s: assertion=FAIL: the file is not for Unicode %s (header '%s')\n",
+                 test_name, std::string(icu::unicodeVersion()).c_str(), header.c_str());
+    return 1;
+  }
+  std::size_t lines = 0;
+  const long mismatches = countMismatches(path, icu::LineBreakStrictness::strict, lines, true);
+  if (mismatches < 0)
+    return 1;
+  std::printf("%s: lines=%zu mismatches=%ld\n", test_name, lines, mismatches);
   if (mismatches != 0) {
-    std::fprintf(stderr, "%s: assertion=FAIL: %zu lines differ from LineBreakTest.txt\n", test_name,
+    std::fprintf(stderr, "%s: assertion=FAIL: %ld lines differ from LineBreakTest.txt\n", test_name,
                  mismatches);
     return 1;
   }
-  std::printf("%s: conformance=PASS\n", test_name);
+  // Control: at `normal` (small kana and the prolonged sound mark may break) the file must NOT
+  // match, or the comparison could not tell anything.
+  std::size_t control_lines = 0;
+  const long control =
+      countMismatches(path, icu::LineBreakStrictness::normal, control_lines, false);
+  std::printf("%s: control normal mismatches=%ld\n", test_name, control);
+  if (control <= 0) {
+    std::fprintf(stderr, "%s: assertion=FAIL: the control (normal) did not differ\n", test_name);
+    return 1;
+  }
+  std::printf("%s: conformance=PASS lines=%zu\n", test_name, lines);
   return 0;
 }

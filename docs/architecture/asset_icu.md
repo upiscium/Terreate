@@ -155,18 +155,20 @@ pins it as ICU's behaviour, and the conformance data below does not contradict i
 
 ## Conformance: `LineBreakTest.txt`
 
-The official test data (`auxiliary/LineBreakTest.txt` of the Unicode Character Database) is **not vendored** (its licence and the way to
-ship it are not decided). `adapter.asset_icu.conformance` reads it from the path in the environment variable `TERREATE_LINE_BREAK_TEST`
-and reports **SKIP** (exit code 77, shown by CTest as skipped, never as passed) when the variable is not set; with it set, every line must
-match (a mismatch fails the test and prints the first lines). It runs with the root language and `strict`, the UAX #14 default. With ICU
-78.3 and the file of Unicode 17.0 all 19338 test lines match; with `normal` instead of `strict` 142 differ (the CJ characters), which shows
-that the comparison is sensitive.
+The official test data (`auxiliary/LineBreakTest.txt` of the Unicode Character Database) is **not vendored**. The Nix devShell
+provides it through the `unicode-character-database` package of nixpkgs (17.0.0, the Unicode version of ICU 78.3) and sets the
+environment variable `TERREATE_LINE_BREAK_TEST` to `<store path>/share/unicode/auxiliary/LineBreakTest.txt`, so
+`adapter.asset_icu.conformance` **runs in the gate** under Nix. With ICU 78.3 and that file all **19338 of 19338** test lines match (root
+language, `strict`, the UAX #14 default; a line is compared at every boundary inside the text, and at the end of the text where the Adapter
+gives an opportunity). The test also checks that the file's header names the Unicode version of the loaded ICU, and runs a control: at
+`normal` (small kana and the prolonged sound mark may break) 142 lines differ, and the test fails if the control does not differ, so the
+comparison cannot pass vacuously.
 
-To run it, the file has to be supplied: the `unicode-character-database` package of nixpkgs has it
-(`<store path>/share/unicode/auxiliary/LineBreakTest.txt`) but the project devShell does not provide that package or the variable (a
-change of `flake.nix` that the maintainers have not approved); a developer can point the variable at any copy of the file for the Unicode
-version of their ICU. A gate that wants the test to run needs: a decision to vendor the file or to add the package to the devShell,
-and the variable set in the devShell or in the test's CTest properties.
+Outside Nix the variable is not set and the test reports **SKIP** (exit code 77, shown by CTest as skipped, never as passed). To run it,
+point the variable at a copy of `LineBreakTest.txt` of the Unicode version of your ICU (for example from the UCD at unicode.org or the
+`unicode-character-database` package). When the variable **is** set and the file cannot be read, or is for another Unicode version,
+the test **fails**. The data file is under the Unicode License v3 (like ICU); it is only read at test time and is neither vendored nor
+installed.
 
 ## Errors
 

@@ -124,6 +124,10 @@
             name = "icu-root";
             paths = [ pkgs.icu.dev pkgs.icu ];
           }}";
+          # The official UAX #14 test data (Unicode Character Database, the version of the pinned
+          # nixpkgs: the same Unicode release as ICU's); read by adapter.asset_icu.conformance, which
+          # is skipped when the variable is unset (outside Nix). The file is not vendored.
+          TERREATE_LINE_BREAK_TEST = "${pkgs.unicode-character-database}/share/unicode/auxiliary/LineBreakTest.txt";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -192,6 +196,9 @@
             # ICU (Unicode License v3): the backend of the optional AdapterAssetIcu component (#561).
             icu
             icu.dev
+
+            # Unicode Character Database: LineBreakTest.txt for the ICU Adapter's conformance test (#561).
+            unicode-character-database
 
             # GLFW/Vulkan window-system development headers and libraries.
             wayland

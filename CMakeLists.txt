@@ -3341,11 +3341,10 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "adapter\\.asset_icu: cpu=PASS"
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu: (assertion=FAIL|.*BLOCKED)")
 
-    # The conformance test against the official LineBreakTest.txt. The file is NOT vendored (its
-    # licence and the way to ship it are not decided): the test reads the path in the environment
-    # variable TERREATE_LINE_BREAK_TEST (the unicode-character-database package of nixpkgs has it
-    # under share/unicode/auxiliary/) and exits with 77 (CTest: skipped, never passed) when it is
-    # not set.
+    # The conformance test against the official LineBreakTest.txt. The file is NOT vendored: the
+    # Nix devShell provides it (unicode-character-database) and sets TERREATE_LINE_BREAK_TEST to its
+    # path, so the test runs in the gate; outside Nix the variable is unset and the test exits with
+    # 77 (CTest: skipped, never passed). A set variable with an unreadable file is a failure.
     add_executable(terreate_adapter_asset_icu_conformance_tests
       tests/test_adapter_asset_icu_conformance.cpp)
     target_link_libraries(terreate_adapter_asset_icu_conformance_tests PRIVATE
