@@ -4,6 +4,8 @@
 #include <string>
 #include <utility>
 
+#include "text_shape_pieces.hpp"
+
 namespace terreate::asset {
 namespace {
 
@@ -25,15 +27,16 @@ std::string describe(const Error &error) {
 }
 
 // One run as the framework assembles it, before the glyph range is known.
-ShapedRun makeRun(const TextRun &run, const FontFace &face, const ShapeRequest &request) {
+ShapedRun makeRun(const detail::ShapePiece &piece, const FontFace &face,
+                  const ShapeRequest &request) {
   ShapedRun shaped;
-  shaped.font = run.font;
+  shaped.font = piece.run.font;
   shaped.units = face.units;
-  shaped.direction = request.direction;
+  shaped.direction = piece.direction;
   shaped.script = request.script;
-  shaped.bidi_level = request.direction == Direction::rtl ? 1 : 0;
-  shaped.text_begin = run.text_begin;
-  shaped.text_end = run.text_end;
+  shaped.bidi_level = piece.level;
+  shaped.text_begin = piece.run.text_begin;
+  shaped.text_end = piece.run.text_end;
   return shaped;
 }
 
@@ -48,27 +51,27 @@ terreate::Result<void> gate(const ShapeRequest &request, const ShaperCapabilitie
   return {};
 }
 
-// Shapes every run into `result`.
+// Shapes every piece into `result`.
 terreate::Result<void> shapeRuns(const ShapeRequest &request, const FontSet &set, ShaperView shaper,
                                  const ShapeLimits &limits,
                                  std::span<const DecodedCodepoint> codepoints,
-                                 std::span<const TextRun> runs, ShapeResult &result) {
-  const RunShapeHints hints{request.direction, request.script, request.language.view(),
-                            request.features};
+                                 std::span<const detail::ShapePiece> pieces, ShapeResult &result) {
   ShapedRunOut out;
-  for (const TextRun &run : runs) {
-    const FontFace *face = set.find(run.font);
+  for (const detail::ShapePiece &piece : pieces) {
+    const RunShapeHints hints{piece.direction, request.script, request.language.view(),
+                              request.features};
+    const FontFace *face = set.find(piece.run.font);
     if (face == nullptr)
       return fail(TextShapeError::unknown_font, "shapeText",
-                  "font " + std::to_string(run.font.value) + " is not in the font set");
+                  "font " + std::to_string(piece.run.font.value) + " is not in the font set");
     out.glyphs.clear();
-    if (const auto shaped = shaper.shape(run, codepoints, hints, out); !shaped)
+    if (const auto shaped = shaper.shape(piece.run, codepoints, hints, out); !shaped)
       return shaped;
     // result.glyphs.size() <= max_glyphs holds here, so the subtraction cannot wrap.
     if (out.glyphs.size() > limits.max_glyphs - result.glyphs.size())
       return fail(TextShapeError::limit_exceeded, "shapeText",
                   "more than " + std::to_string(limits.max_glyphs) + " glyphs");
-    ShapedRun shaped_run = makeRun(run, *face, request);
+    ShapedRun shaped_run = makeRun(piece, *face, request);
     shaped_run.glyph_begin = static_cast<std::uint32_t>(result.glyphs.size());
     result.glyphs.insert(result.glyphs.end(), out.glyphs.begin(), out.glyphs.end());
     shaped_run.glyph_end = static_cast<std::uint32_t>(result.glyphs.size());
@@ -86,16 +89,27 @@ terreate::Result<ShapeResult> shapeChecked(const ShapeRequest &request, const Fo
   const auto runs = itemizeFonts(codepoints, set, request.font, selector, request.missing, limits);
   if (!runs)
     return std::unexpected(runs.error());
+  std::vector<detail::ShapePiece> pieces;
+  pieces.reserve(runs->size());
+  const std::uint8_t level = request.direction == Direction::rtl ? 1 : 0;
+  for (const TextRun &run : *runs)
+    pieces.push_back({run, request.direction, level});
+  return detail::shapePieces(request, set, shaper, limits, codepoints, pieces);
+}
+
+} // namespace
+
+auto detail::shapePieces(const ShapeRequest &request, const FontSet &set, ShaperView shaper,
+                         const ShapeLimits &limits, std::span<const DecodedCodepoint> codepoints,
+                         std::span<const ShapePiece> pieces) -> terreate::Result<ShapeResult> {
   ShapeResult result;
-  if (const auto done = shapeRuns(request, set, shaper, limits, codepoints, *runs, result); !done)
+  if (const auto done = shapeRuns(request, set, shaper, limits, codepoints, pieces, result); !done)
     return std::unexpected(done.error());
   if (const auto valid = validate(result, request.text.size(), set, limits); !valid)
     return fail(TextShapeError::invalid_shape_result, "shapeText",
                 "the shaper's output breaks the contract: " + describe(valid.error()));
   return result;
 }
-
-} // namespace
 
 auto isSimpleScript(ScriptTag script) noexcept -> bool {
   return script == kScriptLatn || script == kScriptCyrl || script == kScriptGrek ||

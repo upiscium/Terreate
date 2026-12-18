@@ -260,9 +260,10 @@ private:
 ///    (the shaper is at fault, not the request).
 ///
 /// Runs are kept in LOGICAL (text) order for both directions: a multi-run rtl text is not reordered
-/// visually, that is the job of a later bidi stage (ShapeResult). An unbound selector fails even
-/// for an empty text. An empty text is valid and gives an empty ShapeResult (no runs, no glyphs):
-/// the shaper is not called. Memory and work are bounded by `limits` and the shaper; an allocation
+/// visually (the reordering is part 2 of #560; shapeBidiText in text_bidi.hpp is the variant of
+/// this function for a text with embedding levels, part 1). An unbound selector fails even for an
+/// empty text. An empty text is valid and gives an empty ShapeResult (no runs, no glyphs): the
+/// shaper is not called. Memory and work are bounded by `limits` and the shaper; an allocation
 /// failure is size_overflow. There is no hidden state and no thread.
 [[nodiscard]] auto shapeText(const ShapeRequest &request, const FontSet &set,
                              FallbackSelector selector, ShaperView shaper,

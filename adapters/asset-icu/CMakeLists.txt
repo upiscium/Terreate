@@ -2,8 +2,9 @@
 # BreakOpportunity list (terreate/asset/text_layout.hpp), computed with ICU's line break iterator.
 # It is an Adapter in the architecture sense: it depends on its contract (Asset, and Core through
 # it) and its backend (ICU) only, and Asset and every other component stay free of it and of ICU.
-# The bidirectional algorithm (UAX #9, #560) is meant to be added to this component later, over the
-# same backend. Asset itself ships no UAX #14 implementation: nothing there calls this Adapter.
+# The bidirectional algorithm (UAX #9, #560: paragraph direction and embedding levels, part 1) is in
+# this component too, over the same backend (ubidi), in terreate/adapter/asset_icu/bidi.hpp.
+# Asset itself ships no UAX #14 or UAX #9 implementation: nothing there calls this Adapter.
 if(NOT TARGET terreate_asset)
   message(FATAL_ERROR
     "Terreate AdapterAssetIcu requires Asset; refusing to create an implicit component "
@@ -17,8 +18,11 @@ endif()
 
 add_library(terreate_adapter_asset_icu STATIC
   src/errors.cpp
+  src/bidi.cpp
   src/line_break.cpp
   src/icu_backend.hpp
+  src/icu_support.hpp
+  include/terreate/adapter/asset_icu/bidi.hpp
   include/terreate/adapter/asset_icu/line_break.hpp)
 target_include_directories(terreate_adapter_asset_icu
   PRIVATE

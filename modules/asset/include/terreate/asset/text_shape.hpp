@@ -336,10 +336,11 @@ struct ShapedRun {
   Direction direction = Direction::ltr;
   /// The script the run was shaped in.
   ScriptTag script{};
-  /// The Unicode bidirectional embedding level of the run (UAX #9). RESERVED: this version has
-  /// no bidi stage, so a shaper sets 0 for ltr and 1 for rtl; a later bidi stage may write other
-  /// levels. A valid result has a level of at most 125 whose parity matches `direction` (even
-  /// ltr, odd rtl).
+  /// The Unicode bidirectional embedding level of the run (UAX #9). `shapeText` writes 0 for ltr
+  /// and 1 for rtl (one request is one direction); `shapeBidiText` (text_bidi.hpp, #560 part 1)
+  /// writes the real level of the level run a piece was shaped for, which comes from a bidi stage
+  /// (the ICU Adapter) and is only carried and checked by Asset. A valid result has a level of at
+  /// most 125 whose parity matches `direction` (even ltr, odd rtl).
   std::uint8_t bidi_level = 0;
   /// The first byte of the run's text range in the original text.
   std::uint32_t text_begin = 0;
@@ -362,8 +363,8 @@ struct ShapedRun {
 /// - Runs partition `glyphs`: the first run starts at glyph 0, each run starts where the previous
 ///   one ended and the last ends at `glyphs.size()`. Run order is the order the producer chose;
 ///   this contract never reorders runs: a cross-direction VISUAL reordering of runs is the job of
-///   a bidi stage (not part of this version). Text ranges of runs do not overlap but need not be
-///   sorted or cover the whole text.
+///   a bidi stage (part 2 of #560, not implemented). Text ranges of runs do not overlap but need
+///   not be sorted or cover the whole text.
 /// - Within a run the glyphs are in VISUAL order, left to right on the screen, whatever the
 ///   direction: drawing walks the glyphs in index order. For an ltr run the logical (reading)
 ///   order is the glyph order and `cluster` values never decrease along the run; for an rtl run

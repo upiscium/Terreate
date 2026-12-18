@@ -24,7 +24,7 @@
 /// (ICU's default locale is never used: the locale of a call is built from the options alone). Each
 /// call opens its own ICU break iterator, so concurrent calls need no synchronization. The
 /// component is named for ICU and not for line breaking because the bidirectional algorithm (UAX
-/// #9, #560) is meant to join it later over the same backend.
+/// #9, #560) is in it too, over the same backend: see bidi.hpp.
 ///
 /// ICU is NOT sandboxed and has no time bound; the text is bounded by `asset::ShapeLimits`
 /// (max_text_bytes, max_codepoints), which the caller chooses. See docs/architecture/asset_icu.md.

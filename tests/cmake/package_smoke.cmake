@@ -106,7 +106,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/line_break)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_bidi|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/(line_break|bidi))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -310,7 +310,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode text_shape text_itemize text_layout text_shaper ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode text_shape text_bidi text_itemize text_layout text_shaper ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -431,6 +431,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/line_break.hpp")
       message(FATAL_ERROR "${name} install is missing the public ICU Adapter line break header")
+    endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/bidi.hpp")
+      message(FATAL_ERROR "${name} install is missing the public ICU Adapter bidi header")
     endif()
   else()
     file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
@@ -2223,6 +2226,7 @@ set(_asset_source [=[
 #include <terreate/asset/model_data.hpp>
 #include <terreate/asset/primitives.hpp>
 #include <terreate/asset/resource_resolver.hpp>
+#include <terreate/asset/text_bidi.hpp>
 #include <terreate/asset/text_itemize.hpp>
 #include <terreate/asset/text_layout.hpp>
 #include <terreate/asset/text_shape.hpp>
@@ -4160,13 +4164,14 @@ endforeach()
 # environment variable ICU_DIR or the standard search); no consumer source includes an ICU header, and
 # none of ICU's names is visible.
 set(_icu_source [=[
+#include <terreate/adapter/asset_icu/bidi.hpp>
 #include <terreate/adapter/asset_icu/line_break.hpp>
 
 #include <cstdio>
 #include <string>
 #include <vector>
 
-#if defined(UBRK_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
+#if defined(UBRK_H) || defined(UBIDI_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
     defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
 #error "the Adapter's header must not expose ICU, Vulkan or GLFW"
 #endif
@@ -4189,6 +4194,14 @@ int main() {
     return 2;
   if (breaks.size() != 1 || breaks[0].text_offset != 3 || breaks[0].hang_begin != 2)
     return 3;
+  // The bidi levels of the same Adapter: "ab" then a Hebrew letter (2 bytes) in an ltr paragraph
+  // are two level runs, 0 and 1.
+  icu::BidiResult levels;
+  const icu::BidiOptions bidi_options(icu::ParagraphDirection::ltr, asset::Utf8Policy::error);
+  if (!icu::resolveBidi("ab\xD7\x90", bidi_options, asset::defaultShapeLimits(), levels))
+    return 4;
+  if (levels.runs.size() != 2 || levels.runs[1].level != 1 || levels.paragraphs.size() != 1)
+    return 5;
   std::puts("package.adapter_asset_icu: icu=PASS");
   return 0;
 }

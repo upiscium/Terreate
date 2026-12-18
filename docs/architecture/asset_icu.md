@@ -6,8 +6,8 @@
 (ICU4C, the C API). It is the "later UAX #14 adapter" that page names: the output has exactly the shape of
 `asset::simpleBreakOpportunities`, which stays the dependency-free path. ICU is a **private** backend: no public header
 includes an ICU header, and the Adapter depends on `Terreate::Asset` (and Core through it) only, so an Asset-only consumer never
-needs ICU. The component is named for ICU, not for line breaking, because the bidirectional algorithm (UAX #9, #560) is meant to join it
-later over the same backend, in another header of the same component.
+needs ICU. The component is named for ICU, not for line breaking, because the bidirectional algorithm (UAX #9, #560) is in it too, over the same backend, in
+another header (`<terreate/adapter/asset_icu/bidi.hpp>`, [Bidi levels](#bidi-levels-560-part-1)); the page title names the line breaking only because it came first.
 
 ```cpp
 #include <terreate/adapter/asset_icu/line_break.hpp>
@@ -27,8 +27,8 @@ It reads the text it is given. It never opens a file, creates no thread, keeps n
 variable itself (ICU may read `ICU_DATA` to find its data) and does not consult the process locale (ICU's default locale is never used: the locale of a call is built from the options
 alone). Each call opens its own ICU break iterator (ICU shares the rule data), so concurrent calls need no synchronization. It is a
 function and not an object that caches an iterator: opening one is small beside the work of shaping and wrapping a text, and a
-function keeps the "no hidden state" rule of Asset's own text functions. Non-goals: hyphenation, justification, the bidirectional
-algorithm (a later part of this component), word breaking for Chinese and Japanese phrases (ICU's `lw=phrase`, which is not selected),
+function keeps the "no hidden state" rule of Asset's own text functions. Non-goals: hyphenation, justification, the visual reordering of bidi runs
+(part 2 of #560, [below](#bidi-levels-560-part-1)), word breaking for Chinese and Japanese phrases (ICU's `lw=phrase`, which is not selected),
 and sandboxing ICU. **ICU is not sandboxed and has no time bound**; the text is bounded by `asset::ShapeLimits` (`max_text_bytes`,
 `max_codepoints`), which the caller chooses. ICU's line iterator uses a dictionary for scripts that are written without spaces and
 need one (Thai, Lao, Khmer, Burmese), whose data is in ICU's data library.
@@ -53,7 +53,7 @@ is the check that the update kept the algorithm.
 
 Like HarfBuzz and FreeType, ICU is a compiled **shared** library found **by files**, never by `find_package` or pkg-config (not every
 installation has either). It needs the headers (`include/unicode/ubrk.h`, `unicode/uvernum.h`) and `libicuuc` (the common library,
-which holds the break iterators; its data library `libicudata` is loaded through it; `libicui18n` is not used). Where it comes from, in
+which holds the break iterators and `ubidi`; its data library `libicudata` is loaded through it; `libicui18n` is not used). Where it comes from, in
 order: the cache variable `TERREATE_ICU_DIR`, the environment variable `ICU_DIR` (the Nix devShell sets it to a tree that joins the
 `dev` and `lib` outputs of `icu`): the ROOT of an installation; then the standard search of the compiler and `CMAKE_PREFIX_PATH`
 (Debian's `/usr`). The first one that is set decides: a set but unusable value is an error when the Adapter is asked for, never a
@@ -170,11 +170,89 @@ point the variable at a copy of `LineBreakTest.txt` of the Unicode version of yo
 the test **fails**. The data file is under the Unicode License v3 (like ICU); it is only read at test time and is neither vendored nor
 installed.
 
+## Bidi levels (#560, part 1)
+
+`<terreate/adapter/asset_icu/bidi.hpp>` resolves the paragraphs and the embedding levels of the Unicode bidirectional algorithm
+([UAX #9](https://www.unicode.org/reports/tr9/): rules P, X, W, N and I, and L1 for a paragraph taken as one line) with ICU's `ubidi`, in the same
+component and with the same rules as the line breaking above: a stateless function, ICU private, `asset::ShapeLimits` for the text, no thread,
+no default option. The levels are **in logical order** and are the input of `asset::shapeBidiText` ([Bidi levels in Asset](asset.md#bidi-levels-560-part-1)),
+which shapes each piece in the direction of its level and writes the level into `ShapedRun::bidi_level`.
+
+```cpp
+#include <terreate/adapter/asset_icu/bidi.hpp>
+
+const icu::BidiOptions options(icu::ParagraphDirection::auto_first_strong, asset::Utf8Policy::replace_fffd);
+icu::BidiResult levels;
+auto resolved = icu::resolveBidi(text, options, limits, levels);        // Result<void>
+// levels.paragraphs: {text_begin, text_end, base_level, run_begin, run_end}; levels.runs: {text_begin, text_end, level} (asset::BidiLevelRun)
+auto shaped = asset::shapeBidiText(request, levels.runs, fontSet, selector, shaper, capabilities, limits);   // runs in LOGICAL order, real bidi_level
+```
+
+**The options** (no defaults, zero is invalid): `ParagraphDirection` is `ltr` (every paragraph level 0), `rtl` (level 1) or `auto_first_strong` (rules P2 and P3 for
+each paragraph: the first strong character L, R or AL, not looking inside an isolate; **a paragraph without a strong character is ltr**: ICU's
+`UBIDI_DEFAULT_LTR`). `Utf8Policy` is handled as for the line break function: Asset's `decodeUtf8` validates and maps the replacement (one U+FFFD, class ON,
+per maximal ill-formed subsequence), and every offset of the output indexes the ORIGINAL bytes.
+
+**The output.** `paragraphs` partition the text (rule P1: a paragraph ends after a Bidi_Class B character, CR LF counting as one, and the separator belongs to the
+paragraph it ends; a final separator makes no empty paragraph); each has its base level (0 or 1) and the range of its runs. `runs` are the maximal ranges of one
+level inside a paragraph (a run never spans two paragraphs, so two neighbours of one level can exist only across a paragraph boundary) and partition the text, so
+the vector is a valid argument for `asset::shapeBidiText`. Empty text gives neither. Levels are 0 to 125; a text that resolves to 126 (a strong character of the
+opposite direction inside 125 nested explicit levels, so more than 62 nested embeddings) fails with `limit_exceeded`, because `ShapedRun::bidi_level` is limited to
+125.
+
+**Explicit formatting characters** (LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI, LRM, RLM, ALM) are handled by ICU and **stay in the text**: nothing is removed and
+no offset moves. The isolate initiators and PDI have the level of the rules (a neutral of the outer embedding). LRE, RLE, LRO, RLO and PDF (and a BN) are removed by
+the algorithm (X9) and have no level in the Unicode test data: ICU gives each the level of the character that follows it in the paragraph, and the paragraph level
+at the end of the paragraph (the tests pin it: `a RLE b PDF c` in an ltr paragraph is 0, 2, 2, 0, 0 for the five characters, the RLE having the level of `b` and the
+PDF the level of `c`). A caller that shapes a piece sends these characters to the shaper like any other (they are font-inheriting characters, so they never start a
+font run of their own).
+
+**UTF-16.** ICU resolves UTF-16, so the Adapter builds the mapping explicitly: for each paragraph it writes the code points Asset decoded as UTF-16 (a code point above
+U+FFFF is a surrogate pair), keeps for each code point the index of its first unit, reads the level of that unit (both units of a pair carry the same level) and
+writes the byte offsets of the original text. A test with 1- to 4-byte characters and astral right-to-left letters (Phoenician U+10800) checks it.
+
+**What the Adapter does that ICU does not do by itself**, each found by the conformance test:
+- *One `ubidi_setPara` per paragraph, not one for the text.* With several paragraphs in one call ICU computes the start of a paragraph (sos) from the end of the previous
+  paragraph's level, so a digit at the start of an ltr paragraph that follows an rtl one would stay a number at level 2 where rule W7 makes it L (level 0). The Adapter
+  finds the paragraphs itself (P1, with ICU's Bidi_Class data) and resolves each alone.
+- *A hidden paragraph that keeps ICU from its unidirectional shortcut.* For a text whose characters are all of one direction ICU does not resolve the levels: it returns
+  the paragraph level for every character (`LRE a` in an ltr paragraph has level 2 by the rules and 0 by ICU; a lone AN has 2 and 0). The direction (parity) is the same,
+  so ICU's own tests accept it, but the levels differ from the algorithm's and from the official data. The Adapter appends U+2029, `a` and U+05D0 to each paragraph it gives
+  ICU and ignores them in the result: the separator ends the real paragraph exactly as the end of the text does, the next paragraph is resolved on its own, and the L and R
+  make the text mixed, so ICU resolves in full. With it, **all 770241 cases of `BidiTest.txt` match** (without it 105785 do not).
+
+**Conformance** (`adapter.asset_icu.bidi_conformance`, the official `BidiCharacterTest.txt` and `BidiTest.txt` of the Unicode Character Database, not vendored). The files are in the
+package `unicode-character-database` that the devShell already provides for `LineBreakTest.txt`, at `share/unicode/`, one directory above
+`auxiliary/LineBreakTest.txt`; the test starts from the path in `TERREATE_LINE_BREAK_TEST` (no variable of its own, so no change of `flake.nix`) and looks for the two files in
+that directory and in its parents (up to four levels, also under `auxiliary/`). Outside Nix the variable is unset and the test is **SKIP** (77, shown by CTest as skipped,
+never passed); when the variable is set and a file cannot be found or read, or its header names another Unicode version than the loaded ICU's (17.0), it **fails**. Results with ICU 78.3 and the
+17.0 files:
+- `BidiTest.txt` (class sequences, each class replaced by one representative character, paragraph directions auto-LTR, ltr and rtl as the bit set says): **490846 lines,
+  770241 cases, 2226648 levels, 0 differences.**
+- `BidiCharacterTest.txt` (code points, with paragraph directions 0, 1 and 2 and the resolved paragraph level): **91707 lines, 717178 levels; 91677 lines match and 30 lines differ**
+  in the levels (the paragraph levels all match). The 30 are **known and pinned** (line numbers of the file in the test): the test fails if any other line differs and also if one of the 30 now
+  matches (the list shrinks with a new ICU). They are limits of `ubidi`, not of the Adapter (the same inputs give the same levels from `ubidi_setPara` and `ubidi_getLevels`), in four groups:
+  an isolate between two embeddings or overrides (4 lines, "isolates tightly flanked by embeddings"); a paired bracket under an embedding or override and PDF (16, "explicit directional
+  overrides applied to paired brackets"): ICU pairs the brackets without the override rule N0 respects; a nonspacing mark after a bracket, or after a ZWJ or ZWSP after a bracket, at the end of
+  the line (9): ICU gives the mark the paragraph level; and 64 nested bracket pairs (1), one more than the 63 of the algorithm's stack. For every case the test also resolves the same data
+  with the other fixed paragraph direction as a control, and fails if the control matches (the comparison cannot pass vacuously).
+- Not covered by the data files and so not by the conformance test: several paragraphs in one text (the files have one paragraph per line; the unit test has hand-written cases) and the reordering
+  of the levels (rule L2) and L3, L4.
+
+**Not in part 1** (part 2 of #560, a later change):
+- the visual reordering of the runs of a line (rules L1 and L2 per line), done after `layoutLines`, before `placeLayout`. The levels above include L1 for the paragraph as one line; a wrapped
+  paragraph needs L1 per line (the whitespace at the end of each line), which part 2 does from the levels and the line's characters;
+- mirrored characters (rule L4: `(` shown as `)` in an rtl run);
+- the treatment of a right-to-left run by `layoutLines`. Today an rtl run is ONE unbreakable unit, and a mandatory break inside it is `invalid_break_opportunity`
+  ([Line wrapping](asset.md#line-wrapping-and-alignment-part-4)). The owner decided that this limit is resolved by the bidi stage, in part 2: lines are broken on the
+  logical order (so a break can fall inside an rtl run), and each line's runs are then reordered. In part 1 `layoutLines` is unchanged, and a multi-level `ShapeResult` must not be
+  given to it expecting a visual order; the levels and `shapeBidiText` are what part 1 makes usable.
+
 ## Errors
 
-`IcuError` (category `terreate.adapter.asset_icu`, values from 1, append-only): `invalid_option` (a strictness that is not an
-enumerator), `out_of_memory`, `backend_failure` (ICU could not open a break iterator, for example because its data is missing, or broke an
+`IcuError` (category `terreate.adapter.asset_icu`, values from 1, append-only; no value was added for the bidi levels): `invalid_option` (a strictness or a
+`ParagraphDirection` that is not an enumerator), `out_of_memory`, `backend_failure` (ICU could not open a break iterator, for example because its data is missing, or broke an
 invariant the Adapter relies on; the message names the ICU error), `backend_version_mismatch`. The failures of the text itself are
 `asset::TextShapeError` values: `invalid_utf8`, `text_too_long` (above `limits.max_text_bytes`, or 2 GiB, the most ICU indexes),
-`limit_exceeded` (code points), `invalid_policy`, `invalid_language`, `size_overflow`. The checks are made in this order: the
-options (strictness, policy), the language, the version of the loaded ICU, the text.
+`limit_exceeded` (code points; for `resolveBidi` also a level above 125), `invalid_policy`, `invalid_language` (line breaking only), `size_overflow`. The checks are made in this order: the
+options (strictness or paragraph direction, policy), the language (line breaking only), the version of the loaded ICU, the text.
