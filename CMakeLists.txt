@@ -861,6 +861,107 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ
   "Build the optional Terreate HarfBuzz Adapter (a ShaperView over HarfBuzz for Asset's text shaping contract)"
   ${_terreate_adapter_asset_harfbuzz_default})
+# The ICU Adapter (#561) makes UAX #14 line break opportunities for Asset's BreakOpportunity list.
+# Its backend is ICU4C (Unicode License v3), a compiled library the Adapter links PRIVATELY (no
+# public header includes an ICU header, and the Adapter is the only component that owns it; the
+# bidi stage of #560 is meant to join it). ICU is NOT bundled and is found by files like HarfBuzz
+# (never by find_package or pkg-config, which not every installation provides): the headers
+# (include/unicode/ubrk.h) and the SHARED library libicuuc (the common library, which holds the
+# break iterators; its data library libicudata is a dependency of it). Where it comes from, in
+# order: the cache variable TERREATE_ICU_DIR, the environment variable ICU_DIR (the project
+# devShell sets it): the ROOT of an installation; then the standard search of the compiler and
+# CMAKE_PREFIX_PATH (Debian's /usr). The first one that is set decides; a set but unusable value
+# is an error when the Adapter is asked for, never a fall-through. A static libicuuc.a alone is
+# "not found" (its data and C++ runtime would have to be linked by name).
+#
+# The version is read from the U_ICU_VERSION_MAJOR_NUM/MINOR_NUM macros of unicode/uvernum.h. The
+# Adapter is built and tested with ICU 78.3 (nixpkgs; Unicode 17.0), which is the minimum: older
+# releases were not run. Debian 13's 76.1 is therefore below the minimum, and the Adapter is off
+# there unless a sufficient ICU is given with TERREATE_ICU_DIR (docs/architecture/asset_icu.md).
+# A header that has no readable version is refused.
+set(TERREATE_ICU_DIR "" CACHE PATH
+  "Root of an ICU installation: include/unicode/ubrk.h and the shared library libicuuc below lib (AdapterAssetIcu build input)")
+set(TERREATE_MINIMUM_ICU_VERSION "78.3")
+set(_terreate_icu_include_dir "")
+set(_terreate_icu_library "")
+set(_terreate_icu_invalid_source "")
+set(_terreate_icu_root "")
+set(_terreate_icu_root_source "")
+set(_terreate_icu_version "")
+set(_terreate_icu_too_old FALSE)
+if(NOT "${TERREATE_ICU_DIR}" STREQUAL "")
+  set(_terreate_icu_root_source "TERREATE_ICU_DIR")
+  set(_terreate_icu_root "${TERREATE_ICU_DIR}")
+elseif(DEFINED ENV{ICU_DIR} AND NOT "$ENV{ICU_DIR}" STREQUAL "")
+  set(_terreate_icu_root_source "ICU_DIR")
+  set(_terreate_icu_root "$ENV{ICU_DIR}")
+endif()
+if(NOT "${_terreate_icu_root}" STREQUAL "")
+  if(EXISTS "${_terreate_icu_root}/include/unicode/ubrk.h")
+    set(_terreate_icu_include_dir "${_terreate_icu_root}/include")
+    find_library(_terreate_icu_library_candidate NAMES icuuc
+      HINTS "${_terreate_icu_root}" PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+      NO_DEFAULT_PATH NO_CACHE)
+  else()
+    set(_terreate_icu_invalid_source "${_terreate_icu_root_source}")
+  endif()
+else()
+  find_path(_terreate_icu_include_dir_candidate NAMES unicode/ubrk.h NO_CACHE)
+  find_library(_terreate_icu_library_candidate NAMES icuuc NO_CACHE)
+  if(_terreate_icu_include_dir_candidate)
+    set(_terreate_icu_include_dir "${_terreate_icu_include_dir_candidate}")
+  endif()
+endif()
+if(_terreate_icu_library_candidate)
+  set(_terreate_icu_library "${_terreate_icu_library_candidate}")
+endif()
+if(_terreate_icu_library MATCHES "\\.a$")
+  set(_terreate_icu_library "")
+endif()
+if(NOT "${_terreate_icu_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_icu_library}" STREQUAL "")
+  set(_terreate_icu_parts "")
+  foreach(_terreate_icu_part IN ITEMS MAJOR MINOR)
+    set(_terreate_icu_part_value "")
+    if(EXISTS "${_terreate_icu_include_dir}/unicode/uvernum.h")
+      file(STRINGS "${_terreate_icu_include_dir}/unicode/uvernum.h"
+        _terreate_icu_part_lines REGEX "^#[ \t]*define[ \t]+U_ICU_VERSION_${_terreate_icu_part}_NUM[ \t]+[0-9]+")
+      if(_terreate_icu_part_lines MATCHES "U_ICU_VERSION_${_terreate_icu_part}_NUM[ \t]+([0-9]+)")
+        set(_terreate_icu_part_value "${CMAKE_MATCH_1}")
+      endif()
+    endif()
+    list(APPEND _terreate_icu_parts "${_terreate_icu_part_value}")
+  endforeach()
+  unset(_terreate_icu_part)
+  unset(_terreate_icu_part_value)
+  unset(_terreate_icu_part_lines)
+  if("" IN_LIST _terreate_icu_parts)
+    set(_terreate_icu_too_old TRUE)
+  else()
+    list(JOIN _terreate_icu_parts "." _terreate_icu_version)
+    if("${_terreate_icu_version}" VERSION_LESS "${TERREATE_MINIMUM_ICU_VERSION}")
+      set(_terreate_icu_too_old TRUE)
+    endif()
+  endif()
+  if(NOT _terreate_icu_too_old)
+    list(GET _terreate_icu_parts 0 TERREATE_BUILT_ICU_MAJOR)
+  endif()
+  unset(_terreate_icu_parts)
+endif()
+# On by default only when Asset is on and a sufficient ICU was found. Asking for it without Asset,
+# without ICU or with a too old one is a configure error below, never a silent downgrade.
+if(TERREATE_BUILD_ASSET AND NOT "${_terreate_icu_include_dir}" STREQUAL "" AND
+   NOT "${_terreate_icu_library}" STREQUAL "" AND NOT _terreate_icu_too_old)
+  set(_terreate_adapter_asset_icu_default ON)
+else()
+  set(_terreate_adapter_asset_icu_default OFF)
+  if(TERREATE_BUILD_ASSET AND _terreate_icu_too_old)
+    message(STATUS "AdapterAssetIcu is off by default: found ICU \"${_terreate_icu_version}\" is older than ${TERREATE_MINIMUM_ICU_VERSION} or has no readable version (see TERREATE_ICU_DIR)")
+  endif()
+endif()
+option(TERREATE_BUILD_ADAPTER_ASSET_ICU
+  "Build the optional Terreate ICU Adapter (UAX #14 line break opportunities for Asset's text layout contract)"
+  ${_terreate_adapter_asset_icu_default})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
 # are not installed. Asking for them without the
@@ -1656,6 +1757,46 @@ if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
     INTERFACE_INCLUDE_DIRECTORIES "${_terreate_harfbuzz_include_dir}")
 endif()
 
+if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+  if(NOT TERREATE_BUILD_ASSET)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=ON requires "
+      "TERREATE_BUILD_ASSET=ON (the Adapter fills Asset's BreakOpportunity list). "
+      "Enable it, or set TERREATE_BUILD_ADAPTER_ASSET_ICU=OFF")
+  endif()
+  if(NOT "${_terreate_icu_invalid_source}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=ON needs the root of an ICU installation "
+      "(include/unicode/ubrk.h), but ${_terreate_icu_invalid_source} "
+      "(${_terreate_icu_root}) does not contain it. Fix it, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=OFF")
+  endif()
+  if("${_terreate_icu_include_dir}" STREQUAL "" OR "${_terreate_icu_library}" STREQUAL "")
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=ON needs ICU (include/unicode/ubrk.h and the shared "
+      "library libicuuc; a static libicuuc.a alone is not accepted), which was not found "
+      "(include directory: '${_terreate_icu_include_dir}', library: "
+      "'${_terreate_icu_library}'). Install it (Debian: libicu-dev, which is older than the "
+      "minimum), set TERREATE_ICU_DIR (or the environment variable ICU_DIR) to its root, add its "
+      "prefix to CMAKE_PREFIX_PATH, or set TERREATE_BUILD_ADAPTER_ASSET_ICU=OFF")
+  endif()
+  if(_terreate_icu_too_old)
+    message(FATAL_ERROR
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=ON requires ICU "
+      "${TERREATE_MINIMUM_ICU_VERSION} or newer, but the headers in "
+      "${_terreate_icu_include_dir}/unicode have version '${_terreate_icu_version}' "
+      "(empty: no readable U_ICU_VERSION_MAJOR_NUM/MINOR_NUM): older releases are not supported. Point "
+      "TERREATE_ICU_DIR (or ICU_DIR) at a newer ICU, or set "
+      "TERREATE_BUILD_ADAPTER_ASSET_ICU=OFF")
+  endif()
+  message(STATUS "ICU: ${_terreate_icu_library} (headers ${_terreate_icu_include_dir}; ${_terreate_icu_version}, >= ${TERREATE_MINIMUM_ICU_VERSION})")
+  # The imported target the Adapter links PRIVATELY (see the HarfBuzz one above).
+  add_library(terreate_icu_backend SHARED IMPORTED GLOBAL)
+  set_target_properties(terreate_icu_backend PROPERTIES
+    IMPORTED_LOCATION "${_terreate_icu_library}"
+    INTERFACE_INCLUDE_DIRECTORIES "${_terreate_icu_include_dir}")
+endif()
+
 # Keep C++ policy on every component target, including when Terreate is added
 # as a subdirectory by a consumer.  The private compiler context is applied as
 # compile options rather than a link dependency, so it can never leak into an
@@ -1730,6 +1871,9 @@ if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
 endif()
 if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
   add_subdirectory(adapters/asset-harfbuzz)
+endif()
+if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+  add_subdirectory(adapters/asset-icu)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
@@ -3183,6 +3327,52 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     endif()
   endif()
 
+  # #561: the ICU Adapter, UAX #14 line break opportunities (with kinsoku) for Asset's
+  # BreakOpportunity list. CPU-only and deterministic; the test links the Adapter alone: ICU is a
+  # private backend. A second test feeds the opportunities to Asset's layoutLines.
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    add_executable(terreate_adapter_asset_icu_tests
+      tests/test_adapter_asset_icu.cpp)
+    target_link_libraries(terreate_adapter_asset_icu_tests PRIVATE
+      Terreate::AdapterAssetIcu)
+    terreate_configure_target(terreate_adapter_asset_icu_tests)
+    add_test(NAME adapter.asset_icu COMMAND terreate_adapter_asset_icu_tests)
+    set_tests_properties(adapter.asset_icu PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_icu: cpu=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu: (assertion=FAIL|.*BLOCKED)")
+
+    # The conformance test against the official LineBreakTest.txt. The file is NOT vendored: the
+    # Nix devShell provides it (unicode-character-database) and sets TERREATE_LINE_BREAK_TEST to its
+    # path, so the test runs in the gate; outside Nix the variable is unset and the test exits with
+    # 77 (CTest: skipped, never passed). A set variable with an unreadable file is a failure.
+    add_executable(terreate_adapter_asset_icu_conformance_tests
+      tests/test_adapter_asset_icu_conformance.cpp)
+    target_link_libraries(terreate_adapter_asset_icu_conformance_tests PRIVATE
+      Terreate::AdapterAssetIcu)
+    terreate_configure_target(terreate_adapter_asset_icu_conformance_tests)
+    add_test(NAME adapter.asset_icu.conformance
+      COMMAND terreate_adapter_asset_icu_conformance_tests)
+    set_tests_properties(adapter.asset_icu.conformance PROPERTIES
+      SKIP_RETURN_CODE 77
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: conformance=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: assertion=FAIL")
+  endif()
+
+  # #561: Japanese text with kinsoku from the ICU Adapter through layoutLines to placeLayout (CPU
+  # only, hand-built shaped text).
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU AND TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+    add_executable(terreate_integration_asset_icu_placed_layout_tests
+      tests/test_integration_asset_icu_placed_layout.cpp)
+    target_link_libraries(terreate_integration_asset_icu_placed_layout_tests PRIVATE
+      Terreate::AdapterAssetIcu Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_icu_placed_layout_tests)
+    add_test(NAME integration.asset_icu.placed_layout
+      COMMAND terreate_integration_asset_icu_placed_layout_tests)
+    set_tests_properties(integration.asset_icu.placed_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_icu\\.placed_layout: placed_layout=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_icu\\.placed_layout: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -3778,6 +3968,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_HARFBUZZ_DIR=${_terreate_harfbuzz_root}")
   endif()
+  # The same for ICU.
+  if(NOT "${_terreate_icu_root}" STREQUAL "" AND NOT "${_terreate_icu_library}" STREQUAL "")
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_ICU_DIR=${_terreate_icu_root}")
+  endif()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}
@@ -3944,6 +4139,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetHarfbuzzTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    export(TARGETS terreate_adapter_asset_icu
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateAdapterAssetIcuTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
 
   set(_terreate_build_config "${CMAKE_CURRENT_BINARY_DIR}/TerreateConfig.cmake")
   set(_terreate_install_config
@@ -4095,6 +4295,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
     install(EXPORT TerreateAdapterAssetHarfbuzzTargets
       FILE TerreateAdapterAssetHarfbuzzTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    install(EXPORT TerreateAdapterAssetIcuTargets
+      FILE TerreateAdapterAssetIcuTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

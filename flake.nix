@@ -116,6 +116,18 @@
             name = "harfbuzz-root";
             paths = [ pkgs.harfbuzz.dev pkgs.harfbuzz ];
           }}";
+          # The root of an ICU installation (the dev output with the headers, include/unicode, and
+          # the lib output with libicuuc.so and its data library are joined into one tree); read by
+          # the AdapterAssetIcu configure step. ICU (Unicode License v3) is a compiled shared
+          # library that is not bundled, so the installed package needs it again.
+          ICU_DIR = "${pkgs.symlinkJoin {
+            name = "icu-root";
+            paths = [ pkgs.icu.dev pkgs.icu ];
+          }}";
+          # The official UAX #14 test data (Unicode Character Database, the version of the pinned
+          # nixpkgs: the same Unicode release as ICU's); read by adapter.asset_icu.conformance, which
+          # is skipped when the variable is unset (outside Nix). The file is not vendored.
+          TERREATE_LINE_BREAK_TEST = "${pkgs.unicode-character-database}/share/unicode/auxiliary/LineBreakTest.txt";
 
           packages = with pkgs; [
             # Build and repository tooling.
@@ -180,6 +192,13 @@
             # HarfBuzz (MIT): the backend of the optional AdapterAssetHarfbuzz component (#301).
             harfbuzz
             harfbuzz.dev
+
+            # ICU (Unicode License v3): the backend of the optional AdapterAssetIcu component (#561).
+            icu
+            icu.dev
+
+            # Unicode Character Database: LineBreakTest.txt for the ICU Adapter's conformance test (#561).
+            unicode-character-database
 
             # GLFW/Vulkan window-system development headers and libraries.
             wayland

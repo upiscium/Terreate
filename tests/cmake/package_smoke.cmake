@@ -13,10 +13,10 @@ get_filename_component(_terreate_source_dir "${TERREATE_SOURCE_DIR}" ABSOLUTE)
 # The directories the build under test was configured with are passed as
 # TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR, TERREATE_TEST_STB_INCLUDE_DIR and
 # TERREATE_TEST_CGLTF_INCLUDE_DIR, TERREATE_TEST_DRACO_DIR, TERREATE_TEST_MESHOPT_DIR, TERREATE_TEST_BASISU_DIR,
-# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR, TERREATE_TEST_FREETYPE_DIR and TERREATE_TEST_HARFBUZZ_DIR. They may come from CMake
+# TERREATE_TEST_SPIRV_REFLECT_DIR, TERREATE_TEST_SPIRV_TOOLS_DIR and, when it was named rather than found by a search, TERREATE_TEST_SHADERC_DIR, TERREATE_TEST_FREETYPE_DIR, TERREATE_TEST_HARFBUZZ_DIR and TERREATE_TEST_ICU_DIR. They may come from CMake
 # cache variables (a build outside Nix, which has no devShell environment); the cases below
 # and their child configures read the environment variables VULKAN_HEADERS_INCLUDE,
-# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR, FREETYPE_DIR and HARFBUZZ_DIR, so publish each passed value there. Under Nix
+# STB_INCLUDE, CGLTF_INCLUDE, DRACO_DIR, MESHOPT_DIR, BASISU_DIR, SPIRV_REFLECT_DIR, SPIRV_TOOLS_DIR, SHADERC_DIR, FREETYPE_DIR, HARFBUZZ_DIR and ICU_DIR, so publish each passed value there. Under Nix
 # they are the values the devShell already set.
 foreach(_terreate_test_input IN ITEMS
     "VULKAN_HEADERS_INCLUDE;TERREATE_TEST_VULKAN_HEADERS_INCLUDE_DIR"
@@ -29,7 +29,8 @@ foreach(_terreate_test_input IN ITEMS
     "SPIRV_TOOLS_DIR;TERREATE_TEST_SPIRV_TOOLS_DIR"
     "SHADERC_DIR;TERREATE_TEST_SHADERC_DIR"
     "FREETYPE_DIR;TERREATE_TEST_FREETYPE_DIR"
-    "HARFBUZZ_DIR;TERREATE_TEST_HARFBUZZ_DIR")
+    "HARFBUZZ_DIR;TERREATE_TEST_HARFBUZZ_DIR"
+    "ICU_DIR;TERREATE_TEST_ICU_DIR")
   list(GET _terreate_test_input 0 _terreate_test_env)
   list(GET _terreate_test_input 1 _terreate_test_variable)
   if(DEFINED ${_terreate_test_variable} AND NOT "${${_terreate_test_variable}}" STREQUAL "")
@@ -105,7 +106,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/line_break)|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -265,6 +266,14 @@ function(terreate_package_configure_and_install name platform graphics)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF)
   endif()
+  # The ICU Adapter (#561) follows Asset too; ICU comes from the project devShell (ICU_DIR) or the
+  # standard search. It is a compiled shared library the installed package finds again, never
+  # installs and never names by a build path.
+  if(_asset)
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_ICU=ON)
+  else()
+    list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_ICU=OFF)
+  endif()
 
   execute_process(
     COMMAND ${_configure_command}
@@ -420,6 +429,9 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_harfbuzz/shaper.hpp")
       message(FATAL_ERROR "${name} install is missing the public HarfBuzz Adapter shaper header")
     endif()
+    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/line_break.hpp")
+      message(FATAL_ERROR "${name} install is missing the public ICU Adapter line break header")
+    endif()
   else()
     file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
     if(_asset_adapter_dirs)
@@ -492,6 +504,26 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_asset AND NOT _build_harfbuzz_paths)
     message(FATAL_ERROR "${name} fixture configure did not report the HarfBuzz it used")
   endif()
+  # ICU (#561) is a compiled library the Adapter links: its headers and libraries are not
+  # installed by Terreate, and no public header includes them. (The Adapter's own names contain
+  # `icu`, so the check is for ICU's file names and directories, not for the word.)
+  if(EXISTS "${_prefix}/include/unicode")
+    message(FATAL_ERROR "${name} install contains ICU headers")
+  endif()
+  file(GLOB_RECURSE _installed_icu_files "${_prefix}/*libicu*" "${_prefix}/*/unicode/ubrk.h"
+    "${_prefix}/*/unicode/uvernum.h" "${_prefix}/*/icu-config.cmake")
+  if(_installed_icu_files)
+    message(FATAL_ERROR "${name} install contains ICU files: ${_installed_icu_files}")
+  endif()
+  # The build's ICU (its library and its include directory), as the configure step printed them
+  # ("ICU: <library> (headers <dir>; ...)"), must appear in no package file below.
+  set(_build_icu_paths)
+  if(_configure_output MATCHES "ICU: ([^ \n]+) \\(headers ([^;\n]+);")
+    list(APPEND _build_icu_paths "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+  endif()
+  if(_asset AND NOT _build_icu_paths)
+    message(FATAL_ERROR "${name} fixture configure did not report the ICU it used")
+  endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
   # named by the package: no stb header in the install tree, and no package file that refers
   # to it (by header, by variable or by its Nix store path).
@@ -548,6 +580,9 @@ function(terreate_package_configure_and_install name platform graphics)
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"](hb\\.h|hb-[a-z0-9-]*\\.h|harfbuzz/)")
       message(FATAL_ERROR "${name} public header includes a HarfBuzz header: ${_installed_header}")
+    endif()
+    if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]unicode/")
+      message(FATAL_ERROR "${name} public header includes an ICU header: ${_installed_header}")
     endif()
     if("${_installed_header_contents}" MATCHES "#include[ \t]*[<\"]draco/")
       message(FATAL_ERROR "${name} public header includes a Draco header: ${_installed_header}")
@@ -639,6 +674,22 @@ function(terreate_package_configure_and_install name platform graphics)
     if("${_installed_cmake_contents}" MATCHES "libharfbuzz[a-z_0-9.-]*\\.(a|so)")
       message(FATAL_ERROR
         "${name} package file names a HarfBuzz library file: ${_installed_cmake_file}")
+    endif()
+    # ICU is found again by the consumer the same way: the package may name the imported target
+    # terreate_icu_backend, never the build's ICU paths (the root the test named, the
+    # library or the include directory the build used) nor an ICU library file.
+    foreach(_build_icu_path IN LISTS _build_icu_paths TERREATE_TEST_ICU_DIR)
+      if(NOT "${_build_icu_path}" STREQUAL "")
+        string(FIND "${_installed_cmake_contents}" "${_build_icu_path}" _icu_build_path)
+        if(NOT _icu_build_path EQUAL -1)
+          message(FATAL_ERROR
+            "${name} package file refers to the build's ICU (${_build_icu_path}): ${_installed_cmake_file}")
+        endif()
+      endif()
+    endforeach()
+    if("${_installed_cmake_contents}" MATCHES "libicu[a-z_0-9.-]*\\.(a|so)")
+      message(FATAL_ERROR
+        "${name} package file names an ICU library file: ${_installed_cmake_file}")
     endif()
   endforeach()
   if(graphics)
@@ -4104,6 +4155,50 @@ foreach(_harfbuzz_prefix_name IN ITEMS asset_only all_components)
     "package\\.adapter_asset_harfbuzz: harfbuzz=PASS")
 endforeach()
 
+# The installed ICU Adapter (#561): a consumer that links only the Adapter breaks a text into lines,
+# which needs the installed archive and ICU, which the consumer's configure finds again (the
+# environment variable ICU_DIR or the standard search); no consumer source includes an ICU header, and
+# none of ICU's names is visible.
+set(_icu_source [=[
+#include <terreate/adapter/asset_icu/line_break.hpp>
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#if defined(UBRK_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
+    defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
+#error "the Adapter's header must not expose ICU, Vulkan or GLFW"
+#endif
+
+// UBreakIterator is an ICU typedef: this fails to compile if the Adapter's headers declared it.
+struct UBreakIterator {};
+
+namespace icu = terreate::adapter::asset_icu;
+namespace asset = terreate::asset;
+
+int main() {
+  const auto language = asset::makeLanguageTag("ja", asset::defaultShapeLimits());
+  if (!language)
+    return 1;
+  const icu::LineBreakOptions options(*language, icu::LineBreakStrictness::strict,
+                                      asset::Utf8Policy::error);
+  std::vector<asset::BreakOpportunity> breaks;
+  // "ab cd": one opportunity, after the space (offset 3), hanging from byte 2.
+  if (!icu::lineBreakOpportunities("ab cd", options, asset::defaultShapeLimits(), breaks))
+    return 2;
+  if (breaks.size() != 1 || breaks[0].text_offset != 3 || breaks[0].hang_begin != 2)
+    return 3;
+  std::puts("package.adapter_asset_icu: icu=PASS");
+  return 0;
+}
+]=])
+foreach(_icu_prefix_name IN ITEMS asset_only all_components)
+  terreate_build_consumer(icu_${_icu_prefix_name}_runtime
+    "${${_icu_prefix_name}_PREFIX}" AdapterAssetIcu "${_icu_source}"
+    "package\\.adapter_asset_icu: icu=PASS")
+endforeach()
+
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
 set(_core_isolation_build
@@ -4362,7 +4457,10 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
                                 "graphics_only;AdapterAssetFreetype;ADAPTER_ASSET_FREETYPE"
                                 "core_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ"
                                 "platform_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ"
-                                "graphics_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ")
+                                "graphics_only;AdapterAssetHarfbuzz;ADAPTER_ASSET_HARFBUZZ"
+                                "core_only;AdapterAssetIcu;ADAPTER_ASSET_ICU"
+                                "platform_only;AdapterAssetIcu;ADAPTER_ASSET_ICU"
+                                "graphics_only;AdapterAssetIcu;ADAPTER_ASSET_ICU")
   list(GET _disabled_case 0 _disabled_prefix_name)
   list(GET _disabled_case 1 _disabled_component)
   list(GET _disabled_case 2 _disabled_option)
@@ -4420,7 +4518,7 @@ terreate_configure_consumer(source-independence "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics IntegrationAssetRendering IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz AdapterAssetIcu)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
                          Terreate::AdapterAssetImageStb)
@@ -6039,12 +6137,263 @@ if(NOT _harfbuzz_static_optional_result EQUAL 0)
     "an optional HarfBuzz Adapter with a static-only HarfBuzz failed configuration\n${_harfbuzz_static_optional_output}")
 endif()
 
+# 16. The ICU Adapter (#561) receives Asset (and Core through it) and ICU, which the package
+#     finds for this request only: no Vulkan, no GLFW, no Graphics, no Platform, no Integration, no
+#     other Adapter, and no ICU include directory, definition or option in its usage requirements.
+#     The consumer finds ICU in three ways: the root the build named (the cache variable
+#     TERREATE_ICU_DIR, when the test was given one or the environment names one), the environment
+#     variable only (as the devShell sets it), and the standard search alone (no root named at all,
+#     the root on CMAKE_PREFIX_PATH instead, like a distribution's libicu-dev).
+set(_icu_named_root "")
+if(DEFINED ENV{ICU_DIR} AND NOT "$ENV{ICU_DIR}" STREQUAL "")
+  set(_icu_named_root "$ENV{ICU_DIR}")
+endif()
+set(_icu_isolation_body [=[
+set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
+set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetIcu)
+foreach(_needed IN ITEMS Terreate::Core Terreate::Asset Terreate::AdapterAssetIcu
+                         terreate_icu_backend)
+  if(NOT TARGET ${_needed})
+    message(FATAL_ERROR "an ICU Adapter request did not import ${_needed}")
+  endif()
+endforeach()
+foreach(_unexpected IN ITEMS Terreate::Graphics Terreate::Platform
+                             Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
+                             Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                             Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                             Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                             Terreate::AdapterGraphicsShaderc terreate_shaderc_backend
+                             Terreate::AdapterAssetFreetype terreate_freetype_backend
+                             Terreate::AdapterAssetHarfbuzz terreate_harfbuzz_backend
+                             SPIRV-Tools-static draco::draco draco::draco_static
+                             meshoptimizer::meshoptimizer glfw Vulkan::Vulkan)
+  if(TARGET ${_unexpected})
+    message(FATAL_ERROR "an ICU Adapter request imported ${_unexpected}")
+  endif()
+endforeach()
+get_target_property(_links Terreate::AdapterAssetIcu INTERFACE_LINK_LIBRARIES)
+if(NOT "${_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_icu_backend>")
+  message(FATAL_ERROR "the ICU Adapter must link Asset and a link-only ICU: ${_links}")
+endif()
+get_target_property(_backend_includes terreate_icu_backend INTERFACE_INCLUDE_DIRECTORIES)
+foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+                           INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+  get_target_property(_value Terreate::AdapterAssetIcu ${_property})
+  if(_value AND NOT _value MATCHES "NOTFOUND")
+    foreach(_backend_include IN LISTS _backend_includes)
+      string(FIND "${_value}" "${_backend_include}" _position)
+      if(NOT _position EQUAL -1)
+        message(FATAL_ERROR "ICU leaked into the Adapter's ${_property}: ${_value}")
+      endif()
+    endforeach()
+  endif()
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp"
+  "#include <terreate/adapter/asset_icu/line_break.hpp>\nint main() { return terreate::adapter::asset_icu::backendVersion().empty() ? 1 : 0; }\n")
+add_executable(icu_isolation "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(icu_isolation PRIVATE Terreate::AdapterAssetIcu)
+set_target_properties(icu_isolation PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=])
+set(_icu_isolation_cases)
+foreach(_icu_isolation_prefix_name IN ITEMS asset_only all_components)
+  # Whatever the environment gives (the devShell's ICU_DIR, or nothing and a standard install).
+  list(APPEND _icu_isolation_cases "${_icu_isolation_prefix_name}|environment|")
+  if(NOT "${_icu_named_root}" STREQUAL "")
+    # The cache variable names the root (it beats the environment variable).
+    list(APPEND _icu_isolation_cases
+      "${_icu_isolation_prefix_name}|named|set(TERREATE_ICU_DIR \"${_icu_named_root}\" CACHE PATH \"\" FORCE)\n")
+    # No root named at all: the standard search, which finds the same installation through the prefix
+    # path. (The environment variable is removed for this configure only.)
+    list(APPEND _icu_isolation_cases
+      "${_icu_isolation_prefix_name}|search|list(APPEND CMAKE_PREFIX_PATH \"${_icu_named_root}\")\n")
+  endif()
+endforeach()
+foreach(_icu_isolation_case IN LISTS _icu_isolation_cases)
+  string(REPLACE "|" ";" _icu_isolation_fields "${_icu_isolation_case}")
+  list(GET _icu_isolation_fields 0 _icu_isolation_prefix_name)
+  list(GET _icu_isolation_fields 1 _icu_isolation_mode)
+  string(REGEX REPLACE "^[^|]*\\|[^|]*\\|" "" _icu_isolation_prelude "${_icu_isolation_case}")
+  if(_icu_isolation_mode STREQUAL "search")
+    unset(ENV{ICU_DIR})
+  endif()
+  terreate_configure_consumer("icu-isolation-${_icu_isolation_prefix_name}-${_icu_isolation_mode}"
+    "${${_icu_isolation_prefix_name}_PREFIX}"
+    "${_icu_isolation_prelude}${_icu_isolation_body}"
+    _icu_isolation_result _icu_isolation_output)
+  if(_icu_isolation_mode STREQUAL "search")
+    set(ENV{ICU_DIR} "${_icu_named_root}")
+  endif()
+  if(NOT _icu_isolation_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_icu_isolation_prefix_name} (${_icu_isolation_mode}) ICU Adapter consumer needed more than Asset and ICU\n"
+      "${_icu_isolation_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/icu-isolation-${_icu_isolation_prefix_name}-${_icu_isolation_mode}-build"
+    RESULT_VARIABLE _icu_isolation_build_result
+    OUTPUT_VARIABLE _icu_isolation_build_output
+    ERROR_VARIABLE _icu_isolation_build_error)
+  if(NOT _icu_isolation_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "${_icu_isolation_prefix_name} (${_icu_isolation_mode}) ICU Adapter consumer failed to build\n"
+      "${_icu_isolation_build_output}\n${_icu_isolation_build_error}")
+  endif()
+endforeach()
+# An Asset-only request works without ICU: the package never searches for it, so a root that holds
+# nothing is harmless, and neither the ICU target nor the Adapter appears. The same request with
+# ICU hidden from the environment finds the same.
+foreach(_icu_hidden IN ITEMS visible hidden)
+  if(_icu_hidden STREQUAL "hidden")
+    unset(ENV{ICU_DIR})
+  endif()
+  terreate_configure_consumer(no-icu-without-the-adapter-${_icu_hidden}
+    "${asset_only_PREFIX}" [=[
+set(TERREATE_ICU_DIR "${TERREATE_TEST_PREFIX}/no-such-icu" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset)
+if(NOT TARGET Terreate::Asset OR TARGET terreate_icu_backend OR
+   TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR "an Asset request reached ICU")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp" "int main() { return 0; }\n")
+add_executable(asset_only_consumer "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+target_link_libraries(asset_only_consumer PRIVATE Terreate::Asset)
+set_target_properties(asset_only_consumer PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+]=] _no_icu_result _no_icu_output)
+  if(_icu_hidden STREQUAL "hidden" AND NOT "${_icu_named_root}" STREQUAL "")
+    set(ENV{ICU_DIR} "${_icu_named_root}")
+  endif()
+  if(NOT _no_icu_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset request (ICU ${_icu_hidden}) reached ICU\n${_no_icu_output}")
+  endif()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build
+      "${_terreate_package_root}/external/no-icu-without-the-adapter-${_icu_hidden}-build"
+    RESULT_VARIABLE _no_icu_build_result
+    OUTPUT_VARIABLE _no_icu_build_output
+    ERROR_VARIABLE _no_icu_build_error)
+  if(NOT _no_icu_build_result EQUAL 0)
+    message(FATAL_ERROR
+      "an Asset-only consumer (ICU ${_icu_hidden}) failed to build\n"
+      "${_no_icu_build_output}\n${_no_icu_build_error}")
+  endif()
+endforeach()
+# A request for every component except the ICU Adapter never searches for ICU either.
+terreate_configure_consumer(no-icu-in-the-full-request "${all_components_PREFIX}" [=[
+set(TERREATE_ICU_DIR "${TERREATE_TEST_PREFIX}/no-such-icu" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core Asset Platform Graphics IntegrationPlatformGraphics
+                                          IntegrationAssetGraphics IntegrationAssetRendering AdapterAssetImageStb AdapterAssetGltfCgltf
+                                          AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc)
+if(TARGET terreate_icu_backend OR TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR "a request without the ICU Adapter reached ICU")
+endif()
+]=] _no_icu_full_result _no_icu_full_output)
+if(NOT _no_icu_full_result EQUAL 0)
+  message(FATAL_ERROR
+    "a request without the ICU Adapter reached ICU\n${_no_icu_full_output}")
+endif()
+# With ICU unfindable an optional ICU Adapter leaves Core usable, and a required one names
+# ICU in the failure.
+terreate_configure_consumer(icu-optional "${all_components_PREFIX}" [=[
+set(TERREATE_ICU_DIR "${TERREATE_TEST_PREFIX}/no-such-icu" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetIcu)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetIcu_FOUND OR TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR "an optional ICU Adapter without ICU changed Core resolution")
+endif()
+]=] _icu_optional_result _icu_optional_output)
+if(NOT _icu_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional ICU Adapter without ICU failed configuration\n${_icu_optional_output}")
+endif()
+terreate_configure_consumer(icu-required-missing "${all_components_PREFIX}" [=[
+set(TERREATE_ICU_DIR "${TERREATE_TEST_PREFIX}/no-such-icu" CACHE PATH "" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetIcu)
+]=] _icu_required_result _icu_required_output)
+if(_icu_required_result EQUAL 0)
+  message(FATAL_ERROR "a required ICU Adapter without ICU unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _icu_required_flat "${_icu_required_output}")
+if(NOT _icu_required_flat MATCHES "ICU .*was not found")
+  message(FATAL_ERROR
+    "the failure of a required ICU Adapter does not name ICU\n${_icu_required_output}")
+endif()
+
+# The installed config also rejects an ICU whose header says a release below the minimum, and a
+# tree that holds only a static archive. Tiny fake installations stand in for them: a required request
+# fails naming what is required (or what was not found), an optional one leaves Core usable.
+function(terreate_package_fake_icu root major minor library)
+  file(MAKE_DIRECTORY "${root}/include/unicode" "${root}/lib")
+  file(WRITE "${root}/include/unicode/ubrk.h" "// fake\n")
+  file(WRITE "${root}/include/unicode/uvernum.h"
+    "#define U_ICU_VERSION_MAJOR_NUM ${major}\n#define U_ICU_VERSION_MINOR_NUM ${minor}\n")
+  file(WRITE "${root}/lib/${library}" "fake\n")
+endfunction()
+set(_icu_old_dir "${_terreate_package_root}/fake-icu-old")
+terreate_package_fake_icu("${_icu_old_dir}" 78 2 libicuuc.so)
+set(_icu_static_dir "${_terreate_package_root}/fake-icu-static")
+terreate_package_fake_icu("${_icu_static_dir}" 78 4 libicuuc.a)
+terreate_configure_consumer(icu-old-required "${all_components_PREFIX}" "
+set(TERREATE_ICU_DIR \"${_icu_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetIcu)
+" _icu_old_required_result _icu_old_required_output)
+if(_icu_old_required_result EQUAL 0)
+  message(FATAL_ERROR "a required ICU Adapter with an old ICU unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _icu_old_required_flat "${_icu_old_required_output}")
+if(NOT _icu_old_required_flat MATCHES
+   "requires ICU 78\\.3 or newer .*older releases are not supported")
+  message(FATAL_ERROR
+    "the failure with an old ICU does not name what is required\n${_icu_old_required_output}")
+endif()
+terreate_configure_consumer(icu-old-optional "${all_components_PREFIX}" "
+set(TERREATE_ICU_DIR \"${_icu_old_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetIcu)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetIcu_FOUND OR TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR \"an optional ICU Adapter with an old ICU was accepted\")
+endif()
+" _icu_old_optional_result _icu_old_optional_output)
+if(NOT _icu_old_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional ICU Adapter with an old ICU failed configuration\n${_icu_old_optional_output}")
+endif()
+terreate_configure_consumer(icu-static-required "${all_components_PREFIX}" "
+set(TERREATE_ICU_DIR \"${_icu_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS AdapterAssetIcu)
+" _icu_static_required_result _icu_static_required_output)
+if(_icu_static_required_result EQUAL 0)
+  message(FATAL_ERROR "a required ICU Adapter with a static-only ICU unexpectedly configured")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _icu_static_required_flat "${_icu_static_required_output}")
+if(NOT _icu_static_required_flat MATCHES "ICU .*was not found")
+  message(FATAL_ERROR
+    "the failure with a static-only ICU does not say it was not found\n${_icu_static_required_output}")
+endif()
+terreate_configure_consumer(icu-static-optional "${all_components_PREFIX}" "
+set(TERREATE_ICU_DIR \"${_icu_static_dir}\" CACHE PATH \"\" FORCE)
+find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS AdapterAssetIcu)
+if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
+   Terreate_AdapterAssetIcu_FOUND OR TARGET Terreate::AdapterAssetIcu)
+  message(FATAL_ERROR \"an optional ICU Adapter with a static-only ICU was accepted\")
+endif()
+" _icu_static_optional_result _icu_static_optional_output)
+if(NOT _icu_static_optional_result EQUAL 0)
+  message(FATAL_ERROR
+    "an optional ICU Adapter with a static-only ICU failed configuration\n${_icu_static_optional_output}")
+endif()
+
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics IntegrationAssetRendering IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz AdapterAssetIcu)
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
@@ -6135,6 +6484,25 @@ get_target_property(_harfbuzz_links Terreate::AdapterAssetHarfbuzz INTERFACE_LIN
 if(NOT "${_harfbuzz_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
   message(FATAL_ERROR
     "the HarfBuzz Adapter must link Asset and a link-only HarfBuzz: ${_harfbuzz_links}")
+endif()
+# The same for ICU: only its Adapter links it, as a link-only requirement beside Asset, and no other
+# component or Adapter does.
+foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terreate::Graphics
+                         Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationRenderingGraphics
+                         Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
+                         Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
+                         Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
+                         Terreate::AdapterGraphicsShaderc Terreate::AdapterAssetFreetype
+                         Terreate::AdapterAssetHarfbuzz)
+  get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
+  if("${_links}" MATCHES "ICU|icu_backend|AdapterAssetIcu")
+    message(FATAL_ERROR "${_target} links ICU or the ICU Adapter: ${_links}")
+  endif()
+endforeach()
+get_target_property(_icu_links Terreate::AdapterAssetIcu INTERFACE_LINK_LIBRARIES)
+if(NOT "${_icu_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_icu_backend>")
+  message(FATAL_ERROR
+    "the ICU Adapter must link Asset and a link-only ICU: ${_icu_links}")
 endif()
 ]=] _no_link_adapter_result _no_link_adapter_output)
 if(NOT _no_link_adapter_result EQUAL 0)

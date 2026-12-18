@@ -3,8 +3,10 @@
 
 // #301 part 4: a MINIMAL, explicit line wrap and alignment helper over a ShapeResult. CPU-only,
 // deterministic, no hidden state, no third-party include, owning results. It is NOT a text layout
-// engine: no UAX #14 line breaking, no kinsoku, no hyphenation, no justification and no bidi
-// reordering (see "Text layout" in docs/architecture/asset.md). The UI layout of #299 may
+// engine: no UAX #14 line breaking in Asset itself (the optional ICU Adapter,
+// terreate/adapter/asset_icu/line_break.hpp, #561, makes the BreakOpportunity list with kinsoku),
+// no hyphenation, no justification and no bidi reordering (see "Text layout" in
+// docs/architecture/asset.md). The UI layout of #299 may
 // supersede it later.
 
 #include <cstdint>
@@ -31,9 +33,9 @@ enum class BreakKind : std::uint8_t {
 /// same offsets as ShapedGlyph::cluster.
 ///
 /// The break is BEFORE the character that starts at `text_offset`. A list of them is supplied by
-/// the CALLER (simpleBreakOpportunities makes a small one; a UAX #14 adapter may make a full
-/// one), sorted by `text_offset`, strictly increasing, every offset at least 1 and at most the end
-/// of the text of the last run.
+/// the CALLER (simpleBreakOpportunities makes a small one; the ICU Adapter's lineBreakOpportunities
+/// makes the full UAX #14 one, with kinsoku), sorted by `text_offset`, strictly increasing, every
+/// offset at least 1 and at most the end of the text of the last run.
 ///
 /// `hang_begin` names the HANGING characters of the line this break ends: the clusters whose text
 /// lies inside `[hang_begin, text_offset)` do not count toward the width of that line (trailing

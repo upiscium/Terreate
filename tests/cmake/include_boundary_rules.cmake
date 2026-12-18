@@ -27,6 +27,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   adapter/asset_basisu
   adapter/asset_freetype
   adapter/asset_harfbuzz
+  adapter/asset_icu
   adapter/graphics_spirv_reflect
   adapter/graphics_shaderc
   integration/platform_graphics
@@ -58,6 +59,7 @@ set(TERREATE_BOUNDARY_ALLOW_adapter_asset_meshopt asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_basisu asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_freetype asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_asset_harfbuzz asset core)
+set(TERREATE_BOUNDARY_ALLOW_adapter_asset_icu asset core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_spirv_reflect graphics core)
 set(TERREATE_BOUNDARY_ALLOW_adapter_graphics_shaderc graphics core)
 # An Integration depends only on the public APIs of the components it connects.
@@ -84,7 +86,7 @@ set(TERREATE_BOUNDARY_ALLOW_integration_rendering_graphics rendering graphics ge
 # Vulkan-Hpp and VMA are Graphics' stated public backend (the Graphics API exposes vk:: types
 # and a native escape hatch), so only Graphics' public headers carry them.
 set(TERREATE_BOUNDARY_THIRD_PARTY
-  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc freetype harfbuzz cgltf stb)
+  vulkan vma glfw draco meshopt basisu spirv_reflect spirv_tools shaderc freetype harfbuzz icu cgltf stb)
 
 set(TERREATE_BOUNDARY_TP_REGEX_vulkan "(^|/)vulkan/")
 set(TERREATE_BOUNDARY_TP_SRC_vulkan
@@ -147,6 +149,15 @@ set(TERREATE_BOUNDARY_TP_PUBLIC_freetype "")
 set(TERREATE_BOUNDARY_TP_REGEX_harfbuzz "(^|/)(hb\\.h$|hb-[a-z0-9-]*\\.h$|harfbuzz/)")
 set(TERREATE_BOUNDARY_TP_SRC_harfbuzz adapter/asset_harfbuzz)
 set(TERREATE_BOUNDARY_TP_PUBLIC_harfbuzz "")
+
+# ICU (#561) is the backend of the line breaking Adapter (and later the bidi stage, #560). Its
+# headers are included as `<unicode/ubrk.h>` (the include directory the build gives is the one
+# that holds the `unicode` directory). The regex needs the whole path segment `unicode/`, so the
+# repository's own `terreate/...` includes never match it. Only the Adapter's private
+# src/icu_backend.hpp includes ICU.
+set(TERREATE_BOUNDARY_TP_REGEX_icu "(^|/)unicode/")
+set(TERREATE_BOUNDARY_TP_SRC_icu adapter/asset_icu)
+set(TERREATE_BOUNDARY_TP_PUBLIC_icu "")
 
 set(TERREATE_BOUNDARY_TP_REGEX_cgltf"(^|/)cgltf\\.h$")
 set(TERREATE_BOUNDARY_TP_SRC_cgltf adapter/asset_gltf_cgltf)

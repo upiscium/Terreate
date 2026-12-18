@@ -28,6 +28,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # The static libfreetype.a in the same package is NOT accepted by the build (a shared library only).
 # HarfBuzz is NOT installed: the HarfBuzz shaping Adapter needs 13.2.1 or newer and Debian 13 ships 10.2.0, so
 # the Adapter is off by default in this image (supply a newer HarfBuzz with TERREATE_HARFBUZZ_DIR to build it).
+# ICU is NOT installed: the ICU line break Adapter needs 78.3 or newer (the release it was built and tested with)
+# and Debian 13's libicu-dev is 76.1 (below the minimum, not run), so the Adapter is off by default in this image
+# (supply an ICU >= 78.3 with TERREATE_ICU_DIR to build it).
 # Vulkan runtime for tests without a GPU: Mesa lavapipe (mesa-vulkan-drivers) and the
 # Khronos validation layer (vulkan-validationlayers); vulkan-tools gives vulkaninfo.
 # Window tests: xvfb + xauth (an X server in memory) and its Vulkan presentation path.
