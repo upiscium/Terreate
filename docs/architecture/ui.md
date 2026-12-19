@@ -631,7 +631,15 @@ result is exactly what they say.
 | 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | the PR of #590 |
 | Later | Accessibility (#359), per-node direction, per-node transform | not planned here |
 
+## Plan of #300
 
+| Part | Content | Status |
+| --- | --- | --- |
+| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | this PR |
+| 1b | The Platform-Ui Integration: raw Platform events to Ui input events, with the window-to-physical coordinate conversion | the stacked follow-up PR |
+| 2 | Scrolling: a `Scrolled` input event appended to `InputEvent`, a scroll offset per clipping node (a further array in `InteractionView`, additive) applied in hit testing; clamping and momentum stay with the application | planned, not in this PR |
+
+The types are laid out for part 2 to be additive: `InputEvent` and `UiError` only gain values at the end, `InteractionView` gains a trailing member, `InteractionState` gains members with defaults, and `InteractionEventKind` gains a kind at the end.
 
 ## What is not covered
 
