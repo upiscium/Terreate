@@ -34,6 +34,18 @@ public:
       return "there are more nodes than a 32-bit index can name";
     case UiError::value_overflow:
       return "a computed coordinate does not fit in a float";
+    case UiError::interaction_size_mismatch:
+      return "the node array, the layout results and the interaction flags differ in length";
+    case UiError::node_out_of_range:
+      return "a node index is outside the node array";
+    case UiError::invalid_event:
+      return "an input event or an interaction option is not valid";
+    case UiError::invalid_state:
+      return "the interaction state is inconsistent";
+    case UiError::non_finite_point:
+      return "a point is NaN or infinite";
+    case UiError::not_focusable:
+      return "the node is not focusable and enabled";
     }
     return "unknown ui error";
   }
