@@ -610,6 +610,7 @@ auto dump(std::span<const InteractionEvent> events) -> std::string {
       out += " button=";
       appendButton(out, event.button);
       appendPosition(out, event.position);
+      break;
     case Kind::focus_gained:
     case Kind::focus_lost:
       out += " reason=";
