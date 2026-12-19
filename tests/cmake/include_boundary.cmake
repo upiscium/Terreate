@@ -366,6 +366,7 @@ _terreate_case(clean ""
   "modules/graphics/src/instance.cpp" "#include \"instance_query.hpp\"\n#include <terreate/graphics/device.hpp>"
   "modules/platform/src/runtime.cpp" "#include <GLFW/glfw3.h>\n#include <terreate/platform/runtime.hpp>"
   "modules/rendering/src/view.cpp" "#include <terreate/core/result.hpp>\n#include <terreate/geometry/matrix.hpp>"
+  "modules/ui/src/layout.cpp" "#include <terreate/core/result.hpp>\n#include <terreate/ui/node.hpp>"
   "adapters/asset-draco/src/draco_backend.cpp" "#include <draco/mesh/mesh.h>\n#include <terreate/asset/image.hpp>"
   "adapters/graphics-spirv-reflect/src/reflect.cpp" "#include <spirv_reflect.h>\n#include <terreate/graphics/device.hpp>"
   "adapters/graphics-shaderc/src/compiler.cpp" "#include <shaderc/shaderc.hpp>\n#include <terreate/graphics/shader_compiler.hpp>"
@@ -398,6 +399,17 @@ _terreate_case(rendering_includes_asset
 _terreate_case(rendering_includes_vulkan
   "third-party: modules/rendering/src/v\\.cpp:1: component 'rendering' includes the vulkan header"
   "modules/rendering/src/v.cpp" "#include <vulkan/vulkan.hpp>")
+_terreate_case(ui_includes_asset
+  "dependency-direction: modules/ui/src/a\\.cpp:2: component 'ui' includes component 'asset'"
+  ${_fx_core} ${_fx_asset}
+  "modules/ui/src/a.cpp" "#include <terreate/core/result.hpp>\n#include <terreate/asset/text_shape.hpp>")
+_terreate_case(ui_includes_geometry
+  "dependency-direction: modules/ui/src/g\\.cpp:2: component 'ui' includes component 'geometry'"
+  ${_fx_core}
+  "modules/ui/src/g.cpp" "#include <terreate/core/result.hpp>\n#include <terreate/geometry/matrix.hpp>")
+_terreate_case(ui_includes_vulkan
+  "third-party: modules/ui/src/v\\.cpp:1: component 'ui' includes the vulkan header"
+  "modules/ui/src/v.cpp" "#include <vulkan/vulkan.hpp>")
 _terreate_case(graphics_includes_asset
   "dependency-direction: modules/graphics/include/terreate/graphics/x\\.hpp:1: component 'graphics' includes component 'asset'"
   ${_fx_core} ${_fx_asset}

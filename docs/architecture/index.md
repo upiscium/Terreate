@@ -29,7 +29,7 @@ target that gathers every optional dependency.
 | Category | Meaning | Today |
 | --- | --- | --- |
 | Core | The minimum contract every component needs: `Result`/`Error`, diagnostics, configuration pattern. Depends on nothing above it. | `Terreate::Core` |
-| Module | A domain capability. It need not be backend-neutral: Graphics states Vulkan as its backend. | `Terreate::Asset` (CPU-only), `Terreate::Geometry` (CPU-only), `Terreate::Rendering` (CPU-only, over Geometry), `Terreate::Platform` (GLFW), `Terreate::Graphics` (Vulkan) |
+| Module | A domain capability. It need not be backend-neutral: Graphics states Vulkan as its backend. | `Terreate::Asset` (CPU-only), `Terreate::Geometry` (CPU-only), `Terreate::Rendering` (CPU-only, over Geometry), `Terreate::Ui` (CPU-only, Core only), `Terreate::Platform` (GLFW), `Terreate::Graphics` (Vulkan) |
 | Adapter | Connects an external backend to an existing Module contract. A Module never depends on an Adapter. | `Terreate::AdapterAssetImageStb`, `Terreate::AdapterAssetGltfCgltf`, `Terreate::AdapterAssetDraco`, `Terreate::AdapterAssetMeshopt`, `Terreate::AdapterAssetBasisu` |
 | Integration | Optional glue that connects the public APIs of several components. | `Terreate::IntegrationPlatformGraphics`, `Terreate::IntegrationAssetGraphics`, `Terreate::IntegrationAssetRendering`, `Terreate::IntegrationRenderingGraphics` |
 | Extension | An optional abstraction or development utility on top of existing components. The lower Modules stay fully usable without it. | none yet |
@@ -64,7 +64,7 @@ naming the file, line and the components involved, when:
 
 - a component includes `<terreate/<component>/...>` of a component it may not depend on (the table
   of allowed dependencies is `tests/cmake/include_boundary_rules.cmake` and mirrors this page and
-  each component's `target_link_libraries`: for example Asset and Geometry include only Core (Geometry never Asset), Rendering only Geometry and Core, the Asset-Rendering Integration only Asset, Rendering, Geometry and Core, the Rendering-Graphics Integration only Rendering, Graphics, Geometry and Core, Graphics neither
+  each component's `target_link_libraries`: for example Asset, Geometry and Ui include only Core (neither ever Asset; Ui never Geometry), Rendering only Geometry and Core, the Asset-Rendering Integration only Asset, Rendering, Geometry and Core, the Rendering-Graphics Integration only Rendering, Graphics, Geometry and Core, Graphics neither
   Asset nor Platform, an Adapter only its Module and Core, never another Adapter), or of an unknown
   component;
 - a file includes a `src/` path, a relative path that leaves its component directory, a bare
@@ -99,7 +99,7 @@ The API reference is generated from the `include/` trees only.
 
 ## Build, package and options
 
-- Targets are per component: `Terreate::Core`, `Terreate::Asset`, `Terreate::Geometry`, `Terreate::Rendering`, `Terreate::Platform`,
+- Targets are per component: `Terreate::Core`, `Terreate::Asset`, `Terreate::Geometry`, `Terreate::Rendering`, `Terreate::Ui`, `Terreate::Platform`,
   `Terreate::Graphics`, `Terreate::IntegrationPlatformGraphics`,
   `Terreate::IntegrationAssetGraphics`, `Terreate::IntegrationAssetRendering`, `Terreate::IntegrationRenderingGraphics`, `Terreate::AdapterAssetImageStb`,
   `Terreate::AdapterAssetGltfCgltf`, `Terreate::AdapterAssetDraco`, `Terreate::AdapterAssetMeshopt`, `Terreate::AdapterAssetBasisu`. A consumer writes
@@ -119,7 +119,7 @@ The API reference is generated from the `include/` trees only.
 
 ## Component contracts
 
-The pages below fix the contract of each part that exists. The CPU-only Rendering Module (#286: Transform, view and projection builders, the camera View; conventions refer to Geometry) is in [Rendering](rendering.md), and the CPU-only bridge from Asset node transforms and lights to it (#286 part 3) in [Asset-Rendering Integration](asset_rendering.md); drawing a mesh with Rendering values through Graphics, instanced draws and the CPU draw-order helpers (#287 parts 1 and 2) are in [Rendering-Graphics Integration](rendering_graphics.md) and [Rendering](rendering.md). The CPU-only Geometry Module (#326: bounds, culling and picking math; value types, conventions and numerics) is in [Geometry](geometry.md). The Asset-Graphics Integration's contract is in
+The pages below fix the contract of each part that exists. The CPU-only Ui Module (#299: the layout tree, anchors, absolute placement, the stack, direction, content scale and snapping, clip metadata and the measure callback; depends on Core only) is in [Ui](ui.md). The CPU-only Rendering Module (#286: Transform, view and projection builders, the camera View; conventions refer to Geometry) is in [Rendering](rendering.md), and the CPU-only bridge from Asset node transforms and lights to it (#286 part 3) in [Asset-Rendering Integration](asset_rendering.md); drawing a mesh with Rendering values through Graphics, instanced draws and the CPU draw-order helpers (#287 parts 1 and 2) are in [Rendering-Graphics Integration](rendering_graphics.md) and [Rendering](rendering.md). The CPU-only Geometry Module (#326: bounds, culling and picking math; value types, conventions and numerics) is in [Geometry](geometry.md). The Asset-Graphics Integration's contract is in
 [Asset-Graphics Integration](asset_graphics.md) and the stb_image Adapter's in
 [stb_image Adapter](asset_image_stb.md), the cgltf Adapter's in
 [cgltf Adapter](asset_gltf_cgltf.md), the Draco Adapter's in

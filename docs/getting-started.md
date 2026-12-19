@@ -57,7 +57,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, IntegrationRenderingGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Ui, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, IntegrationRenderingGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
