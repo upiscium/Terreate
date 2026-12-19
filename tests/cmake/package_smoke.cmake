@@ -106,7 +106,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_bidi|text_bidi_layout|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|ui/(ui_error|types|node|layout)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/(line_break|bidi))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|asset_ui/(asset_ui_error|text_measure)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_bidi|text_bidi_layout|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|ui/(ui_error|types|node|layout|input|interaction)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/(line_break|bidi))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|asset_ui/(asset_ui_error|text_measure)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -354,7 +354,7 @@ function(terreate_package_configure_and_install name platform graphics)
     message(FATAL_ERROR "${name} install has Rendering headers although Rendering is not built")
   endif()
   if(_ui)
-    foreach(_ui_header IN ITEMS ui_error types node layout)
+    foreach(_ui_header IN ITEMS ui_error types node layout input interaction)
       if(NOT EXISTS "${_prefix}/include/terreate/ui/${_ui_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Ui ${_ui_header} header")
       endif()
@@ -2935,6 +2935,8 @@ terreate_build_consumer(rendering_only_runtime "${rendering_only_PREFIX}" Render
 # symbols (a stack with a measured label).
 terreate_package_configure_and_install(ui_only OFF OFF OFF OFF OFF ON)
 set(_ui_source [=[
+#include <terreate/ui/input.hpp>
+#include <terreate/ui/interaction.hpp>
 #include <terreate/ui/layout.hpp>
 #include <terreate/ui/node.hpp>
 #include <terreate/ui/types.hpp>
@@ -2943,6 +2945,7 @@ set(_ui_source [=[
 #include <cstdio>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
 #error "Ui must not expose Vulkan or GLFW"
@@ -2977,6 +2980,35 @@ int main() {
   const auto cycle = ui::layout(broken, {{1.0F, 1.0F}, ui::Direction::ltr, 1.0F, ui::SnapPolicy::none}, {});
   if (cycle || cycle.error().code() != ui::make_error_code(ui::UiError::invalid_parent)) return 5;
   if (std::string(ui::ui_error_category().name()) != "terreate.ui") return 6;
+  // Interaction (#300): the installed hit test and state machine, no window, no Platform.
+  {
+    std::vector<ui::Node> tree = {root, ui::makeAbsolute(0, ui::HorizontalMode::physical, {10, 10}, {40, 20})};
+    tree[0].container = ui::Container::none;
+    const auto laid_tree = ui::layout(tree, {{100.0F, 100.0F}, ui::Direction::ltr, 1.0F, ui::SnapPolicy::none}, {});
+    if (!laid_tree) return 7;
+    const std::vector<ui::NodeInteraction> flags = {ui::inert_node, ui::focusable_node};
+    const ui::InteractionView view{tree, *laid_tree, flags};
+    const auto hit = ui::hitTest(*laid_tree, flags, {20.5F, 15.5F});
+    if (!hit || hit->target != 1 || ui::hitTest(*laid_tree, flags, {50.0F, 15.5F})->node != ui::no_node) return 8;
+    ui::InteractionState state;
+    std::vector<ui::InteractionEvent> events;
+    const ui::InteractionOptions options{ui::CapturePolicy::automatic_while_pressed,
+                                         ui::FocusOnPress::primary_press, ui::TabWrap::wrap};
+    const ui::InputEvent script[] = {
+        ui::PointerMoved{{20.5F, 15.5F}},
+        ui::ButtonPressed{ui::primary_button, {false, false, false, false}},
+        ui::ButtonReleased{ui::primary_button, {false, false, false, false}},
+        ui::TextInput{U'a'}};
+    for (const ui::InputEvent &event : script) {
+      if (!ui::processEvent(state, view, options, event, events)) return 9;
+    }
+    // hover_enter, pointer_down, capture_began, focus_gained, pointer_up, click, capture_ended, text_forwarded
+    if (events.size() != 8 || events[5].kind != ui::InteractionEventKind::click || state.focused != 1) return 10;
+    const auto refused = ui::processEvent(state, view, ui::InteractionOptions{}, script[0], events);
+    if (refused || events.size() != 8) return 11;
+    if (!ui::revalidate(state, view, events) || events.size() != 8) return 12;
+    if (ui::dump(events).empty()) return 13;
+  }
   std::puts("package.ui: layout=PASS");
   return 0;
 }

@@ -1,4 +1,4 @@
-# Ui: layout tree and positioning contract (#299)
+# Ui: layout tree, positioning and interaction contract (#299, #300)
 
 `Terreate::Ui` (`terreate::ui`) is a CPU-only Module that computes where the rectangles of a user interface go. The
 application owns an array of `Node` values; `layout` is a pure function from that array, a few required options and
@@ -16,7 +16,9 @@ the measure callback is the separate Asset-Ui Integration (#590, see "The Asset 
 | Non-goal | Where it belongs instead |
 | --- | --- |
 | Drawing: rectangles, text, images, any GPU object | Graphics and an Integration. Ui produces numbers; a renderer reads them. |
-| Hit testing, focus, pointer routing, scrolling | #300. The results already carry what hit testing needs (the rectangle and the effective clip), see "Clip metadata". |
+| Scrolling | #300 part 2 (planned, see "Plan of #300"). |
+| Reading raw Platform events | The Platform-Ui Integration (a separate Integration, the stacked follow-up of this PR). Ui defines its own input events and includes no Platform header. |
+| What a focused node or a clicked node DOES | The application. Ui delivers events to node indices and infers no widget meaning. |
 | Accessibility | #359. |
 | A widget set, themes, events, an application state machine, navigation | The application. A node is a rectangle with placement rules, not a widget. |
 | Flexbox (wrap, shrink, basis), grid, a constraint solver | Not provided. The model is anchors plus offsets and a minimal stack with growth by weight. |
@@ -290,7 +292,7 @@ itself is clipped only by its ancestors, not by its own flag. Every result carri
 
 `visible` is true when the node's rectangle has a positive area and is not `empty`-clipped and, when `clipped`, its
 intersection with the clip has a positive area. A node outside its parent's clip is therefore hidden while its own
-children (which inherit the same clip) are hidden too. Hit testing (#300) can use `rect` intersected with `clip`
+children (which inherit the same clip) are hidden too. Hit testing (see "Interaction") uses `rect` intersected with `clip`
 directly; the rectangle itself is never cut.
 
 ## Content-sized nodes: the measure callback
@@ -375,6 +377,189 @@ ui layout: 3 nodes
   thread; the test pins a golden hash of the bits of a fixed 13-node tree in three configurations
   (`ui.scale`: left-to-right at 1.5 snapped, right-to-left at 1.5 snapped, right-to-left at 2 unsnapped).
 
+## Interaction (#300 part 1)
+
+Interaction is hit testing, pointer hover, press, click and capture, keyboard focus, Tab navigation and the forwarding of
+keys and text, all as PURE functions over values the application owns. It is in the same module (`Terreate::Ui`, headers
+`input.hpp` and `interaction.hpp`), still depends on Core only, and is testable with no window, no GPU and no rendering.
+Scrolling is the second part of #300 (see "Plan of #300"). Ui does not infer what a node MEANS: a node is a rectangle with
+flags, an event goes to a node index, and what a button or a text field does with it is the application's.
+
+```cpp
+InteractionState state;                    // the application owns it: one per input context (a window)
+std::vector<InteractionEvent> out;         // the application owns it and clears it when it wants
+InteractionView view{nodes, results, flags}; // the node array, layout(...) results, one NodeInteraction per node
+auto ok = processEvent(state, view, options, PointerMoved{{x_px, y_px}}, out);
+// ... then read `out` and `state`
+```
+
+### Input events
+
+Ui defines its OWN small input vocabulary (`InputEvent`, a `std::variant`); it knows nothing of GLFW, Platform or a
+device module. Positions are PHYSICAL PIXELS in root space, the space of the layout results (see "Units and DPI"). The
+conversion from raw Platform events is the Platform-Ui Integration (a separate Integration, the stacked follow-up of this PR).
+
+| Event | Meaning |
+| --- | --- |
+| `PointerMoved{position}` | The pointer is at `position`. |
+| `PointerEntered` | The pointer entered the window. It carries no position, so Ui ignores it (hover begins with the next `PointerMoved`); it exists so that an Integration does not have to drop it. |
+| `PointerLeft` | The pointer left the window: the hover ends, a pressed button is cancelled, the pointer becomes unknown. |
+| `ButtonPressed{button, modifiers}`, `ButtonReleased{...}` | A button changed at the LAST KNOWN pointer position. `Button` is `{primary, secondary, tertiary, other + index}`; the index is 0 unless `other`, so two buttons are equal exactly when `==`. |
+| `KeyEvent{key, action, modifiers, key_code, scancode, raw_modifiers}` | `key` is the one thing Ui interprets: `UiKey::tab` (navigation). Everything else is `UiKey::other`; `key_code`, `scancode` and `raw_modifiers` are opaque plain integers that go to the focused node's owner unchanged (they are NOT a copy of GLFW's key enumeration). |
+| `TextInput{code_point}` | One Unicode scalar value, to the focused node. |
+| `WindowFocusChanged{focused}` | Losing the window focus cancels a pressed button. |
+
+A scroll/wheel event will be APPENDED to the `InputEvent` list by part 2.
+
+### Units and DPI
+
+All Ui coordinates are physical pixels. Hit testing takes physical pixel points; Ui never multiplies by a content scale.
+`point` and rectangles use the convention of `ui.md` ("Conventions") and Geometry's `ScreenPoint`: integer coordinates are
+pixel CORNERS and the centre of the pixel in column `i`, row `j` is `(i + 0.5, j + 0.5)`. A source that reports window
+(screen) coordinates, as GLFW does, must convert them first; the Platform-Ui Integration does and documents how (see its page when it lands).
+
+### Node flags
+
+The application keeps one `NodeInteraction` per node in a SEPARATE array of the node count (the layout node array is not
+changed) and passes the node array (read only for `parent`), the layout results and the flags together as an
+`InteractionView`; the three must have the same length (`interaction_size_mismatch`).
+
+| Flag | Meaning |
+| --- | --- |
+| `hit_testable` | The node can be the target of a pointer hit: hover, press, click. |
+| `blocks_input` | A hit inside the node's visible area is swallowed even if the node is not `hit_testable`: nodes below get none (a scrim, a modal backdrop). Redundant on a hit-testable node. |
+| `focusable` | The node can take the keyboard focus. |
+| `enabled` | `false`: the node still SWALLOWS hits as the two flags above say, but it is never a target, gets no hover/press/click/focus event, is skipped by Tab and receives no forwarded key or text. Not inherited: a disabled parent does not disable its children; the application sets each flag. |
+
+The smallest honest meaning of "disabled": it takes part in the geometry of blocking (a disabled button on top does not let a
+click fall through to what is under it) and in nothing else. A node that is disabled and neither `hit_testable` nor
+`blocks_input` is simply transparent. `inert_node`, `pointer_node` and `focusable_node` are ready-made values.
+
+### Hit order and the visible area
+
+`hitTest(layout, flags, point)` returns `HitResult{node, target}`:
+
+- ORDER IS ARRAY ORDER: a LATER node is ABOVE an earlier one. So a child is above its parent and a later sibling above an
+  earlier sibling. This is the array, not the tree: a child that comes late in the array is above a sibling of its
+  parent that comes earlier. An application that draws in pre-order and wants hit order to match keeps the children of a
+  node contiguous.
+- The visible area of a node is `rect` intersected with `clip` (`rect` alone when `unclipped`; nothing when `empty`).
+  Rectangles are HALF-OPEN, `[min, max)` on both axes: a point on the shared edge of two neighbours belongs to the one
+  on the max side, and the max edge itself is outside.
+- The winner is the topmost node among those that are `hit_testable` or `blocks_input` and whose visible area contains the
+  point. `node` is the winner (or `no_node`); `target` is the winner when it is `hit_testable` and `enabled`, else `no_node`
+  (swallowed by a disabled node or a pure blocker).
+- Events go to `target` only. There is no bubbling; `focus on press` is the one place where an ancestor is looked at.
+- Complexity: a linear backward scan that stops at the first hit, O(n) per call, no allocation, no acceleration
+  structure. `processEvent` additionally validates the view in O(n) and, for Tab, builds the pre-order in O(n).
+
+### The state
+
+`InteractionState` is a plain value the application owns and passes to every call; the default value is the valid initial
+state. Indices are positions in the node array; `no_node` is "none".
+
+| Member | Meaning |
+| --- | --- |
+| `hovered` | The node under the pointer (the hit TARGET). |
+| `pressed`, `pressed_button` | The node and button of the ACTIVE press. At most ONE press is active: a second button pressed meanwhile, and its release, are ignored (no chords in this part). |
+| `captured` | `pressed` while the press is active under `CapturePolicy::automatic_while_pressed`, else none. |
+| `focused` | The node with the keyboard focus. The application owns it and may set it with `setFocus`. |
+| `pointer`, `pointer_known` | The last pointer position; unknown until the first `PointerMoved` and after `PointerLeft`. |
+
+The state is validated before every call: indices are `no_node` or below the node count (`node_out_of_range`), a pressed
+node has a valid button and a known pointer, a captured node is the pressed one (`invalid_state`).
+
+### Options
+
+`InteractionOptions` has three REQUIRED members; 0 is invalid (`invalid_event`), there are no defaults.
+
+| Member | Values |
+| --- | --- |
+| `capture` | `none`: the release goes to what is under the pointer. `automatic_while_pressed`: a press captures the pointer for the pressed node; the release always ends on it. |
+| `focus_on_press` | `never`, or `primary_press`: a primary press focuses the nearest focusable and enabled ancestor-or-self of the target (nested focusable nodes: the innermost wins); a primary press on nothing, or on a node without such an ancestor, CLEARS the focus. A press swallowed by a disabled node or a blocker leaves the focus alone. Other buttons never change the focus. |
+| `tab_wrap` | `wrap`: Tab at the last focusable node goes to the first (Shift+Tab the reverse). `stop`: the focus stays at the ends. |
+
+### Output events
+
+`processEvent` APPENDS to a caller-provided `std::vector<InteractionEvent>`; it never reads, clears or reorders it. An event
+is a flat value with a `kind`, the target `node` and the members that kind reads.
+
+| Kind | Delivered to | When |
+| --- | --- | --- |
+| `hover_enter`, `hover_leave` | the target | The node under the pointer changed (leave before enter). Also after a relayout (see `revalidate`). |
+| `pointer_down` | the target | A press on a target. |
+| `pointer_moved` | the pressed node | The pointer moved while a button is down (a drag). Plain hover moves produce only hover events. |
+| `capture_began` | the pressed node | After `pointer_down`, when the policy captures. |
+| `pointer_up` | with capture: the captured node; without: the node under the pointer, if any | The active button was released. |
+| `click` | the pressed node | The active button was released while the pointer is over the pressed node (the node under the pointer at the release is the one pressed; with capture, outside means no click though `pointer_up` still arrives). |
+| `cancelled` | the pressed node | The press ended without a `pointer_up` on it: the pointer left the window (`pointer_left`), the window lost focus (`window_focus_lost`), the button was released elsewhere without capture (`released_elsewhere`), the node was disabled or removed (`invalidated`). |
+| `capture_ended` | the captured node | After `pointer_up`/`click` or `cancelled`. |
+| `focus_lost`, `focus_gained` | the nodes | Focus changed, with a `FocusReason`: `pointer`, `navigation_next`, `navigation_previous`, `programmatic`, `invalidated`. `focus_lost` comes first. |
+| `key_forwarded` | the focused node | Any key other than Tab, with its opaque values; also release and repeat. Only when a node is focused and enabled. |
+| `text_forwarded` | the focused node | A code point, under the same rule. |
+
+Every `pointer_down` of a node is later followed by exactly one `pointer_up` or `cancelled` of the same node (the one exception: `revalidate` drops a press whose node no longer exists, with no event, as for any vanished node; the press is
+paired), and every `capture_began` by one `capture_ended`. Sequences of one input, in order:
+
+- press: (hover change), `pointer_down`, `capture_began`, (`focus_lost`, `focus_gained` with `pointer`);
+- release: (hover change), then with capture `pointer_up`, (`click`), `capture_ended`; without capture (`cancelled
+  released_elsewhere` when the pointer is not over the pressed node), (`pointer_up` on the node under the pointer), (`click`);
+- leave: `hover_leave`, `cancelled`, (`capture_ended`).
+
+A press and a release first bring the hover to what is under the LAST KNOWN pointer position in the CURRENT layout, so a node
+that moved under a still pointer is the one pressed. A press or release while the pointer is unknown is ignored. A press
+that hits nothing, a disabled node or a blocker emits nothing and starts no press (apart from the focus rule above).
+
+### Focus
+
+The owner of the keyboard focus is `InteractionState::focused`, a value the application owns. Focus changes by a press
+(`FocusOnPress`), by Tab and Shift+Tab (`processEvent` with `UiKey::tab`, a press or a repeat; the release is consumed
+and Tab is never forwarded), by `setFocus` (the application) and is dropped by `revalidate`.
+
+- `setFocus(state, view, node, reason, out)`: node must be focusable and enabled (`not_focusable`) or `no_node` (clear). The
+  same node emits nothing.
+- `focusNext` / `focusPrevious` (`view`, `TabWrap`): the same step Tab takes.
+- FOCUS ORDER: depth-first PRE-ORDER of the tree, children of a node in array order, computed from the parent array in O(n).
+  That is NOT array order when the children of a node are not contiguous: with the array `[0 root, 1 A, 2 B, 3 child of
+  A, 4 child of B, 5 child of A]` the order is `0 1 3 5 2 4`, and Tab visits `1 3 5 2 4`. `focusOrder(view)` returns the
+  focusable and enabled nodes in that order. Geometry, visibility and clipping are NOT consulted: a node the application
+  does not want reachable is not marked `focusable`.
+- From no focus, Tab goes to the first and Shift+Tab to the last. From a node that is no longer focusable (the application
+  has not called `revalidate` yet), Tab continues from that node's position in the order.
+- A node that is focused but disabled receives no forwarded key or text until the application calls `revalidate`.
+- Losing the window focus (`WindowFocusChanged{false}`) cancels a press but KEEPS `focused`: which node has the keyboard
+  focus is the application's state, the window focus only decides whether keys arrive.
+
+### Capture
+
+With `CapturePolicy::automatic_while_pressed` the press captures the pointer for the pressed node, from `capture_began` to
+`capture_ended`. Its lifetime is exactly the press: it ends at the release (`pointer_up` still goes to the captured node,
+wherever the pointer is; `click` only if the pointer is over it), at a cancel, or at a `revalidate` that invalidates the
+node. Capture routes the RELEASE; hover keeps following the real hit target, and `pointer_moved` goes to the pressed node
+with or without capture. A pointer that LEAVES THE WINDOW cancels the press even with capture (a decision to be reviewed:
+platforms that keep delivering events during a grab could instead keep the capture alive).
+
+### `revalidate`
+
+After the application relayouts or changes flags it calls `revalidate(state, view, out)` BEFORE the next `processEvent` (a
+state with an index at or beyond the node count is `node_out_of_range` there). In this order: indices at or beyond the node
+count are dropped silently (a vanished node gets no event); a press whose node is no longer `hit_testable` and `enabled` is
+cancelled (`invalidated`, then `capture_ended`); hover is recomputed at the last pointer position; focus is dropped
+(`focus_lost`, `invalidated`) when the focused node is no longer focusable and enabled. Node identity is the index: when
+nodes are inserted or removed in the middle the application remaps or resets the state itself (`InteractionState{}`).
+
+### Errors, strong guarantee, execution
+
+New `UiError` values 13 to 18 are appended (see "Errors and diagnostics"). A view or state that is not valid is refused before anything is
+written; the errors of the node array that apply to a view (`empty_tree`, `invalid_parent`, `too_many_nodes`) are reported as they are.
+
+`processEvent`, `setFocus`, `focusNext`, `focusPrevious` and `revalidate` have the STRONG GUARANTEE: they work on a copy of the
+state and a local event list and commit both at the end (the output storage is reserved before anything is appended), so
+a failure (an error or an allocation failure) leaves the state and the output as they were; nothing partial is ever
+written. There is no callback, no global state and no thread: the application decides when and on which thread to call, and
+what to do with the events. Two states never interact; calls on different states and the same read-only arrays may run on
+different threads, and the arrays must not be modified by another thread meanwhile.
+
 ## Errors and diagnostics
 
 `UiError : std::uint8_t`, category name `terreate.ui` (`ui_error_category()`, `make_error_code(UiError)`; `UiError`
@@ -396,6 +581,12 @@ error carries the operation as context and a detail text that names the node (`n
 | `invalid_result` | 10 | `validate` of a result array found an inconsistency. |
 | `too_many_nodes` | 11 | More nodes than a 32-bit index can name. |
 | `value_overflow` | 12 | A computed coordinate does not fit in a `float`, or a snapped edge is outside +-2^24. |
+| `interaction_size_mismatch` | 13 | (#300) The node array, the layout results and the interaction flags differ in length. |
+| `node_out_of_range` | 14 | (#300) A node index in a state or an argument is neither `no_node` nor below the node count. |
+| `invalid_event` | 15 | (#300) An enumeration of an input event, an interaction option or a focus reason is 0 or not named, a `Button` of a kind other than `other` has an index, or a code point is not a Unicode scalar value. |
+| `invalid_state` | 16 | (#300) An `InteractionState` is inconsistent (a press without a valid button or a known pointer, a captured node that is not the pressed one, a hovered node without a known pointer, a non-finite pointer). |
+| `non_finite_point` | 17 | (#300) A pointer position or a hit-test point is NaN or infinite. |
+| `not_focusable` | 18 | (#300) `setFocus` named a node that is not focusable and enabled. |
 
 The error of a measure callback keeps its own code and category.
 
@@ -426,8 +617,8 @@ result is exactly what they say.
 ## Relations to other work
 
 - #248 (parent): the UI area. #249: rendering of what Ui lays out is a Graphics concern.
-- #300: hit testing and focus will read `rect`, `clip` and `clip_state` and need nothing else from Ui; scrolling will be an
-  offset on a clipping node, added there.
+- #300: part 1 (hit testing, hover, press, click, capture, focus, Tab, key and text forwarding; see "Interaction") reads `rect`,
+  `clip` and `clip_state` and nothing else from the layout; scrolling (part 2) will add a scroll offset on a clipping node.
 - #359: accessibility will need the same tree and rectangles; it adds no layout input.
 - #301 and #560: Asset's text shaping and bidi layout are the measure callback, through the [Asset-Ui Integration](asset_ui.md) (#590).
 - Geometry: Ui does not depend on it. `Viewport` and `ScreenPoint` share the screen conventions above.
@@ -438,13 +629,23 @@ result is exactly what they say.
 | --- | --- | --- |
 | 1 | The Ui module: node array, anchors, absolute and stack placement, minimum and maximum, direction, content scale and edge snapping, clip metadata, measure callback, result snapshot, validation, dump, tests, docs (this page) | this PR |
 | 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | the PR of #590 |
-| Later | Scroll offsets and hit testing (#300), accessibility (#359), per-node direction, per-node transform | not planned here |
+| Later | Accessibility (#359), per-node direction, per-node transform | not planned here |
+
+## Plan of #300
+
+| Part | Content | Status |
+| --- | --- | --- |
+| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | this PR |
+| 1b | The Platform-Ui Integration: raw Platform events to Ui input events, with the window-to-physical coordinate conversion | the stacked follow-up PR |
+| 2 | Scrolling: a `Scrolled` input event appended to `InputEvent`, a scroll offset per clipping node (a further array in `InteractionView`, additive) applied in hit testing; clamping and momentum stay with the application | planned, not in this PR |
+
+The types are laid out for part 2 to be additive: `InputEvent` and `UiError` only gain values at the end, `InteractionView` gains a trailing member, `InteractionState` gains members with defaults, and `InteractionEventKind` gains a kind at the end.
 
 ## What is not covered
 
 Wrapping, shrinking and a flex basis; a grid; anchored/absolute children inside a stack's padding; per-child margins in a
 stack (use the stack's padding and spacing, or nest a node); more than one root; a per-node direction; a transform other
-than a translation; scrolling; hit testing; any drawing; the Asset bridge (it is the Asset-Ui Integration, not Ui); a node that is "hidden" by the application (the
+than a translation; scrolling (#300 part 2); chords of several pointer buttons; multi-touch; any drawing; the Asset bridge (it is the Asset-Ui Integration, not Ui); a node that is "hidden" by the application (the
 application leaves it out of the array or gives it size 0).
 
 ## Tests
@@ -458,7 +659,15 @@ fake measurer: natural, clamped, stretched, in rows and columns, the exact calls
 paths) and `ui.scale` (3000 random flat trees against a slow quadratic reference of anchors, absolute and stacks, 1500
 random nested trees with content-sized nodes for the properties (no gap or overlap between neighbours, snapped edges are
 whole, minimum and maximum hold, the clip and visible flag recomputed by walking the ancestors, determinism), the golden
-hashes, a chain 100000 deep and a stack of 100000 children, the thread statement). All link `Terreate::Ui` alone.
+hashes, a chain 100000 deep and a stack of 100000 children, the thread statement). The interaction tests (#300): `ui.hit` (array
+order, child above parent, half-open edges, pixel centres, clipped-out and empty-clip nodes, `blocks_input`, disabled nodes, the
+errors, and 1500 random clipped trees at scales 1 and 1.5 with snapping against a slow reference that rebuilds the clip from the
+ancestors), `ui.pointer` (hover, click, drag off and release, press on A release on B, capture on and off, secondary and other
+buttons, cancel by leaving and by window focus loss, ignored input, every error with state and output left untouched, a golden
+hash of a scripted event sequence), `ui.focus` (click to focus with a nested focusable node, Tab and Shift+Tab over a
+non-contiguous tree with wrap and stop, disabled nodes, `setFocus`, key and text forwarding, `revalidate`) and `ui.session`
+(the layout of a small UI with a stack and a clipping list driven by a scripted session, the whole event log asserted). All link
+`Terreate::Ui` alone, with no window and no rendering.
 `cmake.component_matrix`, `cmake.package_smoke` and `cmake.include_boundary` cover the build, the installed package and
 the include rules.
 

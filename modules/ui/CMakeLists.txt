@@ -7,10 +7,15 @@ endif()
 # Ui is CPU-only: it has no native dependency (no Vulkan, no GLFW) and links neither Asset,
 # Geometry, Graphics nor Platform, so a consumer of Ui alone receives nothing but Core (#299).
 add_library(terreate_ui STATIC
+  src/hit_test.cpp
+  src/input.cpp
+  src/interaction.cpp
   src/layout.cpp
   src/node.cpp
   src/snapshot.cpp
   src/ui_error.cpp
+  include/terreate/ui/input.hpp
+  include/terreate/ui/interaction.hpp
   include/terreate/ui/layout.hpp
   include/terreate/ui/node.hpp
   include/terreate/ui/types.hpp
