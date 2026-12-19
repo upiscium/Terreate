@@ -158,7 +158,7 @@ package smoke test cover the build and the installed package.
 `examples/text --ui` lays out a column (a title, a paragraph that wraps, a button label of its natural size) with Ui, measures the text
 through this bridge, turns each block into glyph placements with `placeLayout` at the rectangle's corner and draws them with the glyph
 renderer; the rectangles are printed (`example.text: ui box=...`). The glyphs are the hand-built shapes of the example: no font file. See
-[the example's README](../../examples/text/README.md).
+the README of `examples/text`.
 
 ## What is not covered
 
