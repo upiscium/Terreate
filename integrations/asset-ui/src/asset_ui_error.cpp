@@ -20,6 +20,8 @@ public:
       return "a width is NaN or negative, or a rectangle is not a finite rectangle";
     case AssetUiError::invalid_option:
       return "an enumeration value is not a named value";
+    case AssetUiError::missing_record:
+      return "the node has no measure record";
     }
     return "unknown asset-ui error";
   }

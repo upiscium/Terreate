@@ -134,3 +134,37 @@ auto TextMeasurer::layoutInRect(std::uint32_t node, const ui::NodeLayout &placed
 }
 
 } // namespace terreate::integration::asset_ui
+
+namespace terreate::integration::asset_ui {
+
+auto TextMeasurer::layoutMeasured(std::uint32_t node, const ui::NodeLayout &placed,
+                                  const MeasureRecord &record) const
+    -> terreate::Result<TextBlock> {
+  if (!record.measured)
+    return fail(AssetUiError::missing_record, "asset_ui::TextMeasurer::layoutMeasured",
+                "node " + std::to_string(node) + " was not measured");
+  const ui::Rect &rect = placed.rect;
+  if (!std::isfinite(rect.min.x) || !std::isfinite(rect.min.y))
+    return fail(AssetUiError::invalid_width, "asset_ui::TextMeasurer::layoutMeasured",
+                "the rectangle corner is not finite");
+  auto block = layout(node, record.width_constrained ? record.available_width_px : asset::kNoWrap);
+  if (!block)
+    return block;
+  block->origin = rect.min;
+  return block;
+}
+
+auto RecordingMeasurer::operator()(const ui::MeasureRequest &request) const
+    -> terreate::Result<ui::Size2> {
+  if (request.node >= records_.size())
+    return fail(AssetUiError::missing_record, "asset_ui::RecordingMeasurer",
+                "node " + std::to_string(request.node) + " is outside the record table");
+  auto size = (*measurer_)(request);
+  if (!size)
+    return size;
+  records_[request.node] = {true, request.width_constrained,
+                            request.width_constrained ? request.available_width_px : 0.0F};
+  return size;
+}
+
+} // namespace terreate::integration::asset_ui

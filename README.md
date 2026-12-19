@@ -358,7 +358,7 @@ the bridge from shaped Asset text to its measure callback is the Asset-Ui Integr
 The Asset-Ui Integration (#590), `Terreate::IntegrationAssetUi`, makes Asset's text layout (`layoutLines`, `layoutBidiLines`) the measure
 callback of the Ui layout, so a wrapped text gets from Ui exactly the box it is drawn in (see
 [Asset-Ui Integration](docs/architecture/asset_ui.md)). `TextMeasurer` reads an application-owned table of BORROWED shaped texts keyed by node
-index (no cache, no ownership), measures in physical pixels and maps an unconstrained request to the natural size; `layoutInRect` gives the
+index (no cache, no ownership), measures in physical pixels and maps an unconstrained request to the natural size; `layoutMeasured` (with the `RecordingMeasurer`) gives the
 layout of a text in the rectangle Ui assigned, which you draw with `placeLayout` / `placeBidiLayout` (the Integration itself needs no Graphics).
 It links exactly Asset and Ui, needs no Adapter, Vulkan or GLFW, and its option, `TERREATE_BUILD_INTEGRATION_ASSET_UI`, is on by default only
 when both `TERREATE_BUILD_ASSET` and `TERREATE_BUILD_UI` are (a configure error when asked for without one of them). Request it with

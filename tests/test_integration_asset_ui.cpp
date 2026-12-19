@@ -899,6 +899,140 @@ void testGolden() {
         "the same inputs give the same results");
 }
 
+// Exact equality of two layouts of the same text: every field of every line, bit for bit.
+bool exactSame(const bridge::TextBlock &a, const bridge::TextBlock &b) {
+  if (a.kind != b.kind || a.width_px != b.width_px || a.height_px != b.height_px)
+    return false;
+  if (a.kind == bridge::TextKind::bidi)
+    return a.bidi == b.bidi;
+  if (a.lines.lines.size() != b.lines.lines.size())
+    return false;
+  for (std::size_t i = 0; i < a.lines.lines.size(); ++i) {
+    const asset::TextLine &x = a.lines.lines[i];
+    const asset::TextLine &y = b.lines.lines[i];
+    if (x.glyph_begin != y.glyph_begin || x.glyph_end != y.glyph_end ||
+        x.text_begin != y.text_begin || x.text_end != y.text_end || x.width_px != y.width_px ||
+        x.x_offset_px != y.x_offset_px || x.baseline_y_px != y.baseline_y_px)
+      return false;
+  }
+  return true;
+}
+
+// The drawn layout is EXACTLY the measured one (heights, widths and line breaks), with and without
+// snapping, at several scales, in ltr and rtl roots, for wrapped and natural nodes, over many
+// random root widths. `layoutMeasured` breaks at the width of the last request; the NEGATIVE
+// CONTROL is the older `layoutInRect(wrap)`, which re-wraps at the rectangle width and, under
+// snapping, differs.
+void testExactMeasured() {
+  Env env;
+  const Text title = env.ltr(kTitle);
+  const Text body = env.ltr(kBody);
+  const Text button = env.ltr(kButton);
+  const Text wide = env.ltr(kWide);
+  const std::vector<bridge::TextBinding> ltr_table{{kLabel, linesSource(env, title)},
+                                                   {kParagraph, linesSource(env, body)},
+                                                   {kNaturalButton, linesSource(env, button)},
+                                                   {kClampedButton, linesSource(env, wide)}};
+  const Text rtl_title = env.bidi({{S(u8"אבג דהו"), 1}}, ui::Direction::rtl);
+  const Text rtl_body = env.bidi({{S(u8"אבג דהו זחט יכל מנס עפצ קרש תאב גדה "), 1},
+                                  {"ok go", 2},
+                                  {S(u8" וזח טיכ למנ סעפ צקר שתא בגד הוז חטי כלמ"), 1}},
+                                 ui::Direction::rtl);
+  const Text rtl_button = env.bidi({{S(u8"אב"), 1}}, ui::Direction::rtl);
+  const Text rtl_wide = env.bidi({{S(u8"אבג דהו"), 1}}, ui::Direction::rtl);
+  const std::vector<bridge::TextBinding> rtl_table{{kLabel, bidiSource(env, rtl_title)},
+                                                   {kParagraph, bidiSource(env, rtl_body)},
+                                                   {kNaturalButton, bidiSource(env, rtl_button)},
+                                                   {kClampedButton, bidiSource(env, rtl_wide)}};
+  struct Lcg {
+    std::uint64_t state;
+    std::uint32_t next() {
+      state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+      return static_cast<std::uint32_t>(state >> 33U);
+    }
+  } rng{0x590ULL};
+  std::size_t cases = 0;
+  std::size_t old_mode_differs = 0;
+  std::size_t old_mode_differs_snapped = 0;
+  std::size_t old_mode_differs_unsnapped = 0;
+  for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F, 3.0F}) {
+    for (const bool rtl : {false, true}) {
+      for (const auto snap : {ui::SnapPolicy::none, ui::SnapPolicy::edges}) {
+        const auto &table = rtl ? rtl_table : ltr_table;
+        const auto measurer = bridge::TextMeasurer::create(
+            table,
+            textOptions(10.0F * scale, asset::TextAlignment::center, asset::BidiAlignment::start));
+        if (!check(measurer.has_value(), "exact: the measurer is created"))
+          return;
+        for (int round = 0; round < 40; ++round) {
+          // A random root width, whole or fractional pixels, 70 to 700.
+          const float width = 70.0F + (static_cast<float>(rng.next() % 6300U) / 10.0F);
+          const ui::LayoutOptions options{
+              {width, 900.0F}, rtl ? ui::Direction::rtl : ui::Direction::ltr, scale, snap};
+          std::vector<bridge::MeasureRecord> records(5);
+          bridge::RecordingMeasurer recorder(*measurer, records);
+          const auto nodes = sceneNodes();
+          const auto laid = ui::layout(nodes, options, ui::MeasureView::bind(recorder));
+          if (!check(laid.has_value(), "exact: the layout succeeds"))
+            continue;
+          for (std::uint32_t node = kLabel; node <= kClampedButton; ++node) {
+            ++cases;
+            const ui::NodeLayout &placed = (*laid)[node];
+            const std::string tag =
+                std::string(rtl ? "rtl" : "ltr") + " scale " + std::to_string(scale) +
+                (snap == ui::SnapPolicy::edges ? " snapped" : " exact") + " width " +
+                std::to_string(width) + " node " + std::to_string(node);
+            const bridge::MeasureRecord &record = records[node];
+            const auto measured = measurer->layout(
+                node, record.width_constrained ? record.available_width_px : kNoWrap);
+            const auto drawn = measurer->layoutMeasured(node, placed, record);
+            if (!check(measured.has_value() && drawn.has_value(), tag + ": both layouts exist"))
+              continue;
+            check(exactSame(*measured, *drawn), tag + ": drawn layout == measured layout, exactly");
+            check(drawn->height_px == placed.content_size.height &&
+                      drawn->width_px == placed.content_size.width,
+                  tag + ": the drawn size is exactly the last answer of the callback");
+            // Ink stays in the rectangle for a constrained node (the measured width is floored).
+            if (record.width_constrained)
+              check(record.available_width_px <= placed.rect.max.x - placed.rect.min.x,
+                    tag + ": the measured width never exceeds the rectangle");
+            // The negative control: the old mode.
+            const auto old_mode = measurer->layoutInRect(node, placed, modeOf(node));
+            if (old_mode && !exactSame(*measured, *old_mode)) {
+              ++old_mode_differs;
+              if (snap == ui::SnapPolicy::edges)
+                ++old_mode_differs_snapped;
+              else
+                ++old_mode_differs_unsnapped;
+            }
+          }
+        }
+      }
+    }
+  }
+  check(cases >= 2000, "exact: hundreds of cases ran: " + std::to_string(cases));
+  std::printf(
+      "integration.asset_ui: info: layoutInRect(wrap/natural) differs from the measured layout "
+      "in %zu of %zu cases (%zu snapped, %zu unsnapped); layoutMeasured in none\n",
+      old_mode_differs, cases, old_mode_differs_snapped, old_mode_differs_unsnapped);
+  check(old_mode_differs_snapped > 0,
+        "exact: negative control: re-wrapping at the snapped rectangle width differs in some case");
+  // Errors of the new API.
+  const auto measurer = bridge::TextMeasurer::create(
+      ltr_table, textOptions(10.0F, asset::TextAlignment::left, asset::BidiAlignment::start));
+  ui::NodeLayout placed{};
+  placed.rect = {{0, 0}, {10, 10}};
+  check(hasCode(measurer->layoutMeasured(kLabel, placed, {false, false, 0.0F}),
+                AssetUiError::missing_record),
+        "exact: layoutMeasured of a node that was not measured");
+  std::vector<bridge::MeasureRecord> small(1);
+  bridge::RecordingMeasurer recorder(*measurer, small);
+  check(hasCode(recorder({kParagraph, true, 50.0F}), AssetUiError::missing_record),
+        "exact: a node outside the record table");
+  check(recorder({0, true, 50.0F}).has_value() == false, "exact: node 0 has no text here");
+  check(!small[0].measured, "exact: a failed measure is not recorded");
+}
+
 } // namespace
 
 int main() {
@@ -911,5 +1045,6 @@ int main() {
   testErrors();
   testBinding();
   testGolden();
+  testExactMeasured();
   return ui_test::finish("asset_ui");
 }

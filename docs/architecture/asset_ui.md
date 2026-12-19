@@ -89,37 +89,41 @@ refuses 0); every cluster then gets a line of its own and `OverflowPolicy` decid
 ## From the Ui result to the drawn text
 
 ```cpp
-auto block = measurer->layoutInRect(node, result->at(node), RectWidth::wrap);
+std::vector<MeasureRecord> records(nodes.size());          // the application's table
+RecordingMeasurer recorder(*measurer, records);              // records the last request per node
+auto result = ui::layout(nodes, layout_options, ui::MeasureView::bind(recorder));
+auto block = measurer->layoutMeasured(node, result->at(node), records[node]);
 // block->lines (or ->bidi), block->origin = the rectangle's top left, block->shaped / ->fonts
 asset_graphics::placeLayout(*block->shaped, block->lines, *block->fonts,
                             {{block->origin.x, block->origin.y}, color, PenRounding::none}, placements);
 // bidi: asset_graphics::placeBidiLayout(*block->shaped, block->bidi, *block->fonts, ...)
 ```
 
-`layoutInRect` is `layoutText` at the rectangle's width, the same function the callback runs, so the layout drawn in the rectangle is
-the layout measured: `block->height_px` equals the node's `content_size.height` (the last answer) and, without snapping, the rectangle's
-height (up to the float rounding of coordinates, 1e-3 px in the tests). `RectWidth` says where the width comes from:
+**The guarantee, exact.** `layoutMeasured` runs `layoutText` at the width of the LAST request Ui made for the node (`kNoWrap` if that
+request was unconstrained), the very function and width the callback answered with. The drawn layout is therefore the measured layout
+bit for bit: the same lines (glyph ranges, widths, offsets, baselines, segments) and `block->height_px` / `width_px` equal the node's
+`content_size` exactly, with and without `SnapPolicy::edges`, at any scale and in any root direction. The rectangle only supplies the
+corner. The record table is application-owned (one `MeasureRecord` per node, value-initialised); `RecordingMeasurer` borrows it and the
+measurer, owns nothing, and is the callable to bind instead of the `TextMeasurer`.
 
-- `wrap`: the node's width reached the callback (stretched, clamped by `min_size`/`max_size`, a stretched flow child): the layout width
-  is `rect.max.x - rect.min.x`.
-- `natural`: the node was measured unconstrained (point-anchored on x and not clamped; a flow child that does not stretch and was not
-  clamped): the layout is `kNoWrap`. The width of the rectangle is the text's, but a snapped width can be a pixel BELOW it, so wrapping to
-  the rectangle could break the last word.
+Why not the rectangle's width? With snapping Ui measures at `floor(w)` but the snapped rectangle is `floor(w)` or `ceil(w)` wide
+(and a node measured unconstrained can get a rectangle a pixel NARROWER than its natural width), so re-wrapping at the rectangle width can
+break different lines. The alternatives that stay inside the Ui contract were: recording the last request in a side table owned by the
+measurer (hidden mutable state, not thread safe, against the "no hidden state" rule) or recovering the width from the rectangle and the
+content size (ambiguous). The explicit, application-owned record is stateless on the measurer's side.
 
-The application knows which of the two a node is (it wrote the node), exactly as it knows which text is a paragraph.
+Where the ink goes under snapping: lines are aligned inside the MEASURED width, which is at most the rectangle's width (floor(w) <=
+rect width), so for a constrained node the ink stays inside the rectangle exactly. A node measured unconstrained can have a snapped
+rectangle up to one pixel narrower than its natural width, so its ink can exceed the rectangle by less than a pixel (the text is never
+re-wrapped; tested: the overshoot is below 1 px). The rectangle's height is the difference of two rounded edges, so with snapping it
+differs from the text's height by less than a pixel (without snapping, by float rounding only, 1e-3 px in the tests).
 
-### Snapping
+### `layoutInRect` (rectangle width, no record)
 
-With `SnapPolicy::edges` Ui floors the width it gives the callback and the rectangle is `floor(w)` or `ceil(w)` wide, and the height is
-the difference of two rounded edges. So with snapping:
-
-- the text is measured at `floor(w)` (a whole pixel) and the rectangle's width is that or one pixel more; a stretched box that is one
-  pixel wider than the measured width is laid out at its own width, which gives the measured lines or fewer (never more), so the text
-  always fits; when the rectangle's width equals the measured width, the drawn layout is the measured layout line for line (checked in the
-  tests);
-- the rectangle's height is within one pixel of the text's height (the rounding of the edges), so the drawn text fits to within a pixel;
-  it is not exactly equal, which is why the property "the drawn height equals the rectangle height" is stated for the unsnapped case and "fits within
-  one pixel" for the snapped one.
+`layoutInRect(node, rect, RectWidth)` is the older, record-free helper: `wrap` lays out at `rect.max.x - rect.min.x`, `natural` at
+`kNoWrap`; the application chooses by knowing how the node was measured. Without snapping it equals the measured layout (up to the
+slack); WITH snapping it can differ (the test counts 490 of 3200 random cases that differ in lines or size, none unsnapped). Use
+`layoutMeasured` when the exact guarantee matters; `layoutInRect` stays for code that has no record.
 
 ## Errors
 
@@ -133,6 +137,7 @@ and returns Asset's errors UNCHANGED (their own category), as Ui returns the mea
 | `unsorted_table` (3) | the table is not strictly ascending by node (a node named twice is the same error) |
 | `invalid_width` (4) | a constrained width is NaN or negative, or a rectangle is not finite or has `max.x < min.x` |
 | `invalid_option` (5) | a `RectWidth` is not a named value |
+| `missing_record` (6) | `layoutMeasured` of a node that was not measured, or a node index outside the record table of the `RecordingMeasurer` |
 
 Wrong options (`em_pixels` not above 0, an unnamed alignment, `max_lines` 0), a break list or a shaped result that does not hold, a
 bidi source without paragraphs, more lines than `max_lines`, and an overflow with `OverflowPolicy::error` are Asset's

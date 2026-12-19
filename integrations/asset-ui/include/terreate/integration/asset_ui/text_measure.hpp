@@ -174,6 +174,19 @@ enum class RectWidth : std::uint8_t {
   natural,
 };
 
+/// What Ui last asked the measurer for a node: the exact request, kept by the application in a
+/// table it owns (see `RecordingMeasurer`). `layoutMeasured` breaks lines at this width, so the
+/// drawn layout is the measured layout EXACTLY, also under `SnapPolicy::edges` (where the rectangle
+/// can be a pixel wider than the floored width Ui measured at).
+struct MeasureRecord {
+  /// Ui called the callback for the node.
+  bool measured;
+  /// The last request was constrained (`false`: natural size).
+  bool width_constrained;
+  /// The width of the last constrained request, physical pixels.
+  float available_width_px;
+};
+
 /// The measure callable for `ui::MeasureView::bind`. It reads a borrowed, application-owned table
 /// of texts keyed by node index and runs Asset's layout for the width Ui gives. Cheap to copy; it
 /// owns nothing and keeps no state between calls, so it is as thread-safe as the data it reads.
@@ -213,6 +226,20 @@ public:
   [[nodiscard]] auto layoutInRect(std::uint32_t node, const ui::NodeLayout &placed,
                                   RectWidth mode) const -> terreate::Result<TextBlock>;
 
+  /// The layout of a node at the width of its LAST measure request (`record`: unconstrained ->
+  /// `kNoWrap`, constrained -> that width), placed at the rectangle's corner. It is the very layout
+  /// the callback answered with (same function, same width: equal line for line, equal heights, bit
+  /// for bit), so the text fits its box exactly. The rectangle supplies only the corner. Lines are
+  /// aligned inside the measured width, which is at most the rectangle's width (Ui floors the width
+  /// it measures at, and a snapped rectangle is that wide or one pixel wider), so ink stays inside
+  /// the rectangle for a constrained node; a node measured unconstrained can have a snapped
+  /// rectangle up to one pixel narrower than its natural width, so its ink can exceed the rectangle
+  /// by less than a pixel. Errors: `missing_record` (`!record.measured`), `invalid_width`
+  /// (rectangle), `missing_text`, those of `layoutText`.
+  [[nodiscard]] auto layoutMeasured(std::uint32_t node, const ui::NodeLayout &placed,
+                                    const MeasureRecord &record) const
+      -> terreate::Result<TextBlock>;
+
   /// The options the measurer was made with.
   [[nodiscard]] auto options() const noexcept -> const TextOptions & { return options_; }
 
@@ -222,6 +249,25 @@ private:
 
   std::span<const TextBinding> table_;
   TextOptions options_;
+};
+
+/// A measure callable that records the last request per node into a table the APPLICATION owns,
+/// then delegates to a `TextMeasurer`. Bind this one (`MeasureView::bind`) when the text is drawn
+/// with `layoutMeasured`. The table has one `MeasureRecord` per node index (value-initialise it:
+/// `std::vector<MeasureRecord>(nodes.size())`); the recorder borrows it and the measurer, owns
+/// nothing and allocates nothing. A node index outside the table is `missing_record`. Not
+/// thread-safe for the same table (it writes it).
+class RecordingMeasurer {
+public:
+  RecordingMeasurer(const TextMeasurer &measurer, std::span<MeasureRecord> records) noexcept
+      : measurer_(&measurer), records_(records) {}
+
+  [[nodiscard]] auto operator()(const ui::MeasureRequest &request) const
+      -> terreate::Result<ui::Size2>;
+
+private:
+  const TextMeasurer *measurer_;
+  std::span<MeasureRecord> records_;
 };
 
 } // namespace terreate::integration::asset_ui

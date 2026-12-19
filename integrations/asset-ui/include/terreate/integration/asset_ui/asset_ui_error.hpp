@@ -22,6 +22,10 @@ enum class AssetUiError : std::uint8_t {
   invalid_width,
   /// A `RectWidth` is not a named value.
   invalid_option,
+  /// There is no measure record for the node (never measured through the `RecordingMeasurer`, or
+  /// its
+  /// index is outside the record table).
+  missing_record,
 };
 
 /// The category of AssetUiError codes (name "terreate.integration.asset_ui").

@@ -38,8 +38,9 @@ five shapes, a space is blank, and every advance is written in the file, so the 
 1. the application owns the shaped texts and a table node -> text (`TextBinding`, borrowed views, no cache);
 2. `ui::layout` asks `TextMeasurer` (bound with `MeasureView::bind`) for the size of each content-sized node at the width it will get, in
    physical pixels (the paragraph wraps to the column, the title is stretched, the button is measured unconstrained);
-3. `TextMeasurer::layoutInRect` returns the layout of the text in the final rectangle (the layout the callback measured, so the paragraph
-   box is exactly as high as its lines) and `placeLayout` turns it into the glyph placements at the rectangle's corner, which the glyph
+3. `TextMeasurer::layoutMeasured` returns the layout of the text at the width of the LAST request Ui made for the node (a `RecordingMeasurer`
+   keeps it in a table the application owns), so it is exactly the layout the callback measured and the paragraph box is exactly as high as
+   its lines, also with snapping and `placeLayout` turns it into the glyph placements at the rectangle's corner, which the glyph
    renderer draws as rows of the scene.
 
 The rectangles are printed, one line per box: `example.text: ui box=paragraph node=2 rect=[x0,y0,x1,y1] lines=N glyphs=M`. `--ui` is used

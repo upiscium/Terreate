@@ -337,8 +337,8 @@ Asset and Ui only) so that neither module depends on the other. Its `TextMeasure
 texts keyed by node index, runs `asset::layoutLines` or `asset::layoutBidiLines` at the width the request carries (`kNoWrap` when
 unconstrained, the paragraph direction from the Ui root direction through `singleParagraph`) and returns the widest line and the sum of the
 line heights, so the contract above (physical pixels, floored width under snapping, height for width, measuring at the natural width gives
-the natural height) holds by construction; `layoutInRect` then gives the layout of the text in the rectangle Ui assigned, the one the
-callback measured. That is why the request is height-for-width, physical and floor-rounded under snapping. The bridge, not Ui, decides
+the natural height) holds by construction; `layoutMeasured` then gives the layout of the text at the width of the last request, the very layout the
+callback measured (exactly, also under snapping). That is why the request is height-for-width, physical and floor-rounded under snapping. The bridge, not Ui, decides
 whether it keeps calling `layoutLines`. Tests of Ui itself use a fake measurer (fixed character width, wrapping at the available width).
 
 ## Results, validation and the snapshot

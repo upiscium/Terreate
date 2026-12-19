@@ -8,7 +8,8 @@
 //   2. `ui::layout` asks the measurer (`TextMeasurer`, bound with `MeasureView`) for the size of
 //   every
 //      content-sized node at the width it will get, in physical pixels;
-//   3. `TextMeasurer::layoutInRect` gives the layout of the text in the node's final rectangle (the
+//   3. `TextMeasurer::layoutMeasured` gives the layout of the text at the width of the last request
+//   (the
 //      layout the callback measured), and `placeLayout` turns it into glyph placements at the
 //      rectangle's corner, which the existing glyph renderer draws as rows of the Scene.
 //
@@ -178,7 +179,9 @@ inline constexpr std::uint32_t ui_button = 3;
                                       text_node(ui::CrossAlign::start)};
   const ui::LayoutOptions options{
       {ui_width_px, ui_height_px}, ui::Direction::ltr, 1.0F, ui::SnapPolicy::edges};
-  auto laid = ui::layout(nodes, options, ui::MeasureView::bind(*measurer));
+  std::vector<au::MeasureRecord> records(nodes.size());
+  au::RecordingMeasurer recorder(*measurer, records);
+  auto laid = ui::layout(nodes, options, ui::MeasureView::bind(recorder));
   if (!laid)
     return std::unexpected(laid.error());
 
@@ -194,16 +197,14 @@ inline constexpr std::uint32_t ui_button = 3;
   struct Entry {
     std::uint32_t node;
     const char *name;
-    au::RectWidth mode;
     std::array<std::uint8_t, 4> color;
   };
-  const std::array<Entry, 3> entries{
-      {{ui_title, "title", au::RectWidth::wrap, {255, 235, 190, 255}},
-       {ui_paragraph, "paragraph", au::RectWidth::wrap, {190, 235, 255, 255}},
-       {ui_button, "button", au::RectWidth::natural, {255, 170, 170, 255}}}};
+  const std::array<Entry, 3> entries{{{ui_title, "title", {255, 235, 190, 255}},
+                                      {ui_paragraph, "paragraph", {190, 235, 255, 255}},
+                                      {ui_button, "button", {255, 170, 170, 255}}}};
   for (const Entry &entry : entries) {
     const ui::NodeLayout &placed = (*laid)[entry.node];
-    const auto block = measurer->layoutInRect(entry.node, placed, entry.mode);
+    const auto block = measurer->layoutMeasured(entry.node, placed, records[entry.node]);
     if (!block)
       return std::unexpected(block.error());
     TextRow row;
