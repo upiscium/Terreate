@@ -10,34 +10,23 @@
 #include <vector>
 
 #include "icu_backend.hpp"
+#include "icu_support.hpp"
 
 namespace terreate::adapter::asset_icu {
 namespace {
 
 namespace asset = terreate::asset;
+using support::kMaxIcuBytes;
+using support::makeError;
 
 constexpr char32_t kLineFeed = 0x0A;
 constexpr char32_t kCarriageReturn = 0x0D;
-// The most bytes ICU indexes: its boundaries are int32_t.
-constexpr std::size_t kMaxIcuBytes =
-    static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
-
 // The same sets as asset::simpleBreakOpportunities: the line terminators and the breaking spaces
 // that hang at the end of a line.
 bool isTerminator(char32_t cp) noexcept {
   return (cp >= 0x0A && cp <= 0x0D) || cp == 0x85 || cp == 0x2028 || cp == 0x2029;
 }
 bool isBreakingSpace(char32_t cp) noexcept { return cp == 0x20 || cp == 0x09 || cp == 0x200B; }
-
-// Never throws: a failure to build the detail text drops the detail, not the error.
-template <typename Code>
-auto makeError(Code code, const char *operation, const std::string &detail) -> terreate::Error {
-  try {
-    return terreate::Error{make_error_code(code), operation, detail};
-  } catch (const std::bad_alloc &) {
-    return terreate::Error{make_error_code(code)};
-  }
-}
 
 auto textError(asset::TextShapeError code, const char *operation, const char *detail)
     -> terreate::Error {
@@ -47,14 +36,7 @@ auto textError(asset::TextShapeError code, const char *operation, const char *de
 constexpr const char *kOperation = "lineBreakOpportunities";
 
 auto backendError(const char *what, UErrorCode status) -> terreate::Error {
-  const IcuError code =
-      status == U_MEMORY_ALLOCATION_ERROR ? IcuError::out_of_memory : IcuError::backend_failure;
-  try {
-    return terreate::Error{make_error_code(code), kOperation,
-                           std::string(what) + ": " + u_errorName(status)};
-  } catch (const std::bad_alloc &) {
-    return terreate::Error{make_error_code(code)};
-  }
+  return support::backendError(kOperation, what, status);
 }
 
 const char *strictnessKeyword(LineBreakStrictness strictness) noexcept {
@@ -265,21 +247,8 @@ auto lineBreakOpportunities(std::string_view text, const LineBreakOptions &optio
   if (!locale)
     return std::unexpected(locale.error());
 
-  // The loaded library must be at least the release of the headers (the symbols carry the major
-  // version, so the major numbers agree; the minor release can differ).
-  UVersionInfo loaded;
-  u_getVersion(loaded);
-  if (loaded[0] < U_ICU_VERSION_MAJOR_NUM ||
-      (loaded[0] == U_ICU_VERSION_MAJOR_NUM && loaded[1] < U_ICU_VERSION_MINOR_NUM)) {
-    try {
-      return std::unexpected(makeError(IcuError::backend_version_mismatch, kOperation,
-                                       std::string("the loaded ICU is ") +
-                                           std::string(backendVersion()) + ", the headers are " +
-                                           U_ICU_VERSION));
-    } catch (const std::bad_alloc &) {
-      return std::unexpected(Error{make_error_code(IcuError::backend_version_mismatch)});
-    }
-  }
+  if (auto loaded = support::checkLoadedVersion(kOperation); !loaded)
+    return loaded;
 
   if (text.size() > kMaxIcuBytes) {
     return std::unexpected(

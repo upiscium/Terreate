@@ -136,7 +136,7 @@ and coverage rasterization) is in
 [FreeType Adapter](asset_freetype.md).
 The optional HarfBuzz Adapter (#301 part 5: a `ShaperView` over HarfBuzz for the text shaping contract, with kerning, ligatures, complex scripts and right-to-left runs) is in
 [HarfBuzz Adapter](asset_harfbuzz.md).
-The optional ICU Adapter (#561: UAX #14 line break opportunities with kinsoku, strictness and language tailoring, as the `BreakOpportunity` list of `asset::layoutLines`) is in
+The optional ICU Adapter (#561: UAX #14 line break opportunities with kinsoku, strictness and language tailoring, as the `BreakOpportunity` list of `asset::layoutLines`; #560 part 1: UAX #9 paragraphs and embedding levels, used by `asset::shapeBidiText`) is in
 [ICU Adapter](asset_icu.md).
 The glyph rendering of the Font Asset to Graphics path (#344: the CPU glyph index and instance data, the GPU atlas, the baseline shaders and draw helper, and the `examples/text` walk-through; no shaping) is in
 [Glyph quads](asset_graphics_glyph.md).

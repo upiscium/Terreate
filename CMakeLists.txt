@@ -2004,6 +2004,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.text_itemize: text-itemize=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.text_itemize: (assertion=FAIL|.*BLOCKED)")
 
+    add_executable(terreate_asset_text_bidi_tests tests/test_asset_text_bidi.cpp)
+    target_link_libraries(terreate_asset_text_bidi_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_bidi_tests)
+    add_test(NAME asset.text_bidi COMMAND terreate_asset_text_bidi_tests)
+    set_tests_properties(asset.text_bidi PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_bidi: bidi=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_bidi: assertion=FAIL")
+
     add_executable(terreate_asset_text_shaper_tests tests/test_asset_text_shaper.cpp)
     target_link_libraries(terreate_asset_text_shaper_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_text_shaper_tests)
@@ -3356,6 +3364,63 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_RETURN_CODE 77
       PASS_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: conformance=PASS"
       FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu\\.conformance: assertion=FAIL")
+  endif()
+
+  # #560: the same Adapter, the bidi levels (UAX #9). The conformance test reads BidiCharacterTest.txt
+  # and BidiTest.txt next to the file TERREATE_LINE_BREAK_TEST names (the same package), so it needs no
+  # variable of its own; SKIP (77) when the variable is unset, a failure when it is set and the files
+  # cannot be read.
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    add_executable(terreate_adapter_asset_icu_bidi_tests
+      tests/test_adapter_asset_icu_bidi.cpp)
+    target_link_libraries(terreate_adapter_asset_icu_bidi_tests PRIVATE
+      Terreate::AdapterAssetIcu)
+    terreate_configure_target(terreate_adapter_asset_icu_bidi_tests)
+    add_test(NAME adapter.asset_icu.bidi COMMAND terreate_adapter_asset_icu_bidi_tests)
+    set_tests_properties(adapter.asset_icu.bidi PROPERTIES
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_icu\\.bidi: bidi=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu\\.bidi: assertion=FAIL")
+
+    add_executable(terreate_adapter_asset_icu_bidi_conformance_tests
+      tests/test_adapter_asset_icu_bidi_conformance.cpp)
+    target_link_libraries(terreate_adapter_asset_icu_bidi_conformance_tests PRIVATE
+      Terreate::AdapterAssetIcu)
+    terreate_configure_target(terreate_adapter_asset_icu_bidi_conformance_tests)
+    add_test(NAME adapter.asset_icu.bidi_conformance
+      COMMAND terreate_adapter_asset_icu_bidi_conformance_tests)
+    set_tests_properties(adapter.asset_icu.bidi_conformance PROPERTIES
+      SKIP_RETURN_CODE 77
+      PASS_REGULAR_EXPRESSION "adapter\\.asset_icu\\.bidi_conformance: conformance=PASS"
+      FAIL_REGULAR_EXPRESSION "adapter\\.asset_icu\\.bidi_conformance: assertion=FAIL")
+  endif()
+
+  # #560: the levels of the ICU Adapter used for shaping (asset::shapeBidiText), CPU only.
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    add_executable(terreate_integration_asset_icu_bidi_shaping_tests
+      tests/test_integration_asset_icu_bidi_shaping.cpp)
+    target_link_libraries(terreate_integration_asset_icu_bidi_shaping_tests PRIVATE
+      Terreate::AdapterAssetIcu)
+    terreate_configure_target(terreate_integration_asset_icu_bidi_shaping_tests)
+    add_test(NAME integration.asset_icu.bidi_shaping
+      COMMAND terreate_integration_asset_icu_bidi_shaping_tests)
+    set_tests_properties(integration.asset_icu.bidi_shaping PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_icu\\.bidi_shaping: bidi_shaping=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_icu\\.bidi_shaping: assertion=FAIL")
+  endif()
+
+  # #560: the levels of the ICU Adapter shaped with the HarfBuzz Adapter (needs both; the Adapters
+  # themselves do not depend on each other).
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU AND TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ)
+    add_executable(terreate_integration_asset_icu_harfbuzz_bidi_tests
+      tests/test_integration_asset_icu_harfbuzz_bidi.cpp)
+    target_link_libraries(terreate_integration_asset_icu_harfbuzz_bidi_tests PRIVATE
+      Terreate::AdapterAssetIcu Terreate::AdapterAssetHarfbuzz)
+    terreate_configure_target(terreate_integration_asset_icu_harfbuzz_bidi_tests)
+    add_test(NAME integration.asset_icu_harfbuzz.bidi_shaping
+      COMMAND terreate_integration_asset_icu_harfbuzz_bidi_tests)
+    set_tests_properties(integration.asset_icu_harfbuzz.bidi_shaping PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_icu_harfbuzz\\.bidi_shaping: bidi_shaping=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_icu_harfbuzz\\.bidi_shaping: assertion=FAIL")
   endif()
 
   # #561: Japanese text with kinsoku from the ICU Adapter through layoutLines to placeLayout (CPU

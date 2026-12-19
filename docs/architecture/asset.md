@@ -1595,7 +1595,7 @@ auto layout = asset::layoutLines(shaped, breaks, fontSet, options, limits);   //
 
 **Lines and glyphs.** A line is a glyph range `[glyph_begin, glyph_end)` of the result with the text range hull of its clusters; the ranges are consecutive and partition the glyphs. Every line has at least one glyph, so an empty line is a terminator's glyph alone: a shaper must produce a glyph for the terminator (the SimpleShaper makes `.notdef` for U+000A when the font lacks it; do not draw it, `MissingGlyphPolicy::skip`), and text after the last mandatory break makes no line (`"a\n"` is one line; an empty `ShapeResult` has no lines). Widths: per RUN SEGMENT of the line the exact `int64` advance sum is converted ONCE with `units * em / units_per_em` in binary64 (the formula of `measureShaped` and `placeShaped`, the run's own `units_per_em`) and the segments are added in run order; every output is rounded once to float (`size_overflow` if it does not fit).
 
-**Runs and direction.** Runs are taken in run order (hanging does not apply inside a right-to-left run; a mandatory break that matches no cluster boundary is ignored like an optional one, so keep a terminator in a cluster of its own); a line with runs of both directions is NOT reordered (a bidi stage later). A right-to-left run is ONE UNBREAKABLE UNIT: no optional or emergency break is made inside it (it overflows if wider than the maximum) and a mandatory break inside it is `invalid_break_opportunity`. A break before and after it is allowed.
+**Runs and direction.** Runs are taken in run order (hanging does not apply inside a right-to-left run; a mandatory break that matches no cluster boundary is ignored like an optional one, so keep a terminator in a cluster of its own); a line with runs of both directions is NOT reordered (the reordering is part 2 of #560, not implemented). A right-to-left run is ONE UNBREAKABLE UNIT: no optional or emergency break is made inside it (it overflows if wider than the maximum) and a mandatory break inside it is `invalid_break_opportunity`. A break before and after it is allowed.
 
 **Vertical.** The top of the first line is 0 and y points down. A line takes the tallest ascent, the deepest descent (`-descender`) and the largest line gap of the runs that have glyphs on it (the `measureShaped` rule, per line); its height is `ascent + descent + line_gap` (`LineHeight::fromFonts()`) or the fixed value (`LineHeight::fixedPx(v)`). The next line's top is the previous top plus the previous height; the baseline is `top + ascent`. `TextLayout::height_px` is the sum of the heights (the last line's gap included).
 
@@ -2326,7 +2326,7 @@ parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, valu
 | 3 (implemented) | `placeShaped`: a `ShapeResult` to `GlyphPlacement` values (Asset-Graphics integration), a FreeType-backed consistency test, `examples/text --text` | Asset-Graphics ([Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)) |
 | 4 (implemented) | `simpleBreakOpportunities`, `layoutLines`: a minimal line wrap and alignment helper, and `placeLayout` in the Asset-Graphics integration | Asset ([below](#line-wrapping-and-alignment-part-4)), Asset-Graphics ([Placing laid-out text](asset_graphics_glyph.md#placing-laid-out-text-301-part-4)) |
 | 5 (implemented) | `AdapterAssetHarfbuzz`: a `ShaperView` over HarfBuzz (kerning, ligatures, complex scripts, rtl in visual order) | a new third-party dependency (approved), the optional component [HarfBuzz Adapter](asset_harfbuzz.md) |
-| 6 (line break implemented, bidi remaining) | UAX #14 line break opportunities with kinsoku: `AdapterAssetIcu` (ICU, [ICU Adapter](asset_icu.md), #561). The bidi adapter (UAX #9) is #560 and is meant to join the same component | a new third-party dependency (approved), the optional component [ICU Adapter](asset_icu.md); bidi: a separate Issue |
+| 6 (line break and bidi levels implemented; visual reordering remaining) | UAX #14 line break opportunities with kinsoku: `AdapterAssetIcu` (ICU, [ICU Adapter](asset_icu.md), #561). The bidi stage (UAX #9, #560) in two parts: **part 1 (implemented)**, the paragraph direction and embedding levels in the same Adapter (`resolveBidi`) and their use for shaping in Asset (`<terreate/asset/text_bidi.hpp>`: `BidiLevelRun`, `itemizeBidiRuns`, `shapeBidiText`, [below](#bidi-levels-560-part-1)); **part 2 (not implemented)**, the per-line visual reordering of runs (rules L1 and L2) after `layoutLines`, mirrored characters (L4), and how `layoutLines` treats a right-to-left run | the optional component [ICU Adapter](asset_icu.md) (already approved); part 2: none new |
 
 ### Identity and units
 
@@ -2367,10 +2367,10 @@ A `ShapeResult` is plain, owning data: `glyphs` and `runs` that partition them. 
   That a value is on a UTF-8 character boundary cannot be checked without the text; the shaper's tests do.
 - **Runs.** A run has at least one glyph and a non-empty text range; its `font`, `units`, `direction` and `script` are those it was shaped with. Run
   glyph ranges are contiguous from glyph 0 to the end. Run order is the order the producer chose: this contract never reorders runs, and a cross-direction
-  VISUAL reordering of runs (UAX #9 rule L2) is the job of a bidi stage, which is not part of this version. Text ranges of runs may not overlap but need not
+  VISUAL reordering of runs (UAX #9 rule L2) is the job of a bidi stage: part 1 of #560 (the levels, [below](#bidi-levels-560-part-1)) is implemented, the reordering (part 2) is not. Text ranges of runs may not overlap but need not
   be sorted or cover the whole text.
-- **`bidi_level`** is reserved: a shaper writes 0 for ltr and 1 for rtl, a later bidi stage may write other levels. `validate` requires at most 125 and
-  the parity of the direction (even ltr, odd rtl), so a bidi stage's output remains valid.
+- **`bidi_level`** is the UAX #9 embedding level of the run. `shapeText` writes 0 for ltr and 1 for rtl (one request is one direction); `shapeBidiText` ([below](#bidi-levels-560-part-1)) writes the real level of the level run a piece was shaped for (levels come from a bidi stage such as the [ICU Adapter](asset_icu.md); Asset only carries and checks them). `validate` requires at most 125 and
+  the parity of the direction (even ltr, odd rtl), so the output of a bidi stage is valid.
 - **Flags.** `ShapedGlyphFlags::unsafe_to_break` (breaking before this glyph's cluster could change the shaping of neighbours) and `notdef` (the glyph stands
   for a code point no face covers). `validate` rejects other bits and does not tie `notdef` to glyph 0.
 
@@ -2417,7 +2417,7 @@ The rule, per code point (the "current" face is the face of the previous code po
 3. **Selector.** Otherwise the selector is called with the code point, the requested face and the set. Its answer is used as given, but a face that is not in the set (or 0) is `unknown_font`; it is not required to cover the code point (the policy decides). Another selector error is returned unchanged.
 4. **Nothing covers** (`FontError::no_font_covers_codepoint`): with `MissingCoverage::notdef` the REQUESTED face takes the code point (a shaper then gives its `.notdef`, glyph 0, flagged `notdef`; when the current run is a fallback face this ends that run); with `MissingCoverage::error` the error is returned unchanged.
 
-Runs stay in LOGICAL order for both directions: an rtl text with several runs is not reordered visually (a later bidi stage does that, see the Result rules). An empty text is zero runs, not an error (`shapeText` then returns an empty `ShapeResult`). `limits.max_runs` is checked before a run is added (`limit_exceeded`). Nothing partial is returned on failure.
+Runs stay in LOGICAL order for both directions: an rtl text with several runs is not reordered visually (the bidi reordering of part 2 of #560 does that, see the Result rules). An empty text is zero runs, not an error (`shapeText` then returns an empty `ShapeResult`). `limits.max_runs` is checked before a run is added (`limit_exceeded`). Nothing partial is returned on failure.
 
 The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+036F, U+1AB0..U+1AFF, U+1DC0..U+1DFF, U+20D0..U+20FF and U+FE20..U+FE2F (combining marks), U+200B..U+200F (zero width space, ZWNJ U+200C, ZWJ U+200D, LRM, RLM), U+202A..U+202E (bidi embedding and override controls), U+2060..U+206F (word joiner, invisible operators, deprecated format controls), U+FEFF, U+FE00..U+FE0F and U+E0100..U+E01EF (variation selectors) and U+E0020..U+E007F (tag characters). What is NOT handled, on purpose: there is no Unicode character database (the general categories Mn, Me and Cf and Grapheme_Extend need Unicode-version-dependent data, and a small fixed table is predictable), so combining marks of other blocks (Indic, Hebrew, Arabic, Thai, Hangul jamo), emoji modifiers (U+1F3FB..U+1F3FF) and regional indicators are ordinary code points that the selector may place in another face than their base; there is no script itemization (a request has ONE script, see `ShapeRequest`), no bidi and no grapheme clusters.
 
@@ -2441,6 +2441,38 @@ The inheriting code points (`isFontInheritingCodepoint`) are exactly: U+0300..U+
 
 Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes a `ShapeResult`; a FreeType-backed `GlyphSourceView` (in `examples/text`) is checked against `SimpleShaper` by `integration.asset_graphics.shaped_freetype`, and `examples/text --text` draws the chain (see [Placing shaped text](asset_graphics_glyph.md#placing-shaped-text-301-part-3)); the glyph key of a fallback glyph already carries the fallback `FontId`. Part 5 (implemented: the optional [HarfBuzz Adapter](asset_harfbuzz.md), `terreate::adapter::asset_harfbuzz::HarfbuzzShaper`) is a `ShaperView` callable with capabilities set to true; it receives the same `TextRun`, hints and decoded code points, and hands back glyphs that `shapeText` validates in the same way. A glyph that HarfBuzz would return with a negative advance is not repaired: the run fails with the Adapter's `unrepresentable_output`.
 
+### Bidi levels (#560, part 1)
+
+`<terreate/asset/text_bidi.hpp>` (CPU only, no third-party include) is how a text with several embedding levels is shaped. **Asset does not run the
+bidirectional algorithm (UAX #9)**: the levels come from a bidi stage, the [ICU Adapter](asset_icu.md) (`resolveBidi`) or a list the caller writes, and Asset
+only checks and carries them. The reserved `ShapedRun::bidi_level` becomes the real level; nothing existing changes (`shapeText`, `ShapeRequest`, the shaper
+contract and `validate` are as before; the new functions are additions in a new header).
+
+```cpp
+std::vector<asset::BidiLevelRun> levels = ...;          // text_begin, text_end (bytes of the ORIGINAL text), level 0..125, in LOGICAL order
+auto pieces = asset::itemizeBidiRuns(codepoints, levels, fontSet, requested, selector, missing, limits);   // font runs cut at the level boundaries
+auto shaped = asset::shapeBidiText(request, levels, fontSet, selector, shaper, capabilities, limits);     // ShapeResult, runs in logical order
+```
+
+- **`BidiLevelRun`** is a byte range with a level; `validate(levels, text_size)` requires non-empty runs that partition `[0, text_size)` in order, levels at most
+  125 (`kMaxBidiLevel`), and no runs for an empty text (`invalid_run` otherwise). The boundaries must be on code point boundaries (checked where the text is
+  decoded: a boundary inside a character or inside a replaced ill-formed subsequence is `invalid_run`).
+- **`itemizeBidiRuns`** is the helper that gives the pieces to shape: the font runs of `itemizeFonts` (same rules, same selector, sticky fonts) cut at every level
+  run boundary, in logical order. A piece is a `BidiTextRun`: a `TextRun` (font, byte and code point ranges), the `level` and the `direction` of its parity
+  (`directionOfLevel`). It is in Asset (not in the Adapter) because it needs fonts and the shaper, which the Adapter does not know.
+- **`shapeBidiText`** shapes each piece in order with the shaper, in the direction of its level (the shaper gets that direction in `RunShapeHints::direction`;
+  script, language and features are the request's: a request has one script, Asset does not itemize by script), and writes the piece's level into
+  `ShapedRun::bidi_level`. `request.direction` is not used (each piece takes its direction from its level; keep a valid value because the request is
+  validated). The capability gate asks `capabilities.bidi` only when some level is odd, so the reference `SimpleShaper` can shape a text whose levels are all
+  even (for example a Latin text in an rtl paragraph, level 2). A single level run of level 0 or 1 gives exactly what `shapeText` gives for that direction.
+- **The result keeps the runs in LOGICAL order.** Glyphs inside a run are in the visual order of the run's direction, as always. The runs are NOT reordered
+  visually: that is part 2 of #560 (rule L2 per line, after `layoutLines`), together with the mirrored characters (L4) and the way `layoutLines` treats a
+  right-to-left run (today ONE unbreakable unit, and a mandatory break inside it is `invalid_break_opportunity`; the bidi stage is meant to resolve that
+  limit in part 2: a line is broken first, its runs are then reordered per line, and a paragraph with an rtl run can break inside it). `layoutLines` is not
+  changed by part 1: do not give it a multi-level `ShapeResult` and expect a visual order.
+- The levels reach 126 only for a text with more than 62 nested embeddings (a strong character of the opposite direction inside the deepest one); the ICU Adapter
+  fails such a text with `limit_exceeded` because `ShapedRun::bidi_level` is limited to 125.
+
 ### How other work plugs in
 
 - Part 2 (above) produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
@@ -2449,8 +2481,7 @@ Part 3 (implemented: `placeShaped`, in the Asset-Graphics integration) consumes 
 
 ### Not covered
 
-Ligatures, kerning and complex scripts in the Asset module itself (they are in the optional [HarfBuzz Adapter](asset_harfbuzz.md)), a Unicode character database (the inheriting table is small and fixed), script itemization, the UAX #14 line breaking and kinsoku, hyphenation, justification, bidi reordering and bidi levels (the field is
-reserved), line breaking, vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
+Ligatures, kerning and complex scripts in the Asset module itself (they are in the optional [HarfBuzz Adapter](asset_harfbuzz.md)), a Unicode character database (the inheriting table is small and fixed), script itemization, the UAX #14 line breaking and kinsoku, hyphenation, justification, bidi reordering (part 2 of #560; the levels are in [part 1](#bidi-levels-560-part-1)), the bidirectional algorithm itself (it is in the ICU Adapter), vertical text (`unsupported_direction`), variable and colour fonts, and grapheme or word boundaries.
 
 ### Tests
 

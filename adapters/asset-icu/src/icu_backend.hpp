@@ -4,6 +4,7 @@
 // The ONLY place that includes ICU headers (the include-boundary test enforces it). The includes
 // use the `<unicode/...>` form so the boundary check can see them. Nothing here is part of the
 // public API. Only ICU's C API is used (no icu:: C++ type, no U_USING_ICU_NAMESPACE).
+#include <unicode/ubidi.h>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
 #include <unicode/uloc.h>
@@ -22,9 +23,13 @@ struct BreakIteratorDeleter {
 struct TextDeleter {
   void operator()(UText *text) const noexcept { utext_close(text); }
 };
+struct BidiDeleter {
+  void operator()(UBiDi *bidi) const noexcept { ubidi_close(bidi); }
+};
 
 using BreakIterator = std::unique_ptr<UBreakIterator, BreakIteratorDeleter>;
 using Text = std::unique_ptr<UText, TextDeleter>;
+using Bidi = std::unique_ptr<UBiDi, BidiDeleter>;
 
 } // namespace terreate::adapter::asset_icu::backend
 

@@ -1173,13 +1173,14 @@ elseif(_component STREQUAL "AdapterAssetIcu")
   # Adapter's archive finds ICU at link time. The program (built here, run by nothing in the
   # matrix) calls the Adapter's version function, which needs ICU at run time.
   set(_consumer_source [=[
+#include <terreate/adapter/asset_icu/bidi.hpp>
 #include <terreate/adapter/asset_icu/line_break.hpp>
 
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
-#if defined(UBRK_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
+#if defined(UBRK_H) || defined(UBIDI_H) || defined(UTEXT_H) || defined(U_ICU_VERSION) || defined(U_ICU_VERSION_MAJOR_NUM) || \
     defined(GLFW_VERSION_MAJOR) || defined(VK_VERSION_1_0)
 #error "the ICU Adapter must not expose ICU, Vulkan or GLFW"
 #endif
@@ -1194,6 +1195,14 @@ static_assert(std::is_same_v<
         std::declval<const terreate::adapter::asset_icu::LineBreakOptions &>(),
         std::declval<const terreate::asset::ShapeLimits &>(),
         std::declval<std::vector<terreate::asset::BreakOpportunity> &>())),
+    terreate::Result<void>>);
+
+static_assert(std::is_same_v<
+    decltype(terreate::adapter::asset_icu::resolveBidi(
+        std::declval<std::string_view>(),
+        std::declval<const terreate::adapter::asset_icu::BidiOptions &>(),
+        std::declval<const terreate::asset::ShapeLimits &>(),
+        std::declval<terreate::adapter::asset_icu::BidiResult &>())),
     terreate::Result<void>>);
 
 int main() { return terreate::adapter::asset_icu::backendVersion().empty() ? 1 : 0; }
