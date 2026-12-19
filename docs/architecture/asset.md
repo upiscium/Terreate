@@ -2510,7 +2510,7 @@ auto shaped = asset::shapeBidiText(request, levels, fontSet, selector, shaper, c
 ### How other work plugs in
 
 - Part 2 (above) produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
-- #299 (layout) uses `measureShaped` for the text measurement boundary; the minimal wrap helper of part 4 uses the clusters and may be superseded by it.
+- #299 (layout): Ui's measure callback is `layoutLines` / `layoutBidiLines`, through the [Asset-Ui Integration](asset_ui.md) (#590), which returns the widest line and the sum of the line heights; `measureShaped` stays the measure of a single line. Asset and Ui do not include each other.
 - #298 (text input, IME, caret) uses the cluster ranges; Asset owns no text field state.
 
 ### Not covered

@@ -16,6 +16,8 @@
 //   - the dynamic line: for three frame numbers every bit cell is a bar (1) or a ring (0), blended
 //     with the alpha of the line's colour over the grey; the pool serves ONE buffer for every
 //     frame;
+//   - the UI path (#590, `--ui`): a UI laid out by Ui whose text is measured by the Asset-Ui
+//     bridge and drawn by the same Scene; ink only inside the rectangles (see uiCase);
 //   - with the FreeType Adapter: the fixture font through fontContent (msdf from the outlines,
 //     advances from the metrics) drawn by the same Scene, with ink in every line;
 //   - with the FreeType Adapter, the SHAPED path (#301 part 3, `--text`): "ABFG" shaped over the
@@ -37,6 +39,9 @@
 
 #include "gpu_device_loop.hpp"
 #include "text_scene.hpp"
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+#include "text_ui.hpp"
+#endif
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
 #include "font_fixture_builder.hpp"
 #include "text_font.hpp"
@@ -923,11 +928,77 @@ void bidiCase(Rig &rig) {
 #endif
 
 /// Every case with the per-draw data in `placement`; the frames read back are left in `rig.images`.
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+// `--ui` (#590): the UI laid out by Ui, its text measured by the Asset-Ui bridge and drawn by the
+// same Scene. The ink of every box is inside its rectangle, the rest of the UI area is the clear
+// colour, and every line of text has ink (the CPU half is example.text_ui).
+void uiCase(Rig &rig) {
+  rig.case_name = "ui";
+  auto built = te::uiContent();
+  if (!context.succeeded(built, "uiContent"))
+    return;
+  const std::vector<te::UiBox> boxes = built->boxes;
+  auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
+                                 std::move(built->content), target_format, sceneOptions(rig));
+  if (!context.succeeded(scene, "Scene::create (ui)"))
+    return;
+  rig.scene = std::make_unique<te::Scene>(std::move(*scene));
+  const auto image = renderFrame(rig, 1);
+  if (image) {
+    // The counter line of the Scene is below the UI; look only above it.
+    const std::uint32_t area_bottom = 430;
+    std::vector<std::size_t> ink(boxes.size(), 0);
+    std::size_t outside = 0;
+    for (std::uint32_t y = 0; y < area_bottom; ++y) {
+      for (std::uint32_t x = 0; x < width; ++x) {
+        if (near(image->at(x, y), {grey, grey, grey, 255.0F}, 8.0F))
+          continue;
+        bool in_a_box = false;
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+          const auto &r = boxes[i].rect;
+          if (static_cast<float>(x) >= r.min.x && static_cast<float>(x) < r.max.x &&
+              static_cast<float>(y) >= r.min.y && static_cast<float>(y) < r.max.y) {
+            ++ink[i];
+            in_a_box = true;
+          }
+        }
+        if (!in_a_box)
+          ++outside;
+      }
+    }
+    context.check(outside == 0, rig.gpu.device_name +
+                                    ": no ink outside the rectangles of the UI: " +
+                                    std::to_string(outside) + " pixels");
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+      context.check(ink[i] > 100 * boxes[i].lines,
+                    rig.gpu.device_name + ": the box " + boxes[i].name + " has ink in " +
+                        std::to_string(boxes[i].lines) + " line(s): " + std::to_string(ink[i]));
+    // Each line of the paragraph has ink in its own band of the rectangle.
+    const te::UiBox &paragraph = boxes[1];
+    for (std::size_t line = 0; line < paragraph.lines; ++line) {
+      const auto top = static_cast<std::uint32_t>(paragraph.rect.min.y) +
+                       (24U * static_cast<std::uint32_t>(line));
+      std::size_t in_band = 0;
+      for (std::uint32_t y = top; y < top + 24U; ++y)
+        for (std::uint32_t x = 0; x < width; ++x)
+          if (!near(image->at(x, y), {grey, grey, grey, 255.0F}, 8.0F))
+            ++in_band;
+      context.check(in_band > 100, rig.gpu.device_name + ": line " + std::to_string(line) +
+                                       " of the paragraph has ink: " + std::to_string(in_band));
+    }
+  }
+  rig.scene.reset();
+}
+#endif
+
 bool runPlacement(te::ag::GlyphDataPlacement placement, Rig &rig) {
   rig.placement = placement;
   if (!initRig(rig))
     return false;
   handBuiltCase(rig);
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+  uiCase(rig);
+#endif
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
   fontCase(rig);
   shapedCase(rig);

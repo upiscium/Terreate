@@ -28,6 +28,28 @@ the window system does not resize the window; see `examples/triangle`). The same
 offscreen, without a window, by the CTest `example.text_scene` (`tests/test_example_text_scene.cpp`),
 which is what the gate runs.
 
+## `--ui`: a UI laid out by Ui, text measured by the Asset-Ui bridge
+
+`terreate_example_text --ui` (no font file, no Adapter; needs the Asset-Ui Integration, `text_ui.hpp`) lays out a small UI with `Terreate::Ui`, a
+column with a title and a paragraph that stretch across it and a button label of its natural size, measures every text through
+`Terreate::IntegrationAssetUi` and draws it inside the rectangle Ui assigned. The glyphs are the hand-built shapes: a letter is one of the
+five shapes, a space is blank, and every advance is written in the file, so the numbers are exact. The steps, in order:
+
+1. the application owns the shaped texts and a table node -> text (`TextBinding`, borrowed views, no cache);
+2. `ui::layout` asks `TextMeasurer` (bound with `MeasureView::bind`) for the size of each content-sized node at the width it will get, in
+   physical pixels (the paragraph wraps to the column, the title is stretched, the button is measured unconstrained);
+3. `TextMeasurer::layoutInRect` returns the layout of the text in the final rectangle (the layout the callback measured, so the paragraph
+   box is exactly as high as its lines) and `placeLayout` turns it into the glyph placements at the rectangle's corner, which the glyph
+   renderer draws as rows of the scene.
+
+The rectangles are printed, one line per box: `example.text: ui box=paragraph node=2 rect=[x0,y0,x1,y1] lines=N glyphs=M`. `--ui` is used
+alone (not with `--font`, `--text`, `--bidi`, `--em`, `--script`, `--width` or `--rtl`). The window is fixed at 640 x 480 and the UI is
+laid out once for 640 x 440 pixels: the example does not lay out again on resize (an application would, and re-measure). The offscreen test
+`example.text_scene` draws this scene and checks that all ink lies inside the boxes and every line of the paragraph has ink; `example.text_ui`
+checks on the CPU, without a device, that every placement lies inside its rectangle and that the paragraph box is as high as the lines
+`layoutLines` gives at the column width. Boxes (backgrounds, borders) are not drawn: the glyph renderer draws glyphs only, so the
+rectangles are printed, not painted.
+
 ## `--bidi`: a bidirectional paragraph
 
 `--bidi --font <file> [--width <px>] [--rtl]` (only with the FreeType, HarfBuzz and ICU Adapters; `text_bidi.hpp`) draws a paragraph of
@@ -81,6 +103,7 @@ glyph placements.
 | `text_font.hpp` | the optional `--font` path (FreeType Adapter only) |
 | `text_shaped.hpp` | the optional `--text` path (FreeType Adapter only): `FreetypeGlyphSource` (the FreeType `GlyphSourceView`), `shapeWith`, `shapedContent` |
 | `text_bidi.hpp` | the optional `--bidi` path (FreeType, HarfBuzz and ICU Adapters): `BidiShaping`, `shapeBidiParagraphs`, `bidiContent` |
+| `text_ui.hpp` | the `--ui` path (Asset-Ui Integration only): `uiShape` (hand-shaped text), `uiContent` (the Ui layout, the bridge, `placeLayout`) |
 
 The examples are not installed. Output lines follow the other examples: `example.text: device=...`,
 `glyphs=<count> atlases=<n> kinds=<list>`, the `paths` line, and `example.text: frames=PASS presented=N`.

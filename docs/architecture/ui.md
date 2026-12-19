@@ -9,7 +9,7 @@ nothing, owns no tree, keeps no state between calls and has no thread of its own
 Part 1 of #299, described here, is the module: the value types, the validation, anchored, absolute and stack
 placement, minimum and maximum sizes, direction (start/end next to left/right), a content scale with pixel snapping,
 clip metadata, the measure callback, the result snapshot and a text dump. The bridge that lets Asset's text layout be
-the measure callback is a later, separate Integration (see "The measure callback and the planned Asset bridge").
+the measure callback is the separate Asset-Ui Integration (#590, see "The Asset bridge").
 
 ## Responsibility and non-goals
 
@@ -22,7 +22,7 @@ the measure callback is a later, separate Integration (see "The measure callback
 | Flexbox (wrap, shrink, basis), grid, a constraint solver | Not provided. The model is anchors plus offsets and a minimal stack with growth by weight. |
 | Rotation, per-node scale, rounded or arbitrary clip shapes | Not in this part. Clip is axis-aligned rectangles; a node transform is a translation. |
 | Animation and update scheduling | The application. It calls `layout` when it wants and decides what to do with the result. |
-| Reading Asset text data | The planned Asset-Ui Integration. Ui includes no Asset header. |
+| Reading Asset text data | The [Asset-Ui Integration](asset_ui.md) (#590). Ui includes no Asset header. |
 | Ownership of the tree | The application. Ui reads the array during the call and keeps nothing. |
 
 ## Public dependencies
@@ -330,17 +330,16 @@ terreate::Result<Size2> operator()(const MeasureRequest &request);
   size is `invalid_measure_result`. The callable must be thread-safe if the view is shared between threads; an exception
   propagates.
 
-### The planned Asset bridge
+### The Asset bridge
 
-The Asset-to-Ui bridge is NOT in this part. It will be a separate Integration (`Terreate::IntegrationAssetUi`,
-Asset and Ui, a later PR) so that neither module depends on the other. The callback is shaped so that the bridge is a
-few lines: Asset's `measureShaped` (and `layoutLines` / `layoutBidiLines` for a wrapped paragraph) already answer "this
-text at this width -> lines -> height"; the bridge keeps a `FontSet`, a `FontScale` and the shaped text per node, and
-its callable maps `MeasureRequest` to `maxWidth = available_width_px` (or no limit when unconstrained) and returns the
-width of the widest line and the height of all lines. That is why the request is height-for-width, physical and
-floor-rounded under snapping. `layoutLines` and #299 are noted in `text_layout.hpp` as possibly superseded; the bridge,
-not Ui, decides whether it keeps calling them. Tests of this part use a fake measurer (fixed character width, wrapping
-at the available width).
+The Asset-to-Ui bridge is NOT in Ui. It is the separate [Asset-Ui Integration](asset_ui.md) (#590, `Terreate::IntegrationAssetUi`,
+Asset and Ui only) so that neither module depends on the other. Its `TextMeasurer` reads an application-owned table of borrowed shaped
+texts keyed by node index, runs `asset::layoutLines` or `asset::layoutBidiLines` at the width the request carries (`kNoWrap` when
+unconstrained, the paragraph direction from the Ui root direction through `singleParagraph`) and returns the widest line and the sum of the
+line heights, so the contract above (physical pixels, floored width under snapping, height for width, measuring at the natural width gives
+the natural height) holds by construction; `layoutInRect` then gives the layout of the text in the rectangle Ui assigned, the one the
+callback measured. That is why the request is height-for-width, physical and floor-rounded under snapping. The bridge, not Ui, decides
+whether it keeps calling `layoutLines`. Tests of Ui itself use a fake measurer (fixed character width, wrapping at the available width).
 
 ## Results, validation and the snapshot
 
@@ -430,7 +429,7 @@ result is exactly what they say.
 - #300: hit testing and focus will read `rect`, `clip` and `clip_state` and need nothing else from Ui; scrolling will be an
   offset on a clipping node, added there.
 - #359: accessibility will need the same tree and rectangles; it adds no layout input.
-- #301 and #560: Asset's text shaping and bidi layout are the intended measure callback, through the planned Integration.
+- #301 and #560: Asset's text shaping and bidi layout are the measure callback, through the [Asset-Ui Integration](asset_ui.md) (#590).
 - Geometry: Ui does not depend on it. `Viewport` and `ScreenPoint` share the screen conventions above.
 
 ## Plan of #299
@@ -438,14 +437,14 @@ result is exactly what they say.
 | Part | Content | Status |
 | --- | --- | --- |
 | 1 | The Ui module: node array, anchors, absolute and stack placement, minimum and maximum, direction, content scale and edge snapping, clip metadata, measure callback, result snapshot, validation, dump, tests, docs (this page) | this PR |
-| 2 | The Asset-Ui Integration: `measureShaped`, `layoutLines` and `layoutBidiLines` as the measure callable | later PR |
+| 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | the PR of #590 |
 | Later | Scroll offsets and hit testing (#300), accessibility (#359), per-node direction, per-node transform | not planned here |
 
 ## What is not covered
 
 Wrapping, shrinking and a flex basis; a grid; anchored/absolute children inside a stack's padding; per-child margins in a
 stack (use the stack's padding and spacing, or nest a node); more than one root; a per-node direction; a transform other
-than a translation; scrolling; hit testing; any drawing; the Asset bridge; a node that is "hidden" by the application (the
+than a translation; scrolling; hit testing; any drawing; the Asset bridge (it is the Asset-Ui Integration, not Ui); a node that is "hidden" by the application (the
 application leaves it out of the array or gives it size 0).
 
 ## Tests

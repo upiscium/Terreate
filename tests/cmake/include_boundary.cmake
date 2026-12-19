@@ -558,6 +558,41 @@ _terreate_case(graphics_includes_rendering_graphics
   "dependency-direction: modules/graphics/src/b\\.cpp:1: component 'graphics' includes component 'integration/rendering_graphics'"
   ${_fx_core} ${_fx_graphics}
   "modules/graphics/src/b.cpp" "#include <terreate/integration/rendering_graphics/mesh_draw.hpp>")
+
+# The Asset-Ui Integration (#590) sees exactly Asset and Ui (plus Core); Geometry, Graphics, Vulkan and
+# the other Integrations are out; Asset and Ui never see each other or the bridge.
+set(_fx_ui "modules/ui/include/terreate/ui/layout.hpp" "#include <terreate/core/result.hpp>")
+_terreate_case(asset_ui_legal_includes ""
+  ${_fx_core} ${_fx_asset} ${_fx_ui}
+  "integrations/asset-ui/src/ok.cpp"
+  "#include <terreate/asset/text_layout.hpp>\n#include <terreate/ui/layout.hpp>\n#include <terreate/core/result.hpp>")
+_terreate_case(asset_ui_includes_geometry
+  "dependency-direction: integrations/asset-ui/src/g\\.cpp:2: component 'integration/asset_ui' includes component 'geometry'"
+  ${_fx_core} ${_fx_asset} ${_fx_ui}
+  "integrations/asset-ui/src/g.cpp" "#include <terreate/ui/layout.hpp>\n#include <terreate/geometry/matrix.hpp>")
+_terreate_case(asset_ui_includes_graphics
+  "dependency-direction: integrations/asset-ui/src/g\\.cpp:2: component 'integration/asset_ui' includes component 'graphics'"
+  ${_fx_core} ${_fx_asset} ${_fx_ui}
+  "integrations/asset-ui/src/g.cpp" "#include <terreate/asset/text_layout.hpp>\n#include <terreate/graphics/device.hpp>")
+_terreate_case(asset_ui_includes_asset_graphics
+  "dependency-direction: integrations/asset-ui/src/i\\.cpp:1: component 'integration/asset_ui' includes component 'integration/asset_graphics'"
+  ${_fx_core}
+  "integrations/asset-ui/src/i.cpp" "#include <terreate/integration/asset_graphics/shaped_placement.hpp>")
+_terreate_case(asset_ui_includes_adapter
+  "dependency-direction: integrations/asset-ui/src/h\\.cpp:1: component 'integration/asset_ui' includes component 'adapter/asset_harfbuzz'"
+  ${_fx_core}
+  "integrations/asset-ui/src/h.cpp" "#include <terreate/adapter/asset_harfbuzz/shaper.hpp>")
+_terreate_case(asset_ui_includes_vulkan
+  "third-party: integrations/asset-ui/src/v\\.cpp:1: component 'integration/asset_ui' includes the vulkan header"
+  "integrations/asset-ui/src/v.cpp" "#include <vulkan/vulkan.hpp>")
+_terreate_case(ui_includes_asset_ui
+  "dependency-direction: modules/ui/src/b\\.cpp:1: component 'ui' includes component 'integration/asset_ui'"
+  ${_fx_core}
+  "modules/ui/src/b.cpp" "#include <terreate/integration/asset_ui/text_measure.hpp>")
+_terreate_case(asset_includes_asset_ui
+  "dependency-direction: modules/asset/src/b\\.cpp:1: component 'asset' includes component 'integration/asset_ui'"
+  ${_fx_core} ${_fx_asset}
+  "modules/asset/src/b.cpp" "#include <terreate/integration/asset_ui/text_measure.hpp>")
 _terreate_case(example_reaches_private_header
   "private-reach: examples/e/main\\.cpp:1: '@examples' includes \"instance_query\\.hpp\""
   ${_fx_graphics_private}

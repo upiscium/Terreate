@@ -126,6 +126,27 @@ elseif(TARGET Terreate::IntegrationAssetRendering)
     "disabled component unexpectedly created Terreate::IntegrationAssetRendering")
 endif()
 
+# The Asset-Ui Integration (#590): present exactly when expected, CPU-only, and its public
+# dependencies are exactly Asset and Ui (Core reaches it through them); it links neither Geometry,
+# Graphics nor Platform, and no module links it (the module loop checks that).
+if(TERREATE_EXPECT_INTEGRATION_ASSET_UI)
+  if(NOT TARGET Terreate::IntegrationAssetUi)
+    message(FATAL_ERROR "expected enabled target Terreate::IntegrationAssetUi")
+  endif()
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_au_links terreate_integration_asset_ui ${_link_property})
+    list(SORT _au_links)
+    if(NOT "${_au_links}" STREQUAL "Terreate::Asset;Terreate::Ui")
+      message(FATAL_ERROR
+        "the Asset-Ui Integration must publicly link exactly Asset and Ui "
+        "in ${_link_property}: ${_au_links}")
+    endif()
+  endforeach()
+elseif(TARGET Terreate::IntegrationAssetUi)
+  message(FATAL_ERROR
+    "disabled component unexpectedly created Terreate::IntegrationAssetUi")
+endif()
+
 # The Rendering-Graphics Integration (#287): present exactly when expected, and its public
 # dependencies are exactly Rendering and Graphics (Geometry, Core and Vulkan reach it through them);
 # it links neither Asset nor Platform, and no module links it (the module loop below checks that).
@@ -809,7 +830,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Ui|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz|AdapterAssetIcu)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Ui|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationAssetUi|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz|AdapterAssetIcu)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -1289,6 +1310,30 @@ static_assert(std::is_same_v<
     terreate::Result<terreate::integration::asset_rendering::WorldPlacements>>);
 
 int main() { return 0; }
+]=])
+elseif(_component STREQUAL "IntegrationAssetUi")
+  # The public headers pull in Asset and Ui, so one include of each proves the usage requirements
+  # reach a consumer, and no Vulkan, GLFW or Geometry comes with them.
+  set(_consumer_source [=[
+#include <terreate/integration/asset_ui/asset_ui_error.hpp>
+#include <terreate/integration/asset_ui/text_measure.hpp>
+
+#include <type_traits>
+#include <utility>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
+#error "the Asset-Ui Integration must not expose Vulkan or GLFW"
+#endif
+
+static_assert(std::is_same_v<
+    decltype(std::declval<const terreate::integration::asset_ui::TextMeasurer &>()(
+        std::declval<const terreate::ui::MeasureRequest &>())),
+    terreate::Result<terreate::ui::Size2>>);
+
+int main() {
+  const auto empty = terreate::integration::asset_ui::fitWidth(0.0F);
+  return empty.has_value() ? 0 : 1;
+}
 ]=])
 elseif(_component STREQUAL "IntegrationRenderingGraphics")
   # The public headers pull in Rendering, Graphics (and Geometry), so one include of each proves the

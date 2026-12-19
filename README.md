@@ -352,8 +352,17 @@ array of nodes (the id of a node is its index, parents come before children, so 
 array, a root size, a direction, a content scale and an optional measure callback to one result per node: its rectangle in root space and in its
 parent's space (physical pixels, optionally snapped edge by edge to whole pixels), its effective clip rectangle and a visible flag. Placement is
 anchors plus offsets (relative), an absolute offset from the parent's origin, or a minimal stack (spacing, minimum and maximum, weights, alignment);
-every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing; the Asset text bridge, scrolling and hit
-testing are separate later work (see [Ui](docs/architecture/ui.md)).
+every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing; scrolling and hit testing are separate later work, and
+the bridge from shaped Asset text to its measure callback is the Asset-Ui Integration below (see [Ui](docs/architecture/ui.md)).
+
+The Asset-Ui Integration (#590), `Terreate::IntegrationAssetUi`, makes Asset's text layout (`layoutLines`, `layoutBidiLines`) the measure
+callback of the Ui layout, so a wrapped text gets from Ui exactly the box it is drawn in (see
+[Asset-Ui Integration](docs/architecture/asset_ui.md)). `TextMeasurer` reads an application-owned table of BORROWED shaped texts keyed by node
+index (no cache, no ownership), measures in physical pixels and maps an unconstrained request to the natural size; `layoutInRect` gives the
+layout of a text in the rectangle Ui assigned, which you draw with `placeLayout` / `placeBidiLayout` (the Integration itself needs no Graphics).
+It links exactly Asset and Ui, needs no Adapter, Vulkan or GLFW, and its option, `TERREATE_BUILD_INTEGRATION_ASSET_UI`, is on by default only
+when both `TERREATE_BUILD_ASSET` and `TERREATE_BUILD_UI` are (a configure error when asked for without one of them). Request it with
+`find_package(Terreate REQUIRED COMPONENTS IntegrationAssetUi)`. `examples/text --ui` draws a small UI laid out this way.
 
 The Asset-Rendering Integration (#286 part 3), `Terreate::IntegrationAssetRendering`, converts Asset node transforms (`TrsTransform`,
 `MatrixTransform`, `NodeTransform`) into `Transform` and `Mat4` and an `asset::LightData` plus the world matrix of its node into a
