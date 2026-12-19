@@ -57,7 +57,7 @@ cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Ui, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, IntegrationRenderingGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
+find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Ui, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, IntegrationPlatformUi, IntegrationRenderingGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
 ```
@@ -165,6 +165,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | describe a model transform (TRS), a camera view and a projection matrix with explicit depth range / reversed Z / infinite far (shared with Geometry culling and picking; Core and Geometry are the only dependencies) | [Rendering](architecture/rendering.md) | [Rendering](api/rendering.md) |
 | convert an Asset node transform (TRS or matrix) and a `LightData` placed by a world matrix into Rendering values (CPU only; you compute the world matrices) | [Asset-Rendering Integration](architecture/asset_rendering.md) | [Asset-Rendering](api/asset_rendering.md) |
 | measure shaped text (`layoutLines`, `layoutBidiLines`) for the Ui layout and lay it out in the rectangle Ui assigned (CPU only; you keep the shaped text) | [Asset-Ui Integration](architecture/asset_ui.md) | [Asset-Ui](api/asset_ui.md) |
+| turn raw Platform events (cursor, buttons, keys, text, window focus) into Ui input events with the window-to-pixel conversion (CPU only; you keep the metrics and the Ui state) | [Platform-Ui Integration](architecture/platform_ui.md) | [Platform-Ui](api/platform_ui.md) |
 | draw a mesh that is on the GPU with a `Transform`, a `View` and one directional light: unlit, Lambert or PBR (glTF metallic-roughness with one light and IBL) shader presets, the pipeline and uniform descriptions, one validated draw recorder (no scene, no sorting; `examples/mesh`, `examples/pbr`) | [Rendering-Graphics Integration](architecture/rendering_graphics.md) | [Rendering-Graphics](api/rendering_graphics.md) |
 | upload a `MeshData` to GPU buffers, explicitly | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
 | upload a `MeshData` in one call (beginner path: `uploadMeshBlocking`, or non-blocking `submitMeshUpload`) | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |

@@ -92,6 +92,19 @@ endif()
 option(TERREATE_BUILD_INTEGRATION_ASSET_UI
   "Build the optional, CPU-only Terreate Asset-Ui Integration component (text measurement for the Ui layout)"
   ${_terreate_integration_asset_ui_default})
+# The Platform-Ui Integration (#300) converts raw Platform events into Ui input events on the CPU
+# (window coordinates to physical pixels, GLFW keys to Ui keys). Same rule: on by default only when
+# both of its dependencies are, and a configure error when asked for without one of them. Platform
+# and Ui never depend on each other or on it. It links Platform and Ui only; its tests need no
+# window.
+if(TERREATE_BUILD_PLATFORM AND TERREATE_BUILD_UI)
+  set(_terreate_integration_platform_ui_default ON)
+else()
+  set(_terreate_integration_platform_ui_default OFF)
+endif()
+option(TERREATE_BUILD_INTEGRATION_PLATFORM_UI
+  "Build the optional Terreate Platform-Ui Integration component (raw Platform events to Ui input events)"
+  ${_terreate_integration_platform_ui_default})
 # The Rendering-Graphics Integration (#287, part 1) draws Rendering's values (transforms, lights) with
 # Graphics: the baseline mesh shaders and one validated draw recorder. Same rule: on by default only
 # when both of its dependencies are, and a configure error when asked for without one of them.
@@ -1436,6 +1449,18 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
   endforeach()
 endif()
 
+if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+  foreach(_terreate_integration_dependency IN ITEMS PLATFORM UI)
+    if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
+      message(FATAL_ERROR
+        "TERREATE_BUILD_INTEGRATION_PLATFORM_UI=ON requires "
+        "TERREATE_BUILD_${_terreate_integration_dependency}=ON; Terreate does "
+        "not enable a component implicitly. Enable it, or set "
+        "TERREATE_BUILD_INTEGRATION_PLATFORM_UI=OFF")
+    endif()
+  endforeach()
+endif()
+
 if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
   foreach(_terreate_integration_dependency IN ITEMS RENDERING GRAPHICS)
     if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
@@ -1879,6 +1904,9 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
 endif()
 if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
   add_subdirectory(integrations/asset-ui)
+endif()
+if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+  add_subdirectory(integrations/platform-ui)
 endif()
 if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
   add_subdirectory(integrations/rendering-graphics)
@@ -2357,6 +2385,32 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     add_library(terreate_asset_ui_header_check OBJECT ${_terreate_asset_ui_header_sources})
     target_link_libraries(terreate_asset_ui_header_check PRIVATE Terreate::IntegrationAssetUi)
     terreate_configure_target(terreate_asset_ui_header_check)
+  endif()
+
+  # #300 part 1b: the Platform-Ui Integration. The test links the Integration (Platform, Ui, Core)
+  # and builds Platform events by hand: no window, no GLFW call, no display.
+  if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+    add_executable(terreate_integration_platform_ui_tests tests/test_integration_platform_ui.cpp)
+    target_link_libraries(terreate_integration_platform_ui_tests PRIVATE
+      Terreate::IntegrationPlatformUi)
+    terreate_configure_target(terreate_integration_platform_ui_tests)
+    add_test(NAME integration.platform_ui COMMAND terreate_integration_platform_ui_tests)
+    set_tests_properties(integration.platform_ui PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.platform_ui: platform_ui=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.platform_ui: (assertion=FAIL|.*BLOCKED)")
+
+    # Header self-containment: every public header compiles alone as the first and only include.
+    set(_terreate_platform_ui_header_sources "")
+    foreach(_terreate_platform_ui_header IN ITEMS platform_ui_error convert)
+      set(_terreate_platform_ui_header_source
+        "${CMAKE_CURRENT_BINARY_DIR}/platform_ui_header_check/${_terreate_platform_ui_header}.cpp")
+      file(GENERATE OUTPUT "${_terreate_platform_ui_header_source}"
+        CONTENT "#include <terreate/integration/platform_ui/${_terreate_platform_ui_header}.hpp>\n")
+      list(APPEND _terreate_platform_ui_header_sources "${_terreate_platform_ui_header_source}")
+    endforeach()
+    add_library(terreate_platform_ui_header_check OBJECT ${_terreate_platform_ui_header_sources})
+    target_link_libraries(terreate_platform_ui_header_check PRIVATE Terreate::IntegrationPlatformUi)
+    terreate_configure_target(terreate_platform_ui_header_check)
   endif()
 
   # #287 part 1: the Rendering-Graphics Integration (Rendering, Graphics, Geometry, Core; no Asset).
@@ -4349,6 +4403,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetUiTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+    export(TARGETS terreate_integration_platform_ui
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationPlatformUiTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
   if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
     export(TARGETS terreate_integration_rendering_graphics
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationRenderingGraphicsTargets.cmake"
@@ -4507,6 +4566,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
     install(EXPORT TerreateIntegrationAssetUiTargets
       FILE TerreateIntegrationAssetUiTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+    install(EXPORT TerreateIntegrationPlatformUiTargets
+      FILE TerreateIntegrationPlatformUiTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

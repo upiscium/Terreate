@@ -17,7 +17,7 @@ the measure callback is the separate Asset-Ui Integration (#590, see "The Asset 
 | --- | --- |
 | Drawing: rectangles, text, images, any GPU object | Graphics and an Integration. Ui produces numbers; a renderer reads them. |
 | Scrolling | #300 part 2 (planned, see "Plan of #300"). |
-| Reading raw Platform events | The Platform-Ui Integration (a separate Integration, the stacked follow-up of this PR). Ui defines its own input events and includes no Platform header. |
+| Reading raw Platform events | The [Platform-Ui Integration](platform_ui.md). Ui defines its own input events and includes no Platform header. |
 | What a focused node or a clicked node DOES | The application. Ui delivers events to node indices and infers no widget meaning. |
 | Accessibility | #359. |
 | A widget set, themes, events, an application state machine, navigation | The application. A node is a rectangle with placement rules, not a widget. |
@@ -397,7 +397,7 @@ auto ok = processEvent(state, view, options, PointerMoved{{x_px, y_px}}, out);
 
 Ui defines its OWN small input vocabulary (`InputEvent`, a `std::variant`); it knows nothing of GLFW, Platform or a
 device module. Positions are PHYSICAL PIXELS in root space, the space of the layout results (see "Units and DPI"). The
-conversion from raw Platform events is the Platform-Ui Integration (a separate Integration, the stacked follow-up of this PR).
+conversion from raw Platform events is the [Platform-Ui Integration](platform_ui.md).
 
 | Event | Meaning |
 | --- | --- |
@@ -416,7 +416,7 @@ A scroll/wheel event will be APPENDED to the `InputEvent` list by part 2.
 All Ui coordinates are physical pixels. Hit testing takes physical pixel points; Ui never multiplies by a content scale.
 `point` and rectangles use the convention of `ui.md` ("Conventions") and Geometry's `ScreenPoint`: integer coordinates are
 pixel CORNERS and the centre of the pixel in column `i`, row `j` is `(i + 0.5, j + 0.5)`. A source that reports window
-(screen) coordinates, as GLFW does, must convert them first; the Platform-Ui Integration does and documents how (see its page when it lands).
+(screen) coordinates, as GLFW does, must convert them first; the Platform-Ui Integration does and documents how.
 
 ### Node flags
 
@@ -635,8 +635,8 @@ result is exactly what they say.
 
 | Part | Content | Status |
 | --- | --- | --- |
-| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | this PR |
-| 1b | The Platform-Ui Integration: raw Platform events to Ui input events, with the window-to-physical coordinate conversion | the stacked follow-up PR |
+| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | PR 1a |
+| 1b | The [Platform-Ui Integration](platform_ui.md): raw Platform events to Ui input events, with the window-to-physical coordinate conversion | this PR (stacked on 1a) |
 | 2 | Scrolling: a `Scrolled` input event appended to `InputEvent`, a scroll offset per clipping node (a further array in `InteractionView`, additive) applied in hit testing; clamping and momentum stay with the application | planned, not in this PR |
 
 The types are laid out for part 2 to be additive: `InputEvent` and `UiError` only gain values at the end, `InteractionView` gains a trailing member, `InteractionState` gains members with defaults, and `InteractionEventKind` gains a kind at the end.

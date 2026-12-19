@@ -74,6 +74,8 @@ file(MAKE_DIRECTORY "${_terreate_matrix_root}")
 # with Core and requires nothing else). It is independent of Asset, Geometry and Rendering.
 # `ARGV34` overrides the expected presence of the Asset-Ui Integration (#590; default: present when Asset
 # and Ui are both built).
+# `ARGV35` overrides the expected presence of the Platform-Ui Integration (#300; default: present when
+# Platform and Ui are both built).
 function(terreate_matrix_case name component core platform graphics)
   if("${core}" STREQUAL "ON")
     set(_asset ON)
@@ -146,6 +148,14 @@ function(terreate_matrix_case name component core platform graphics)
   endif()
   if(NOT "${ARGV34}" STREQUAL "")
     set(_expect_asset_ui "${ARGV34}")
+  endif()
+  if("${platform}" STREQUAL "ON" AND "${_ui}" STREQUAL "ON")
+    set(_expect_platform_ui ON)
+  else()
+    set(_expect_platform_ui OFF)
+  endif()
+  if(NOT "${ARGV35}" STREQUAL "")
+    set(_expect_platform_ui "${ARGV35}")
   endif()
   if("${_rendering}" STREQUAL "ON" AND "${graphics}" STREQUAL "ON")
     set(_expect_rendering_graphics ON)
@@ -246,6 +256,7 @@ function(terreate_matrix_case name component core platform graphics)
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_GRAPHICS=${_expect_asset_graphics}"
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_RENDERING=${_expect_asset_rendering}"
     "-DTERREATE_EXPECT_INTEGRATION_ASSET_UI=${_expect_asset_ui}"
+    "-DTERREATE_EXPECT_INTEGRATION_PLATFORM_UI=${_expect_platform_ui}"
     "-DTERREATE_EXPECT_INTEGRATION_RENDERING_GRAPHICS=${_expect_rendering_graphics}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_IMAGE_STB=${_expect_adapter}"
     "-DTERREATE_EXPECT_ADAPTER_ASSET_GLTF_CGLTF=${_expect_gltf}"
@@ -423,6 +434,12 @@ terreate_matrix_case(integration_asset_rendering_off Rendering ON OFF OFF "" -DT
 # ui_only above), and Asset alone has no Ui and no Integration (ui_off above).
 terreate_matrix_case(integration_asset_ui IntegrationAssetUi ON OFF OFF)
 terreate_matrix_case(integration_asset_ui_off Ui ON OFF OFF "" -DTERREATE_BUILD_INTEGRATION_ASSET_UI=OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
+
+# The Platform-Ui Integration (#300): on by default when Platform and Ui are both built (Asset, Graphics,
+# Geometry and Rendering are not needed), and an explicit OFF is respected. Platform and Ui stay free of it
+# and of each other. Platform alone (Ui OFF) has no Ui target and no Integration; Ui alone has no Platform.
+terreate_matrix_case(integration_platform_ui IntegrationPlatformUi ON ON OFF)
+terreate_matrix_case(integration_platform_ui_off Ui ON ON OFF "" -DTERREATE_BUILD_INTEGRATION_PLATFORM_UI=OFF "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" OFF)
 
 # The Rendering-Graphics Integration (#287): on by default when Rendering and Graphics are both built
 # (Asset and Platform are not needed), and an explicit OFF is respected. Rendering and Graphics stay
@@ -789,7 +806,9 @@ endif()
 # Reconfiguring an existing tree with changed BUILD_* options must update the
 # cached component selection without stale compatibility state.
 terreate_matrix_case(reconfigure Core ON OFF OFF)
-terreate_matrix_case(reconfigure Platform ON ON OFF)
+# The Platform-Ui option keeps the default computed at the first configure (Platform was OFF), so the
+# reconfigure turns it on explicitly with the other options.
+terreate_matrix_case(reconfigure Platform ON ON OFF "" -DTERREATE_BUILD_INTEGRATION_PLATFORM_UI=ON)
 
 set(_contradictory_binary "${_terreate_matrix_root}/contradictory")
 set(_contradictory_command
@@ -1231,6 +1250,55 @@ endfunction()
 
 terreate_matrix_expect_asset_ui_error(asset_ui_without_asset ASSET)
 terreate_matrix_expect_asset_ui_error(asset_ui_without_ui UI)
+
+# The Platform-Ui Integration asked for without Platform or without Ui is a configure error that names
+# what is missing, never a silent correction.
+function(terreate_matrix_expect_platform_ui_error name missing_option)
+  set(_binary "${_terreate_matrix_root}/${name}")
+  set(_command "${CMAKE_COMMAND}"
+    -S "${_terreate_source_dir}/tests/cmake/matrix-project"
+    -B "${_binary}")
+  if(DEFINED TERREATE_CMAKE_GENERATOR AND
+     NOT "${TERREATE_CMAKE_GENERATOR}" STREQUAL "")
+    list(APPEND _command -G "${TERREATE_CMAKE_GENERATOR}")
+  endif()
+  if(DEFINED TERREATE_CXX_COMPILER AND
+     NOT "${TERREATE_CXX_COMPILER}" STREQUAL "")
+    list(APPEND _command "-DCMAKE_CXX_COMPILER=${TERREATE_CXX_COMPILER}")
+  endif()
+  list(APPEND _command
+    "-DTERREATE_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    -DTERREATE_MATRIX_COMPONENT=Core
+    -DTERREATE_BUILD_CORE=ON
+    -DTERREATE_BUILD_GEOMETRY=ON
+    -DTERREATE_BUILD_RENDERING=ON
+    -DTERREATE_BUILD_INTEGRATION_PLATFORM_UI=ON)
+  foreach(_option IN ITEMS PLATFORM UI)
+    if(_option STREQUAL missing_option)
+      list(APPEND _command "-DTERREATE_BUILD_${_option}=OFF")
+    else()
+      list(APPEND _command "-DTERREATE_BUILD_${_option}=ON")
+    endif()
+  endforeach()
+  execute_process(
+    COMMAND ${_command}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error)
+  if(_result EQUAL 0)
+    message(FATAL_ERROR "${name}: the contradictory options unexpectedly configured")
+  endif()
+  string(REGEX REPLACE "[ \n]+" " " _diagnostics "${_output} ${_error}")
+  if(NOT _diagnostics MATCHES
+     "TERREATE_BUILD_INTEGRATION_PLATFORM_UI=ON requires TERREATE_BUILD_${missing_option}=ON")
+    message(FATAL_ERROR
+      "${name}: the diagnostic did not name TERREATE_BUILD_${missing_option}:\n"
+      "${_output}\n${_error}")
+  endif()
+endfunction()
+
+terreate_matrix_expect_platform_ui_error(platform_ui_without_platform PLATFORM)
+terreate_matrix_expect_platform_ui_error(platform_ui_without_ui UI)
 
 # The Rendering-Graphics Integration asked for without Rendering or without Graphics is a configure
 # error that names what is missing, never a silent correction.
