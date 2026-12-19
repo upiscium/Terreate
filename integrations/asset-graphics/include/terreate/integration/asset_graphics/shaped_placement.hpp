@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <terreate/asset/font.hpp>
+#include <terreate/asset/text_bidi_layout.hpp>
 #include <terreate/asset/text_layout.hpp>
 #include <terreate/asset/text_shape.hpp>
 #include <terreate/core/result.hpp>
@@ -155,6 +156,45 @@ struct PlaceLayoutOptions {
 [[nodiscard]] auto placeLayout(const asset::ShapeResult &shaped, const asset::TextLayout &layout,
                                const asset::FontSet &set, const PlaceLayoutOptions &options,
                                std::vector<GlyphPlacement> &out) -> terreate::Result<void>;
+
+/// Appends one `GlyphPlacement` for every glyph of every segment of every line of `layout` (made by
+/// `asset::layoutBidiLines`, text_bidi_layout.hpp, from `shaped`), line after line and, inside a
+/// line, SEGMENT after segment in the VISUAL order of the line (left to right, rule L2 of UAX #9)
+/// and, inside a segment, glyph after glyph in glyph order, to `out`. Hanging glyphs (trailing
+/// spaces, the line terminator) ARE placed, like every glyph of a line (see `placeLayout`); they
+/// lie at the end side of the line, so in a right to left paragraph they are placed LEFT of the
+/// ink, possibly outside the layout box.
+///
+/// The maths is that of `placeLayout`, per line, over the segments in visual order: the pen of a
+/// line restarts at `origin_x + line.x_offset_px` (its left edge, hanging glyphs on the left
+/// included) and a segment starts where the previous one ended; inside a segment the pen is an
+/// exact `std::int64_t` count of font units starting at 0, every quantity is converted ONCE with
+/// the run's own `units_per_em` at `layout.em_pixels`, and the one number carried over from one
+/// segment to the next is a pixel value, all in binary64 with one rounding to float (after the
+/// rounding option, if chosen):
+///   - `line_x = origin_x + line.x_offset_px` and `line_y = origin_y + line.baseline_y_px`;
+///   - a glyph's x is `segment_x + px(pen) + px(x_offset)` and its y is `line_y + px(y_offset)`,
+///     where `segment_x` is `line_x` for the first segment and the previous `segment_x` plus
+///     `px(the advance sum of the previous segment)` after it.
+/// The stored `LineSegment::x_px` and `width_px` are NOT read: they are the same sums rounded to
+/// float for the caller's own use, and the placement recomputes them exactly. Mirroring of glyphs
+/// (rule L4) is the shaper's work and is already in the glyph keys; this function draws what the
+/// result says. Lines never move each other.
+///
+/// Checks, on top of those of `placeShaped` for the runs and glyphs it places: the origin is finite
+/// (`GlyphInstanceError::invalid_placement`), the rounding is an enumerator
+/// (`GlyphInstanceError::invalid_options`), `layout.em_pixels` is finite and above 0, every line
+/// has at least one segment, every segment is non-empty, names a run of `shaped` and lies inside
+/// that run's glyph range, and every line has a finite offset and baseline
+/// (`asset::TextShapeError::invalid_text_layout`). That the layout was made from THIS result cannot
+/// be checked beyond the ranges.
+///
+/// Strong guarantee: on any failure `out` is exactly as it was; a `std::bad_alloc` propagates with
+/// `out` unchanged. A layout without lines appends nothing.
+[[nodiscard]] auto placeBidiLayout(const asset::ShapeResult &shaped,
+                                   const asset::BidiTextLayout &layout, const asset::FontSet &set,
+                                   const PlaceLayoutOptions &options,
+                                   std::vector<GlyphPlacement> &out) -> terreate::Result<void>;
 
 } // namespace terreate::integration::asset_graphics
 

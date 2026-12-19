@@ -11,6 +11,7 @@ terreate_example_text                      # run until the window is closed
 terreate_example_text --frames 90 --resize-at 30 --require-validation --require-resize
 terreate_example_text --font /path/to/Font.ttf   # only when built with the FreeType Adapter
 terreate_example_text --font /path/to/Font.ttf --font /path/to/Fallback.ttf --text "Hello ✓" --em 40
+terreate_example_text --font /path/to/FontWithHebrewAndArabic.ttf --bidi --width 500   # needs the HarfBuzz and ICU Adapters too; add --rtl to force right to left
 ```
 
 `--text "<utf8>"` (needs `--font`; `--em <px>`, default 48, is its size; `--script <tag>` declares its script, default `Latn`)
@@ -20,12 +21,38 @@ the first `--font` is the requested font, the second is the fallback for the cod
 Without `--font`, `--text` is refused: the hand-built shapes have no character map. **This is the SimpleShaper**: one glyph per code
 point, no kerning, no ligatures, no right-to-left text, no complex scripts (Arabic, Indic). A script it does not serve is refused by a named
 error that is printed (`--script Arab`: `unsupported_script`); text of such a script declared as `Latn` is drawn glyph by glyph, wrongly.
-HarfBuzz is a later part of #301. `--em` and `--script` without `--text` are refused. With `--em 32` the stretched coverage line is left out (it would equal the exact one).
+The HarfBuzz path with bidirectional text is `--bidi`, below. `--em` and `--script` without `--text` are refused. With `--em 32` the stretched coverage line is left out (it would equal the exact one).
 
 The scripted form is the CTest `example.text` (SKIP, never PASS, without a window system or when
 the window system does not resize the window; see `examples/triangle`). The same scene is drawn
 offscreen, without a window, by the CTest `example.text_scene` (`tests/test_example_text_scene.cpp`),
 which is what the gate runs.
+
+## `--bidi`: a bidirectional paragraph
+
+`--bidi --font <file> [--width <px>] [--rtl]` (only with the FreeType, HarfBuzz and ICU Adapters; `text_bidi.hpp`) draws a paragraph of
+mixed-direction text through the whole chain of #560: the ICU Adapter resolves the paragraphs and the embedding levels (UAX #9), the
+HarfBuzz Adapter shapes each level run in the direction of its level (`asset::shapeBidiText`), the ICU Adapter finds the line break
+opportunities (UAX #14), `asset::layoutBidiLines` breaks the lines in logical order at `--width` (default 600 px, also the box the text
+is aligned in) and puts the segments of each line in visual order (rules L1 and L2), and `placeBidiLayout` makes the placements the glyph
+renderer draws. The alignment is `BidiAlignment::start`: a right to left paragraph ends up at the RIGHT edge of the box, a left to right
+one at the left edge. `--text "<utf8>"` supplies the string; without it a built-in paragraph of Latin, Hebrew, Arabic, digits and a
+bracket pair is drawn. Its direction is that of its first strong character; `--rtl` forces every paragraph to right to left. `--em <px>`
+is the size of the first (distance field) line; below it the same paragraph is drawn again as the exact coverage raster at 32 px. A
+second `--font` is the fallback for code points the first does not cover, as with `--text`. `--bidi` without `--font`, `--width` or
+`--rtl` without `--bidi`, and `--script` with `--bidi` (the script is detected: Arabic, else Hebrew, else Latin) are refused with a named message.
+
+What to know:
+
+- **The font must contain the glyphs** of the text. The default paragraph needs Hebrew AND Arabic glyphs, so use a font that has both (or
+  give `--text` a string the font covers, or a second `--font`); a code point no font covers is drawn as the first font's `.notdef`.
+- **Mirroring is done by HarfBuzz**: the brackets of a right to left run get the glyph of their mirror image in the shaper. The layout
+  (`layoutBidiLines`) does not mirror anything.
+- **The result is not justified** (lines are only aligned to one edge) and **there is no caret, selection or hit testing**: nothing maps a
+  pixel to a text offset or back. A paragraph is shaped with one script (Asset shapes a request with one), so text that mixes Arabic and
+  Hebrew is shaped with the Arabic features.
+- The offscreen test `example.text_scene` draws this path (`bidiCase`) with a fixture font that maps a few Hebrew letters to its glyphs,
+  because no font file with Hebrew and Arabic glyphs is available to the tests.
 
 ## What you see
 
@@ -53,6 +80,7 @@ glyph placements.
 | `text_content.hpp` | the hand-built atlases, the lines and their placements (no Vulkan) |
 | `text_font.hpp` | the optional `--font` path (FreeType Adapter only) |
 | `text_shaped.hpp` | the optional `--text` path (FreeType Adapter only): `FreetypeGlyphSource` (the FreeType `GlyphSourceView`), `shapeWith`, `shapedContent` |
+| `text_bidi.hpp` | the optional `--bidi` path (FreeType, HarfBuzz and ICU Adapters): `BidiShaping`, `shapeBidiParagraphs`, `bidiContent` |
 
 The examples are not installed. Output lines follow the other examples: `example.text: device=...`,
 `glyphs=<count> atlases=<n> kinds=<list>`, the `paths` line, and `example.text: frames=PASS presented=N`.

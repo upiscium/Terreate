@@ -2028,6 +2028,30 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.text_layout: text-layout=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.text_layout: (assertion=FAIL|.*BLOCKED)")
 
+    # #560 part 2: layoutBidiLines (rules L1 and L2 of UAX #9 per line, breaking inside right to
+    # left runs), CPU only, hand-built fonts and shaped text.
+    add_executable(terreate_asset_text_bidi_layout_tests tests/test_asset_text_bidi_layout.cpp)
+    target_link_libraries(terreate_asset_text_bidi_layout_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_bidi_layout_tests)
+    add_test(NAME asset.text_bidi_layout COMMAND terreate_asset_text_bidi_layout_tests)
+    set_tests_properties(asset.text_bidi_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_bidi_layout: text-bidi-layout=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_bidi_layout: (assertion=FAIL|.*BLOCKED)")
+
+    # The official BidiTest.txt (levels and visual order, rules L1 and L2) and DerivedBidiClass.txt
+    # (the table of bidiResetClass); found next to the file TERREATE_LINE_BREAK_TEST names (the
+    # Nix devShell sets it), SKIP without it.
+    add_executable(terreate_asset_text_bidi_conformance_tests
+      tests/test_asset_text_bidi_conformance.cpp)
+    target_link_libraries(terreate_asset_text_bidi_conformance_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_bidi_conformance_tests)
+    add_test(NAME asset.text_bidi_conformance COMMAND terreate_asset_text_bidi_conformance_tests)
+    set_tests_properties(asset.text_bidi_conformance PROPERTIES
+      SKIP_RETURN_CODE 77
+      PASS_REGULAR_EXPRESSION "asset\\.text_bidi_conformance: conformance=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_bidi_conformance: assertion=FAIL"
+      TIMEOUT 900)
+
     add_executable(terreate_asset_image_convert_tests tests/test_asset_image_convert.cpp)
     target_link_libraries(terreate_asset_image_convert_tests PRIVATE Terreate::Asset)
     terreate_configure_target(terreate_asset_image_convert_tests)
@@ -3438,6 +3462,24 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "integration\\.asset_icu\\.placed_layout: (assertion=FAIL|.*BLOCKED)")
   endif()
 
+  # #560 part 2: ICU levels and line breaks, HarfBuzz shaping (it mirrors the right to left runs),
+  # layoutBidiLines and placeBidiLayout on a fixture font with Hebrew letters (CPU only).
+  if(TERREATE_BUILD_ADAPTER_ASSET_ICU AND TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ AND
+     TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
+    add_executable(terreate_integration_asset_icu_harfbuzz_bidi_layout_tests
+      tests/test_integration_asset_icu_harfbuzz_bidi_layout.cpp)
+    target_link_libraries(terreate_integration_asset_icu_harfbuzz_bidi_layout_tests PRIVATE
+      Terreate::AdapterAssetIcu Terreate::AdapterAssetHarfbuzz Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_icu_harfbuzz_bidi_layout_tests)
+    add_test(NAME integration.asset_icu_harfbuzz.bidi_layout
+      COMMAND terreate_integration_asset_icu_harfbuzz_bidi_layout_tests)
+    set_tests_properties(integration.asset_icu_harfbuzz.bidi_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_icu_harfbuzz\\.bidi_layout: bidi_layout=PASS"
+      FAIL_REGULAR_EXPRESSION
+        "integration\\.asset_icu_harfbuzz\\.bidi_layout: (assertion=FAIL|.*BLOCKED)")
+  endif()
+
   # #475: the Draco Adapter decodes in-memory Draco meshes into a MeshData; the second test links
   # it with the glTF Adapter and wraps its function as the Draco decode callable. CPU-only, with
   # the compressed fixtures embedded as byte arrays: no file system, no display, no OS-, compiler-
@@ -3545,6 +3587,19 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(integration.asset_graphics.placed_layout PROPERTIES
       PASS_REGULAR_EXPRESSION
         "integration\\.asset_graphics\\.placed_layout: placed_layout=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
+    # #560 part 2: placeBidiLayout (a BidiTextLayout of visually ordered segments ->
+    # GlyphPlacement in pixels), CPU only.
+    add_executable(terreate_integration_asset_graphics_placed_bidi_layout_tests
+      tests/test_integration_asset_graphics_placed_bidi_layout.cpp)
+    target_link_libraries(terreate_integration_asset_graphics_placed_bidi_layout_tests PRIVATE
+      Terreate::IntegrationAssetGraphics)
+    terreate_configure_target(terreate_integration_asset_graphics_placed_bidi_layout_tests)
+    add_test(NAME integration.asset_graphics.placed_bidi_layout
+      COMMAND terreate_integration_asset_graphics_placed_bidi_layout_tests)
+    set_tests_properties(integration.asset_graphics.placed_bidi_layout PROPERTIES
+      PASS_REGULAR_EXPRESSION
+        "integration\\.asset_graphics\\.placed_bidi_layout: placed_bidi_layout=PASS"
       FAIL_REGULAR_EXPRESSION "integration\\.asset_graphics.*: (assertion=FAIL|.*BLOCKED)")
     if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
       # #301 part 3: shapeText (SimpleShaper over FreeType) -> placeShaped -> glyph instances, with
@@ -3714,6 +3769,13 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
         Terreate::AdapterAssetFreetype)
       target_compile_definitions(terreate_example_text_scene_tests PRIVATE
         TERREATE_EXAMPLE_TEXT_FREETYPE=1)
+      # The bidirectional paragraph path (#560, text_bidi.hpp) needs HarfBuzz and ICU as well.
+      if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ AND TERREATE_BUILD_ADAPTER_ASSET_ICU)
+        target_link_libraries(terreate_example_text_scene_tests PRIVATE
+          Terreate::AdapterAssetHarfbuzz Terreate::AdapterAssetIcu)
+        target_compile_definitions(terreate_example_text_scene_tests PRIVATE
+          TERREATE_EXAMPLE_TEXT_BIDI=1)
+      endif()
     endif()
     terreate_configure_target(terreate_example_text_scene_tests)
     add_test(NAME example.text_scene COMMAND terreate_example_text_scene_tests)

@@ -98,9 +98,10 @@ struct BidiTextRun {
 ///
 /// The result has one `ShapedRun` per piece in LOGICAL order, exactly as `shapeText` keeps runs;
 /// glyphs inside a run are in visual order of the run's direction. Runs are NOT reordered
-/// visually: the visual order of the runs of a line (UAX #9 rules L1 and L2) is a later part of
-/// #560. An empty text with an empty `levels` gives an empty result and does not call the shaper.
-/// Fails like `shapeText`, and with `TextShapeError::invalid_run` for invalid `levels`.
+/// visually here: the visual order of the segments of a line (UAX #9 rules L1 and L2) is
+/// layoutBidiLines of text_bidi_layout.hpp (#560 part 2). An empty text with an empty `levels`
+/// gives an empty result and does not call the shaper. Fails like `shapeText`, and with
+/// `TextShapeError::invalid_run` for invalid `levels`.
 [[nodiscard]] auto shapeBidiText(const ShapeRequest &request, std::span<const BidiLevelRun> levels,
                                  const FontSet &set, FallbackSelector selector, ShaperView shaper,
                                  const ShaperCapabilities &capabilities, const ShapeLimits &limits)

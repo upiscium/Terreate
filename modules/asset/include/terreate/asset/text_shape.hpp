@@ -35,7 +35,9 @@ enum class TextShapeError : std::uint8_t {
   text_too_long,
   /// A count is above its ShapeLimits value (code points, runs, glyphs or features).
   limit_exceeded,
-  /// A ShapedRun breaks a documented rule (ranges, contiguity, overlap, units, bidi level).
+  /// A ShapedRun breaks a documented rule (ranges, contiguity, overlap, units, bidi level), or a
+  /// bidi
+  /// level list or paragraph list does not fit (text_bidi.hpp, text_bidi_layout.hpp).
   invalid_run,
   /// A FontId is not in the FontSet.
   unknown_font,
@@ -363,8 +365,9 @@ struct ShapedRun {
 /// - Runs partition `glyphs`: the first run starts at glyph 0, each run starts where the previous
 ///   one ended and the last ends at `glyphs.size()`. Run order is the order the producer chose;
 ///   this contract never reorders runs: a cross-direction VISUAL reordering of runs is the job of
-///   a bidi stage (part 2 of #560, not implemented). Text ranges of runs do not overlap but need
-///   not be sorted or cover the whole text.
+///   a bidi stage (layoutBidiLines in text_bidi_layout.hpp, #560 part 2, orders the segments of a
+///   line visually). Text ranges of runs do not overlap but need not be sorted or cover the whole
+///   text.
 /// - Within a run the glyphs are in VISUAL order, left to right on the screen, whatever the
 ///   direction: drawing walks the glyphs in index order. For an ltr run the logical (reading)
 ///   order is the glyph order and `cluster` values never decrease along the run; for an rtl run

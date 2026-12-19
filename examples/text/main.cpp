@@ -40,9 +40,19 @@
 //   --text "<utf8>"       (needs --font) shape the string with SimpleShaper (one glyph per code
 //                         point: no kerning, ligatures, bidi or complex scripts; HarfBuzz is a
 //                         later part of #301) and draw it through placeShaped; text_shaped.hpp
-//   --em <px>             the draw size of --text (default 48)
+//   --em <px>             the draw size of --text or --bidi (default 48)
 //   --script <tag>        the declared script of --text (default Latn); a script SimpleShaper
 //                         does not serve is rejected with a named error (unsupported_script)
+//   --bidi                (needs --font; only with the FreeType, HarfBuzz and ICU Adapters) draw a
+//                         bidirectional paragraph (#560): ICU levels, HarfBuzz shaping, ICU line
+//                         breaks, layoutBidiLines at --width, placeBidiLayout; text_bidi.hpp. The
+//                         text is --text or a built-in Hebrew, Arabic, Latin and digits paragraph.
+//                         Not justified; no caret or selection mapping. --em sets the msdf size
+//                         and the second --font is a fallback, as with --text; --script is refused
+//                         (the script is detected)
+//   --width <px>          (needs --bidi) the wrap width and alignment box (default 600)
+//   --rtl                 (needs --bidi) force a right to left paragraph (default: the direction of
+//                         the first strong character)
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
@@ -70,6 +80,9 @@
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
 #include "text_font.hpp"
 #include "text_shaped.hpp"
+#endif
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+#include "text_bidi.hpp"
 #endif
 
 #define GLFW_INCLUDE_NONE
@@ -116,6 +129,13 @@ struct Options {
   std::string script = "Latn";
   bool em_given = false;
   bool script_given = false;
+  /// `--bidi`: draw a bidirectional paragraph (`--text`, or the built-in one).
+  bool bidi = false;
+  /// `--width <px>`: the wrap width of `--bidi`.
+  float width = 600.0F;
+  bool width_given = false;
+  /// `--rtl`: force a right to left paragraph.
+  bool rtl = false;
 };
 
 int fail(const char *what) {
@@ -251,18 +271,44 @@ bool parseOptions(int argc, char **argv, Options &options) {
       options.script = argv[++i];
       options.script_given = true;
 #endif
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+    } else if (argument == "--bidi") {
+      options.bidi = true;
+    } else if (argument == "--width") {
+      if (i + 1 >= argc)
+        return false;
+      char *end = nullptr;
+      const float value = std::strtof(argv[++i], &end);
+      if (end == argv[i] || *end != '\0' || !std::isfinite(value) || !(value > 0.0F))
+        return false;
+      options.width = value;
+      options.width_given = true;
+    } else if (argument == "--rtl") {
+      options.rtl = true;
+#endif
     } else {
       return false;
     }
   }
-  // --text is shaped from the fonts, so it needs at least one.
-  if (options.text && options.fonts.empty()) {
-    std::fputs("example.text: --text needs --font <file> (the hand-built shapes have no character "
-               "map)\n",
+  // --text is shaped from the fonts, so it needs at least one; so does --bidi.
+  if ((options.text || options.bidi) && options.fonts.empty()) {
+    std::fprintf(stderr,
+                 "example.text: %s needs --font <file> (the hand-built shapes have no character "
+                 "map)\n",
+                 options.bidi ? "--bidi" : "--text");
+    return false;
+  }
+  if (!options.bidi && (options.width_given || options.rtl)) {
+    std::fputs("example.text: --width and --rtl need --bidi\n", stderr);
+    return false;
+  }
+  if (options.bidi && options.script_given) {
+    std::fputs("example.text: --script is not used with --bidi (the script is detected from the "
+               "text)\n",
                stderr);
     return false;
   }
-  if (!options.text && (options.em_given || options.script_given)) {
+  if (!options.text && !options.bidi && (options.em_given || options.script_given)) {
     std::fputs("example.text: --em and --script need --text\n", stderr);
     return false;
   }
@@ -310,11 +356,41 @@ terreate::Result<text_example::SceneContent> shapedFromFiles(const Options &opti
 }
 #endif
 
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+// `--bidi`: the paragraph (`--text` or the built-in one) shaped by HarfBuzz over the font files
+// (the first requested, the second a fallback) and laid out at `--width`.
+terreate::Result<text_example::SceneContent> bidiFromFiles(const Options &options) {
+  std::vector<std::vector<char>> raw;
+  std::vector<text_example::FontFile> files;
+  raw.reserve(options.fonts.size());
+  files.reserve(options.fonts.size());
+  for (const std::string &path : options.fonts) {
+    auto bytes = readFile(path);
+    if (!bytes)
+      return std::unexpected(bytes.error());
+    raw.push_back(std::move(*bytes));
+  }
+  for (std::size_t i = 0; i < raw.size(); ++i)
+    files.push_back({std::as_bytes(std::span{raw[i]}), options.fonts[i]});
+  text_example::BidiShaping shaping;
+  if (auto opened = text_example::openBidiShaping(files, shaping); !opened)
+    return std::unexpected(opened.error());
+  const std::string_view text =
+      options.text ? std::string_view(*options.text) : text_example::default_bidi_text;
+  return text_example::bidiContent(shaping, text, options.rtl, {options.em, options.width},
+                                   options.fonts.front());
+}
+#endif
+
 // What the scene draws: the hand-built shapes, or the glyphs of a font file (with the FreeType
 // Adapter only), or a shaped `--text`. Nothing here touches the GPU.
 terreate::Result<text_example::SceneContent> loadContent(const Options &options) {
   if (options.fonts.empty())
     return text_example::handBuiltContent();
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+  if (options.bidi)
+    return bidiFromFiles(options);
+#endif
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
   if (options.text)
     return shapedFromFiles(options, *options.text);
@@ -992,6 +1068,9 @@ int main(int argc, char **argv) {
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
                          " [--font <file> [--font <fallback>]] [--text <utf8>] [--em <px>]"
                          " [--script <tag>]"
+#endif
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+                         " [--bidi [--width <px>] [--rtl]]"
 #endif
                          "   (K must be smaller than N)\n");
     return EXIT_FAILURE;

@@ -28,7 +28,7 @@ variable itself (ICU may read `ICU_DATA` to find its data) and does not consult 
 alone). Each call opens its own ICU break iterator (ICU shares the rule data), so concurrent calls need no synchronization. It is a
 function and not an object that caches an iterator: opening one is small beside the work of shaping and wrapping a text, and a
 function keeps the "no hidden state" rule of Asset's own text functions. Non-goals: hyphenation, justification, the visual reordering of bidi runs
-(part 2 of #560, [below](#bidi-levels-560-part-1)), word breaking for Chinese and Japanese phrases (ICU's `lw=phrase`, which is not selected),
+(it is Asset's `layoutBidiLines`, part 2 of #560, [below](#bidi-levels-560-part-1) and "Bidirectional lines" in [Asset](asset.md#bidirectional-lines-560-part-2): the Adapter makes the levels, Asset reorders), word breaking for Chinese and Japanese phrases (ICU's `lw=phrase`, which is not selected),
 and sandboxing ICU. **ICU is not sandboxed and has no time bound**; the text is bounded by `asset::ShapeLimits` (`max_text_bytes`,
 `max_codepoints`), which the caller chooses. ICU's line iterator uses a dictionary for scripts that are written without spaces and
 need one (Thai, Lao, Khmer, Burmese), whose data is in ICU's data library.
@@ -236,16 +236,17 @@ never passed); when the variable is set and a file cannot be found or read, or i
   overrides applied to paired brackets"): ICU pairs the brackets without the override rule N0 respects; and 64 nested bracket pairs (1), one more than the 63 of the algorithm's stack. A fourth group, a nonspacing mark after a bracket (or after a ZWJ or ZWSP after it) at the end of the line (9 lines), was ICU giving the mark the paragraph level; the Adapter corrects it (`fixMarksAfterBrackets`: only a mark at the paragraph level whose bracket has another level changes). Removing the X9 characters before calling ICU was tried and does not work (the explicit characters are what rules X1 to X8 need; BN removal changed nothing); the remaining 21 would need the explicit-level and bracket rules written again in the Adapter. For every case the test also resolves the same data
   with the other fixed paragraph direction as a control, and fails if the control matches (the comparison cannot pass vacuously).
 - Not covered by the data files and so not by the conformance test: several paragraphs in one text (the files have one paragraph per line; the unit test has hand-written cases) and the reordering
-  of the levels (rule L2) and L3, L4.
+  of the levels (rule L2, tested in Asset by `asset.text_bidi_conformance`) and L3, L4.
 
-**Not in part 1** (part 2 of #560, a later change):
-- the visual reordering of the runs of a line (rules L1 and L2 per line), done after `layoutLines`, before `placeLayout`. The levels above include L1 for the paragraph as one line; a wrapped
-  paragraph needs L1 per line (the whitespace at the end of each line), which part 2 does from the levels and the line's characters;
-- mirrored characters (rule L4: `(` shown as `)` in an rtl run);
-- the treatment of a right-to-left run by `layoutLines`. Today an rtl run is ONE unbreakable unit, and a mandatory break inside it is `invalid_break_opportunity`
-  ([Line wrapping](asset.md#line-wrapping-and-alignment-part-4)). The owner decided that this limit is resolved by the bidi stage, in part 2: lines are broken on the
-  logical order (so a break can fall inside an rtl run), and each line's runs are then reordered. In part 1 `layoutLines` is unchanged, and a multi-level `ShapeResult` must not be
-  given to it expecting a visual order; the levels and `shapeBidiText` are what part 1 makes usable.
+**Part 2 of #560 (implemented, in Asset, not in this Adapter).** The Adapter stays what part 1 made: it resolves paragraphs and levels (rules P, X, W, N, I, and L1 for the
+paragraph as one line) and makes the line break opportunities. What part 2 added is in Asset ([Bidirectional lines](asset.md#bidirectional-lines-560-part-2)), over these two outputs:
+- the lines are broken on the LOGICAL order, so a break can fall inside an rtl run (`asset::layoutBidiLines`; the old `layoutLines` is unchanged and keeps an rtl run as one unit),
+  and each line is reordered visually (rules L1, redone per line, and L2) by Asset itself, without ICU's `ubidi_getVisualMap`. L1 needs the characters, so the caller gives Asset the
+  text and the paragraphs (`BidiResult::paragraphs`) it got from `resolveBidi`; `hang_begin` of the `lineBreakOpportunities` list names only spaces, tabs, ZWSP and terminators,
+  which L1 resets;
+- the official `BidiTest.txt` `@Reorder` lines are checked against that reordering by `asset.text_bidi_conformance` (all 770241 cases);
+- mirrored characters (rule L4: `(` shown as `)` in an rtl run) are the SHAPER's: HarfBuzz does it, `SimpleShaper` refuses rtl text, and neither this Adapter nor Asset mirrors.
+Caret and selection mapping, justification and vertical text are not covered.
 
 ## Errors
 

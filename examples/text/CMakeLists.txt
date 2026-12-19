@@ -5,7 +5,7 @@
 # installed. The scene (text_content.hpp, text_scene.hpp) is also drawn offscreen by the CTest
 # example.text_scene (tests/test_example_text_scene.cpp).
 add_executable(terreate_example_text main.cpp text_content.hpp text_scene.hpp text_font.hpp
-  text_shaped.hpp)
+  text_shaped.hpp text_bidi.hpp)
 target_link_libraries(terreate_example_text PRIVATE
   Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
 target_include_directories(terreate_example_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -14,6 +14,13 @@ target_include_directories(terreate_example_text PRIVATE "${CMAKE_CURRENT_SOURCE
 if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
   target_link_libraries(terreate_example_text PRIVATE Terreate::AdapterAssetFreetype)
   target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_FREETYPE=1)
+  # `--bidi` and text_bidi.hpp (#560) add the HarfBuzz Adapter (shaping) and the ICU Adapter (the
+  # bidi levels and the line break opportunities) to the FreeType one (the glyph bitmaps).
+  if(TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ AND TERREATE_BUILD_ADAPTER_ASSET_ICU)
+    target_link_libraries(terreate_example_text PRIVATE
+      Terreate::AdapterAssetHarfbuzz Terreate::AdapterAssetIcu)
+    target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_BIDI=1)
+  endif()
 endif()
 terreate_configure_target(terreate_example_text)
 
