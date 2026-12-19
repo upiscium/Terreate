@@ -5,6 +5,8 @@
 
 #include "ui_test_support.hpp"
 
+#include <bit>
+
 #include <terreate/ui/input.hpp>
 #include <terreate/ui/interaction.hpp>
 
@@ -29,6 +31,9 @@ inline InputEvent tabKey(bool shift = false, KeyAction action = KeyAction::press
 inline InputEvent otherKey(std::int32_t key, KeyAction action = KeyAction::press) {
   return KeyEvent{UiKey::other, action, no_mods, key, key + 100, 0};
 }
+
+/// An enumeration value that is not (or not necessarily) a named one.
+template <typename E> inline E rawEnum(std::uint8_t value) { return std::bit_cast<E>(value); }
 
 inline bool sameState(const InteractionState &a, const InteractionState &b) {
   return a.hovered == b.hovered && a.pressed == b.pressed && a.pressed_button == b.pressed_button &&

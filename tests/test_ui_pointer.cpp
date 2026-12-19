@@ -220,15 +220,13 @@ void testErrors() {
                      pressButton(Button{PointerButton::primary, 3}), rig.events),
         UiError::invalid_event, "an index on a primary button");
   fails(processEvent(rig.state, rig.view(), rig.opts,
-                     releaseButton(Button{static_cast<PointerButton>(0), 0}), rig.events),
+                     releaseButton(Button{rawEnum<PointerButton>(0), 0}), rig.events),
         UiError::invalid_event, "button kind 0");
   fails(processEvent(rig.state, rig.view(), rig.opts,
-                     KeyEvent{static_cast<UiKey>(9), KeyAction::press, no_mods, 1, 1, 0},
-                     rig.events),
+                     KeyEvent{rawEnum<UiKey>(9), KeyAction::press, no_mods, 1, 1, 0}, rig.events),
         UiError::invalid_event, "an unnamed key");
   fails(processEvent(rig.state, rig.view(), rig.opts,
-                     KeyEvent{UiKey::other, static_cast<KeyAction>(0), no_mods, 1, 1, 0},
-                     rig.events),
+                     KeyEvent{UiKey::other, rawEnum<KeyAction>(0), no_mods, 1, 1, 0}, rig.events),
         UiError::invalid_event, "key action 0");
   fails(processEvent(rig.state, rig.view(), rig.opts, TextInput{U'\xD800'}, rig.events),
         UiError::invalid_event, "a surrogate");
@@ -239,7 +237,7 @@ void testErrors() {
   fails(processEvent(rig.state, rig.view(), zero, moveTo(1, 1), rig.events), UiError::invalid_event,
         "options all 0");
   InteractionOptions bad = plain_options;
-  bad.tab_wrap = static_cast<TabWrap>(7);
+  bad.tab_wrap = rawEnum<TabWrap>(7);
   fails(processEvent(rig.state, rig.view(), bad, moveTo(1, 1), rig.events), UiError::invalid_event,
         "an unnamed wrap policy");
   std::vector<NodeInteraction> shorter(rig.flags.begin(), rig.flags.end() - 1);
@@ -270,7 +268,7 @@ void testErrors() {
                  UiError::invalid_state),
         "a captured node that is not the pressed one");
   broken = keep;
-  broken.pressed_button = Button{static_cast<PointerButton>(0), 0};
+  broken.pressed_button = Button{rawEnum<PointerButton>(0), 0};
   check(hasError(processEvent(broken, rig.view(), rig.opts, moveTo(1, 1), rig.events),
                  UiError::invalid_state),
         "an invalid pressed button");
@@ -298,7 +296,12 @@ std::uint64_t hashEvents(const std::vector<InteractionEvent> &events) {
                                    static_cast<std::uint32_t>(e.raw_modifiers),
                                    static_cast<std::uint32_t>(e.code_point),
                                    (e.modifiers.shift ? 1U : 0U) | (e.modifiers.control ? 2U : 0U)};
-    hashBytes(hash, words, sizeof words);
+    for (const std::uint32_t word : words) {
+      for (unsigned shift = 0; shift < 32; shift += 8) {
+        const auto byte = static_cast<unsigned char>((word >> shift) & 0xFFU);
+        hashBytes(hash, &byte, 1);
+      }
+    }
     hashFloat(hash, e.position.x);
     hashFloat(hash, e.position.y);
   }

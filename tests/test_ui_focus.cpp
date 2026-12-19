@@ -201,7 +201,7 @@ void testSetFocus() {
   check(hasError(setFocus(rig.state, rig.view(), 99, FocusReason::programmatic, rig.events),
                  UiError::node_out_of_range),
         "out of range");
-  check(hasError(setFocus(rig.state, rig.view(), 3, static_cast<FocusReason>(0), rig.events),
+  check(hasError(setFocus(rig.state, rig.view(), 3, rawEnum<FocusReason>(0), rig.events),
                  UiError::invalid_event),
         "reason 0");
   check(sameState(rig.state, before) && rig.events.empty(), "failures change nothing");
@@ -350,7 +350,7 @@ void testExtras() {
         "focusPrevious wraps to the last");
   const InteractionState before = rig.state;
   const std::size_t size = rig.events.size();
-  check(hasError(focusNext(rig.state, rig.view(), static_cast<TabWrap>(0), rig.events),
+  check(hasError(focusNext(rig.state, rig.view(), rawEnum<TabWrap>(0), rig.events),
                  UiError::invalid_event) &&
             sameState(rig.state, before) && rig.events.size() == size,
         "an unnamed wrap policy changes nothing");
