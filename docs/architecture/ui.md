@@ -498,7 +498,7 @@ is a flat value with a `kind`, the target `node` and the members that kind reads
 | `key_forwarded` | the focused node | Any key other than Tab, with its opaque values; also release and repeat. Only when a node is focused and enabled. |
 | `text_forwarded` | the focused node | A code point, under the same rule. |
 
-Every `pointer_down` of a node is later followed by exactly one `pointer_up` or `cancelled` of the same node (the press is
+Every `pointer_down` of a node is later followed by exactly one `pointer_up` or `cancelled` of the same node (the one exception: `revalidate` drops a press whose node no longer exists, with no event, as for any vanished node; the press is
 paired), and every `capture_began` by one `capture_ended`. Sequences of one input, in order:
 
 - press: (hover change), `pointer_down`, `capture_began`, (`focus_lost`, `focus_gained` with `pointer`);

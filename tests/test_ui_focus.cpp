@@ -339,6 +339,44 @@ void testRevalidate() {
         "captured without pressed");
 }
 
+void testExtras() {
+  // focusNext / focusPrevious called directly, and their policy check.
+  Rig rig = tabRig(TabWrap::wrap);
+  check(focusNext(rig.state, rig.view(), TabWrap::stop, rig.events).has_value() &&
+            rig.state.focused == 1,
+        "focusNext from none");
+  check(focusPrevious(rig.state, rig.view(), TabWrap::wrap, rig.events).has_value() &&
+            rig.state.focused == 4,
+        "focusPrevious wraps to the last");
+  const InteractionState before = rig.state;
+  const std::size_t size = rig.events.size();
+  check(hasError(focusNext(rig.state, rig.view(), static_cast<TabWrap>(0), rig.events),
+                 UiError::invalid_event) &&
+            sameState(rig.state, before) && rig.events.size() == size,
+        "an unnamed wrap policy changes nothing");
+
+  // Losing the window focus keeps the focused node; a vanished pressed node is dropped silently.
+  Rig press = tabRig(TabWrap::wrap);
+  press.opts = policy(CapturePolicy::automatic_while_pressed, FocusOnPress::never, TabWrap::wrap);
+  check(setFocus(press.state, press.view(), 3, FocusReason::programmatic, press.events).has_value(),
+        "focus 3");
+  press.send(moveTo(5, 45));
+  press.send(pressButton());
+  press.take();
+  press.send(WindowFocusChanged{false});
+  press.take();
+  check(press.state.focused == 3, "the window focus loss keeps the focused node");
+  press.send(moveTo(5, 45));
+  press.send(pressButton());
+  press.take();
+  press.nodes.resize(3);
+  press.results.resize(3);
+  press.flags.resize(3);
+  check(revalidate(press.state, press.view(), press.events).has_value() && press.take().empty() &&
+            press.state.pressed == no_node && press.state.captured == no_node,
+        "a pressed node beyond the array is dropped without an event");
+}
+
 } // namespace
 
 int main() {
@@ -349,5 +387,6 @@ int main() {
   testSetFocus();
   testForwarding();
   testRevalidate();
+  testExtras();
   return finish("focus");
 }

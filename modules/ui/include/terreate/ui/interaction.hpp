@@ -186,7 +186,8 @@ struct InteractionEvent {
   std::uint32_t node = no_node;
   /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`.
   Button button{};
-  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`: the pointer, in physical pixels.
+  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`: the pointer, in physical
+  /// pixels (`dump` prints it for the first four only, and never the modifiers).
   Vec2 position{};
   /// `pointer_down`, `pointer_up`, `click`: the modifiers of the input that caused it.
   Modifiers modifiers{};

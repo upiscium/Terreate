@@ -6,6 +6,7 @@
 // the caller's event list as they were.
 #include <terreate/ui/interaction.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <string>
@@ -14,6 +15,9 @@
 
 #include "interaction_internal.hpp"
 #include "make_error.hpp"
+
+static_assert(terreate::ui::no_node == terreate::ui::no_parent,
+              "the pre-order walk climbs past the root through no_parent");
 
 namespace terreate::ui {
 namespace {
@@ -320,7 +324,9 @@ void apply(Work &w, const InteractionOptions &options, const InputEvent &event) 
 /// Commits a finished call: the events are appended (storage is reserved first, so the append
 /// cannot fail halfway), then the state is replaced.
 void commit(InteractionState &state, std::vector<InteractionEvent> &out, Work &w) {
-  out.reserve(out.size() + w.events.size());
+  if (const std::size_t need = out.size() + w.events.size(); need > out.capacity()) {
+    out.reserve(std::max(need, 2 * out.capacity()));
+  }
   out.insert(out.end(), w.events.begin(), w.events.end());
   state = w.state;
 }
@@ -391,8 +397,8 @@ auto navigate(InteractionState &state, const InteractionView &view, bool forward
     return ok;
   }
   if (wrap != TabWrap::wrap && wrap != TabWrap::stop) {
-    return std::unexpected(
-        makeError(UiError::invalid_event, "ui::focusNext", "the wrap policy is not a named value"));
+    return std::unexpected(makeError(UiError::invalid_event, "ui::focusNext/focusPrevious",
+                                     "the wrap policy is not a named value"));
   }
   Work work{view, state, {}};
   moveFocus(work, forward, wrap);
@@ -600,15 +606,10 @@ auto dump(std::span<const InteractionEvent> events) -> std::string {
     case Kind::pointer_down:
     case Kind::pointer_up:
     case Kind::click:
-      out += " button=";
-      appendButton(out, event.button);
-      appendPosition(out, event.position);
-      break;
     case Kind::pointer_moved:
       out += " button=";
       appendButton(out, event.button);
       appendPosition(out, event.position);
-      break;
     case Kind::focus_gained:
     case Kind::focus_lost:
       out += " reason=";

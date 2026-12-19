@@ -47,11 +47,13 @@ enum class UiError : std::uint8_t {
   /// count. After a relayout that removed nodes, `revalidate` brings the state back in range.
   node_out_of_range,
   /// (#300) An input event or an interaction option is not valid: an enumeration value is 0 or not
-  /// a named value, a `Button` of a kind other than `other` has an index, a code point is not a
+  /// a named value (also a focus reason or a wrap policy), a `Button` of a kind other than `other`
+  /// has an index, a code point is not a
   /// Unicode scalar value.
   invalid_event,
   /// (#300) An `InteractionState` is inconsistent (a pressed node without a valid button, a
-  /// captured node that is not the pressed one, a non-finite pointer).
+  /// captured node that is not the pressed one, a press or a hovered node while the pointer is
+  /// unknown, a non-finite pointer).
   invalid_state,
   /// (#300) A point is NaN or infinite.
   non_finite_point,
