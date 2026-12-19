@@ -81,6 +81,17 @@ endif()
 option(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING
   "Build the optional, CPU-only Terreate Asset-Rendering Integration component"
   ${_terreate_integration_asset_rendering_default})
+# The Asset-Ui Integration (#590) measures shaped text for the Ui measure callback on the CPU. Same
+# rule: on by default only when both of its dependencies are, and a configure error when asked for
+# without one of them. Asset and Ui never depend on each other or on it.
+if(TERREATE_BUILD_ASSET AND TERREATE_BUILD_UI)
+  set(_terreate_integration_asset_ui_default ON)
+else()
+  set(_terreate_integration_asset_ui_default OFF)
+endif()
+option(TERREATE_BUILD_INTEGRATION_ASSET_UI
+  "Build the optional, CPU-only Terreate Asset-Ui Integration component (text measurement for the Ui layout)"
+  ${_terreate_integration_asset_ui_default})
 # The Rendering-Graphics Integration (#287, part 1) draws Rendering's values (transforms, lights) with
 # Graphics: the baseline mesh shaders and one validated draw recorder. Same rule: on by default only
 # when both of its dependencies are, and a configure error when asked for without one of them.
@@ -1413,6 +1424,18 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
   endforeach()
 endif()
 
+if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+  foreach(_terreate_integration_dependency IN ITEMS ASSET UI)
+    if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
+      message(FATAL_ERROR
+        "TERREATE_BUILD_INTEGRATION_ASSET_UI=ON requires "
+        "TERREATE_BUILD_${_terreate_integration_dependency}=ON; Terreate does "
+        "not enable a component implicitly. Enable it, or set "
+        "TERREATE_BUILD_INTEGRATION_ASSET_UI=OFF")
+    endif()
+  endforeach()
+endif()
+
 if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
   foreach(_terreate_integration_dependency IN ITEMS RENDERING GRAPHICS)
     if(NOT TERREATE_BUILD_${_terreate_integration_dependency})
@@ -1853,6 +1876,9 @@ if(TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS)
 endif()
 if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
   add_subdirectory(integrations/asset-rendering)
+endif()
+if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+  add_subdirectory(integrations/asset-ui)
 endif()
 if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
   add_subdirectory(integrations/rendering-graphics)
@@ -2301,6 +2327,36 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     target_link_libraries(terreate_asset_rendering_header_check PRIVATE
       Terreate::IntegrationAssetRendering)
     terreate_configure_target(terreate_asset_rendering_header_check)
+  endif()
+
+  # #590: the CPU-only Asset-Ui Integration. The test links the Integration (Asset, Ui, Core) and
+  # nothing else: no Adapter, Graphics, Vulkan or GLFW; the text is shaped by the reference shapers
+  # over a programmatic font. -ffp-contract=off like Ui, so the golden hash does not depend on the
+  # contraction default of the compiler.
+  if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+    add_executable(terreate_integration_asset_ui_tests tests/test_integration_asset_ui.cpp)
+    target_link_libraries(terreate_integration_asset_ui_tests PRIVATE
+      Terreate::IntegrationAssetUi)
+    target_compile_options(terreate_integration_asset_ui_tests PRIVATE
+      "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>")
+    terreate_configure_target(terreate_integration_asset_ui_tests)
+    add_test(NAME integration.asset_ui COMMAND terreate_integration_asset_ui_tests)
+    set_tests_properties(integration.asset_ui PROPERTIES
+      PASS_REGULAR_EXPRESSION "integration\\.asset_ui: asset_ui=PASS"
+      FAIL_REGULAR_EXPRESSION "integration\\.asset_ui: (assertion=FAIL|.*BLOCKED)")
+
+    # Header self-containment: every public header compiles alone as the first and only include.
+    set(_terreate_asset_ui_header_sources "")
+    foreach(_terreate_asset_ui_header IN ITEMS asset_ui_error text_measure)
+      set(_terreate_asset_ui_header_source
+        "${CMAKE_CURRENT_BINARY_DIR}/asset_ui_header_check/${_terreate_asset_ui_header}.cpp")
+      file(GENERATE OUTPUT "${_terreate_asset_ui_header_source}"
+        CONTENT "#include <terreate/integration/asset_ui/${_terreate_asset_ui_header}.hpp>\n")
+      list(APPEND _terreate_asset_ui_header_sources "${_terreate_asset_ui_header_source}")
+    endforeach()
+    add_library(terreate_asset_ui_header_check OBJECT ${_terreate_asset_ui_header_sources})
+    target_link_libraries(terreate_asset_ui_header_check PRIVATE Terreate::IntegrationAssetUi)
+    terreate_configure_target(terreate_asset_ui_header_check)
   endif()
 
   # #287 part 1: the Rendering-Graphics Integration (Rendering, Graphics, Geometry, Core; no Asset).
@@ -3820,6 +3876,13 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
           TERREATE_EXAMPLE_TEXT_BIDI=1)
       endif()
     endif()
+    # The `--ui` path (#590, text_ui.hpp) needs the Asset-Ui Integration only.
+    if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+      target_link_libraries(terreate_example_text_scene_tests PRIVATE
+        Terreate::IntegrationAssetUi)
+      target_compile_definitions(terreate_example_text_scene_tests PRIVATE
+        TERREATE_EXAMPLE_TEXT_UI=1)
+    endif()
     terreate_configure_target(terreate_example_text_scene_tests)
     add_test(NAME example.text_scene COMMAND terreate_example_text_scene_tests)
     set_tests_properties(example.text_scene PROPERTIES
@@ -3827,6 +3890,22 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       SKIP_REGULAR_EXPRESSION "example\\.text_scene: text_scene=SKIP"
       FAIL_REGULAR_EXPRESSION
         "example\\.text_scene: (assertion=FAIL|.*BLOCKED|.*validation-layer=SKIP)")
+
+    # #590: the CPU half of `examples/text --ui`: the UI laid out by Ui, its text measured by the
+    # Asset-Ui Integration and placed by placeLayout, the placements checked against the rectangles.
+    # No device and no window: it always runs. The pixels are example.text_scene (uiCase).
+    if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+      add_executable(terreate_example_text_ui_tests tests/test_example_text_ui.cpp)
+      target_link_libraries(terreate_example_text_ui_tests PRIVATE
+        Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetUi)
+      target_include_directories(terreate_example_text_ui_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/text")
+      terreate_configure_target(terreate_example_text_ui_tests)
+      add_test(NAME example.text_ui COMMAND terreate_example_text_ui_tests)
+      set_tests_properties(example.text_ui PROPERTIES
+        PASS_REGULAR_EXPRESSION "example\\.text_ui: text_ui=PASS"
+        FAIL_REGULAR_EXPRESSION "example\\.text_ui: assertion=FAIL")
+    endif()
 
     add_executable(terreate_integration_asset_graphics_glyph_render_tests
       tests/test_integration_asset_graphics_glyph_render.cpp)
@@ -4265,6 +4344,11 @@ if(_terreate_has_components)
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetRenderingTargets.cmake"
       NAMESPACE Terreate::)
   endif()
+  if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+    export(TARGETS terreate_integration_asset_ui
+      FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationAssetUiTargets.cmake"
+      NAMESPACE Terreate::)
+  endif()
   if(TERREATE_BUILD_INTEGRATION_RENDERING_GRAPHICS)
     export(TARGETS terreate_integration_rendering_graphics
       FILE "${CMAKE_CURRENT_BINARY_DIR}/TerreateIntegrationRenderingGraphicsTargets.cmake"
@@ -4417,6 +4501,12 @@ if(_terreate_has_components)
   if(TERREATE_BUILD_INTEGRATION_ASSET_RENDERING)
     install(EXPORT TerreateIntegrationAssetRenderingTargets
       FILE TerreateIntegrationAssetRenderingTargets.cmake
+      NAMESPACE Terreate::
+      DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
+  endif()
+  if(TERREATE_BUILD_INTEGRATION_ASSET_UI)
+    install(EXPORT TerreateIntegrationAssetUiTargets
+      FILE TerreateIntegrationAssetUiTargets.cmake
       NAMESPACE Terreate::
       DESTINATION "${TERREATE_INSTALL_CMAKEDIR}")
   endif()

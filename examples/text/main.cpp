@@ -53,6 +53,10 @@
 //   --width <px>          (needs --bidi) the wrap width and alignment box (default 600)
 //   --rtl                 (needs --bidi) force a right to left paragraph (default: the direction of
 //                         the first strong character)
+//   --ui                  (needs the Asset-Ui Integration; no --font) lay a small UI out with
+//                         Terreate::Ui, measure its text through the Asset-Ui bridge (#590) and
+//                         draw the text inside the rectangles Ui assigned; the rectangles are
+//                         printed. Hand-built shapes only; text_ui.hpp
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
@@ -83,6 +87,9 @@
 #endif
 #if defined(TERREATE_EXAMPLE_TEXT_BIDI)
 #include "text_bidi.hpp"
+#endif
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+#include "text_ui.hpp"
 #endif
 
 #define GLFW_INCLUDE_NONE
@@ -136,6 +143,8 @@ struct Options {
   bool width_given = false;
   /// `--rtl`: force a right to left paragraph.
   bool rtl = false;
+  /// `--ui`: draw a UI laid out by Ui, its text measured by the Asset-Ui bridge.
+  bool ui = false;
 };
 
 int fail(const char *what) {
@@ -286,9 +295,19 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (argument == "--rtl") {
       options.rtl = true;
 #endif
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+    } else if (argument == "--ui") {
+      options.ui = true;
+#endif
     } else {
       return false;
     }
+  }
+  // --ui draws hand-built shapes: no font file and none of the other content modes.
+  if (options.ui && (!options.fonts.empty() || options.text || options.bidi || options.em_given ||
+                     options.script_given || options.width_given || options.rtl)) {
+    std::fputs("example.text: --ui is used alone (it draws hand-built shapes)\n", stderr);
+    return false;
   }
   // --text is shaped from the fonts, so it needs at least one; so does --bidi.
   if ((options.text || options.bidi) && options.fonts.empty()) {
@@ -382,9 +401,29 @@ terreate::Result<text_example::SceneContent> bidiFromFiles(const Options &option
 }
 #endif
 
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+// `--ui`: the UI laid out by Ui with its text measured by the bridge; the rectangles are printed.
+terreate::Result<text_example::SceneContent> uiScene() {
+  auto built = text_example::uiContent();
+  if (!built)
+    return std::unexpected(built.error());
+  for (const text_example::UiBox &box : built->boxes)
+    std::printf("example.text: ui box=%s node=%u rect=[%g,%g,%g,%g] lines=%zu glyphs=%zu\n",
+                box.name.c_str(), static_cast<unsigned>(box.node),
+                static_cast<double>(box.rect.min.x), static_cast<double>(box.rect.min.y),
+                static_cast<double>(box.rect.max.x), static_cast<double>(box.rect.max.y), box.lines,
+                box.glyphs);
+  return std::move(built->content);
+}
+#endif
+
 // What the scene draws: the hand-built shapes, or the glyphs of a font file (with the FreeType
 // Adapter only), or a shaped `--text`. Nothing here touches the GPU.
 terreate::Result<text_example::SceneContent> loadContent(const Options &options) {
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+  if (options.ui)
+    return uiScene();
+#endif
   if (options.fonts.empty())
     return text_example::handBuiltContent();
 #if defined(TERREATE_EXAMPLE_TEXT_BIDI)
@@ -1071,6 +1110,9 @@ int main(int argc, char **argv) {
 #endif
 #if defined(TERREATE_EXAMPLE_TEXT_BIDI)
                          " [--bidi [--width <px>] [--rtl]]"
+#endif
+#if defined(TERREATE_EXAMPLE_TEXT_UI)
+                         " [--ui]"
 #endif
                          "   (K must be smaller than N)\n");
     return EXIT_FAILURE;

@@ -5,7 +5,7 @@
 # installed. The scene (text_content.hpp, text_scene.hpp) is also drawn offscreen by the CTest
 # example.text_scene (tests/test_example_text_scene.cpp).
 add_executable(terreate_example_text main.cpp text_content.hpp text_scene.hpp text_font.hpp
-  text_shaped.hpp text_bidi.hpp)
+  text_shaped.hpp text_bidi.hpp text_ui.hpp)
 target_link_libraries(terreate_example_text PRIVATE
   Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
 target_include_directories(terreate_example_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -22,6 +22,12 @@ if(TERREATE_BUILD_ADAPTER_ASSET_FREETYPE)
     target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_BIDI=1)
   endif()
 endif()
+# `--ui` and text_ui.hpp (#590) lay a small UI out with Ui and measure its text through the Asset-Ui
+# Integration; they need no font file and no Adapter, only that Integration (Asset and Ui).
+if(TARGET Terreate::IntegrationAssetUi)
+  target_link_libraries(terreate_example_text PRIVATE Terreate::IntegrationAssetUi)
+  target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_UI=1)
+endif()
 terreate_configure_target(terreate_example_text)
 
 # The scripted run, with the same conventions as example.triangle: 90 frames, a resize at frame
@@ -34,3 +40,17 @@ set_tests_properties(example.text PROPERTIES
   SKIP_REGULAR_EXPRESSION "example\\.text: (frames|resize)=SKIP"
   FAIL_REGULAR_EXPRESSION "example\\.text: error"
   TIMEOUT 60)
+
+# `--ui` (#590) scripted: the UI laid out by Ui and measured by the Asset-Ui bridge, drawn for 30
+# frames with the validation layer required present and silent. SKIP, never PASS, without a window
+# system. The same scene is drawn offscreen by example.text_scene and its placements are checked
+# against the rectangles on the CPU by example.text_ui, which need no window.
+if(TARGET Terreate::IntegrationAssetUi)
+  add_test(NAME example.text_ui_window
+    COMMAND terreate_example_text --ui --frames 30 --require-validation)
+  set_tests_properties(example.text_ui_window PROPERTIES
+    PASS_REGULAR_EXPRESSION "example\\.text: frames=PASS"
+    SKIP_REGULAR_EXPRESSION "example\\.text: frames=SKIP"
+    FAIL_REGULAR_EXPRESSION "example\\.text: error"
+    TIMEOUT 60)
+endif()
