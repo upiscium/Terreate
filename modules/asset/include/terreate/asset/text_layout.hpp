@@ -6,8 +6,8 @@
 // engine: no UAX #14 line breaking in Asset itself (the optional ICU Adapter,
 // terreate/adapter/asset_icu/line_break.hpp, #561, makes the BreakOpportunity list with kinsoku),
 // no hyphenation, no justification and no bidi reordering (see "Text layout" in
-// docs/architecture/asset.md). The UI layout of #299 may
-// supersede it later.
+// docs/architecture/asset.md; text_bidi_layout.hpp is the bidi counterpart, #560 part 2). The UI
+// layout of #299 may supersede it later.
 
 #include <cstdint>
 #include <limits>
@@ -215,12 +215,12 @@ struct TextLayout {
 ///    gives. Every output is rounded once to float. Offsets do not count.
 ///  - Order. The runs are taken as they stand, in run order, the glyphs of a run in glyph order:
 ///    the logical order across runs is the run order. Nothing is reordered: a line with runs of
-///    both directions is left as it is (the reordering is part 2 of #560, not implemented;
-///    text_bidi.hpp has the levels). A right to left run is ONE UNBREAKABLE UNIT: optional breaks
-///    inside it, and emergency breaks, are not made; a mandatory break inside it is
-///    invalid_break_opportunity. This limit is meant to be resolved by the bidi stage, in part 2 of
-///    #560 (docs/architecture/asset_icu.md), not here. Trailing spaces and terminators of an rtl
-///    run do not hang (they count toward the width).
+///    both directions is left as it is. A right to left run is ONE UNBREAKABLE UNIT: optional
+///    breaks inside it, and emergency breaks, are not made; a mandatory break inside it is
+///    invalid_break_opportunity. Trailing spaces and terminators of an rtl run do not hang (they
+///    count toward the width). THIS IS DELIBERATE AND UNCHANGED: for mixed or right to left text
+///    use layoutBidiLines (text_bidi_layout.hpp, #560 part 2), which breaks in logical order, also
+///    inside right to left runs, and reorders each line (rules L1 and L2 of UAX #9).
 ///  - Candidates. A line may end after the last cluster or before a cluster where an
 ///    opportunity applies: opportunity offset == the `text_begin` of the cluster, or the
 ///    `text_begin` of the RUN for the first cluster of a run (the end of the text is

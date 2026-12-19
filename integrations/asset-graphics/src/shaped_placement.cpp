@@ -255,6 +255,45 @@ terreate::Result<void> placeLine(const asset::ShapeResult &shaped, const asset::
   return {};
 }
 
+constexpr const char *kBidiOperation = "placeBidiLayout";
+
+terreate::Result<void> checkBidiLayout(const asset::ShapeResult &shaped,
+                                       const asset::BidiTextLayout &layout) {
+  const auto bad = [](const std::string &detail) {
+    return std::unexpected(
+        fail(asset::TextShapeError::invalid_text_layout, kBidiOperation, detail));
+  };
+  if (!std::isfinite(layout.em_pixels) || !(layout.em_pixels > 0.0F))
+    return bad("the layout's em_pixels is not finite and above 0");
+  for (std::size_t i = 0; i < layout.lines.size(); ++i) {
+    const asset::BidiLine &line = layout.lines[i];
+    const std::string at = "line " + std::to_string(i) + ": ";
+    if (!std::isfinite(line.x_offset_px) || !std::isfinite(line.baseline_y_px))
+      return bad(at + "a position is not finite");
+    if (line.segments.empty())
+      return bad(at + "has no segment");
+    for (std::size_t s = 0; s < line.segments.size(); ++s) {
+      const asset::LineSegment &segment = line.segments[s];
+      if (segment.run >= shaped.runs.size())
+        return bad(at + "segment " + std::to_string(s) + " names a run that is not in the result");
+      const asset::ShapedRun &run = shaped.runs[segment.run];
+      if (segment.glyph_begin >= segment.glyph_end || segment.glyph_begin < run.glyph_begin ||
+          segment.glyph_end > run.glyph_end || run.glyph_end > shaped.glyphs.size())
+        return bad(at + "segment " + std::to_string(s) +
+                   " is empty or outside the glyph range of its run");
+    }
+  }
+  return {};
+}
+
+std::size_t placedCount(const asset::BidiTextLayout &layout) noexcept {
+  std::size_t count = 0;
+  for (const asset::BidiLine &line : layout.lines)
+    for (const asset::LineSegment &segment : line.segments)
+      count += segment.glyph_end - segment.glyph_begin;
+  return count;
+}
+
 } // namespace
 
 auto placeShaped(const asset::ShapeResult &shaped, const asset::FontSet &set,
@@ -307,6 +346,47 @@ auto placeLayout(const asset::ShapeResult &shaped, const asset::TextLayout &layo
     if (auto placed = placeLine(shaped, line, *scales, target, line_x, out); !placed) {
       out.erase(out.begin() + static_cast<std::ptrdiff_t>(original), out.end());
       return placed;
+    }
+  }
+  return {};
+}
+
+auto placeBidiLayout(const asset::ShapeResult &shaped, const asset::BidiTextLayout &layout,
+                     const asset::FontSet &set, const PlaceLayoutOptions &options,
+                     std::vector<GlyphPlacement> &out) -> terreate::Result<void> {
+  if (!std::isfinite(options.origin_x) || !std::isfinite(options.origin_y))
+    return std::unexpected(fail(GlyphInstanceError::invalid_placement, kBidiOperation,
+                                "the layout origin is not finite"));
+  if (!isEnumerator(options.rounding))
+    return std::unexpected(fail(GlyphInstanceError::invalid_options, kBidiOperation,
+                                "the rounding is not a PenRounding enumerator"));
+  if (auto checked = checkBidiLayout(shaped, layout); !checked)
+    return checked;
+  // Every glyph is placed at most once: a layout that names more glyphs than the result has is
+  // refused before anything is allocated.
+  if (placedCount(layout) > shaped.glyphs.size())
+    return std::unexpected(fail(asset::TextShapeError::invalid_text_layout, kBidiOperation,
+                                "the segments name more glyphs than the result has"));
+  // Resolve every run first, so a bad run fails before anything is written.
+  const auto scales = resolveScales(shaped, set, static_cast<double>(layout.em_pixels));
+  if (!scales)
+    return std::unexpected(scales.error());
+  const std::size_t original = out.size();
+  out.reserve(original + placedCount(layout));
+  for (const asset::BidiLine &line : layout.lines) {
+    const Target target{static_cast<double>(options.origin_y) +
+                            static_cast<double>(line.baseline_y_px),
+                        layout.em_pixels, options.color, options.rounding};
+    double segment_x =
+        static_cast<double>(options.origin_x) + static_cast<double>(line.x_offset_px);
+    for (const asset::LineSegment &segment : line.segments) {
+      const asset::ShapedRun &run = shaped.runs[segment.run];
+      if (auto placed = placeRun(shaped, run, {segment.glyph_begin, segment.glyph_end},
+                                 (*scales)[segment.run], target, segment_x, out);
+          !placed) {
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(original), out.end());
+        return placed;
+      }
     }
   }
   return {};

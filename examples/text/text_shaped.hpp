@@ -17,8 +17,8 @@
 // declared direction or script it does not serve is rejected with a named error
 // (`unsupported_direction`, `unsupported_script`); text of such a script that is declared as
 // Latin is NOT detected and is drawn glyph by glyph, wrongly. The HarfBuzz Adapter (#301 part 5,
-// AdapterAssetHarfbuzz) is a ShaperView for the same chain; this example does not use it yet and
-// stays on SimpleShaper.
+// AdapterAssetHarfbuzz) is a ShaperView for the same chain; `--text` stays on SimpleShaper, and
+// `--bidi` (text_bidi.hpp, which reuses the helpers of shaped_detail) uses HarfBuzz.
 #ifndef TERREATE_EXAMPLES_TEXT_TEXT_SHAPED_HPP
 #define TERREATE_EXAMPLES_TEXT_TEXT_SHAPED_HPP
 
@@ -198,6 +198,58 @@ namespace shaped_detail {
   return {};
 }
 
+/// The frame counter of `content`: the digits `0` and `1` of the first font, at the fixed place
+/// and size every shaped path uses (the bidi path of text_bidi.hpp shares it).
+[[nodiscard]] inline terreate::Result<void> fillCounter(Shaping &shaping, SceneContent &content) {
+  // The digits of the counter come from the first font: its glyphs for '0' and '1'.
+  ft::FontRasterizer &first = shaping.rasterizers.front();
+  const auto zero = first.glyphIndex(U'0');
+  const auto one = first.glyphIndex(U'1');
+  if (!zero)
+    return std::unexpected(zero.error());
+  if (!one)
+    return std::unexpected(one.error());
+  content.counter.zero = asset::GlyphKey{first.face().id, *zero};
+  content.counter.one = asset::GlyphKey{first.face().id, *one};
+  const auto zero_metrics = first.metrics(*zero);
+  const auto one_metrics = first.metrics(*one);
+  if (!zero_metrics)
+    return std::unexpected(zero_metrics.error());
+  if (!one_metrics)
+    return std::unexpected(one_metrics.error());
+  content.counter.advance_em =
+      static_cast<float>(std::max(zero_metrics->advance_x, one_metrics->advance_x)) /
+      static_cast<float>(first.face().units.units_per_em);
+  content.counter.em_pixels = 32.0F;
+  content.counter.x = 20.0F;
+  content.counter.y = 462.0F;
+  content.counter.color = {255, 150, 150, 200};
+  return {};
+}
+
+/// Bakes the glyphs `shaped` uses and the counter's digits (so `fillCounter` comes first) into the
+/// msdf atlas and the coverage atlas of `content`, and lists the glyphs without ink.
+[[nodiscard]] inline terreate::Result<void>
+bakeAtlases(Shaping &shaping, const asset::ShapeResult &shaped, SceneContent &content) {
+  font_detail::FontGlyphs baked;
+  for (const asset::GlyphKey &key : usedGlyphs(shaped, content.counter)) {
+    if (auto done = bakeGlyph(shaping, key, baked); !done)
+      return std::unexpected(done.error());
+  }
+  auto field =
+      font_detail::pack(baked.field, asset::GlyphRasterKind::msdf, asset::PadFill::replicate_edge);
+  if (!field)
+    return std::unexpected(field.error());
+  auto coverage =
+      font_detail::pack(baked.coverage, asset::GlyphRasterKind::coverage, asset::PadFill::zero);
+  if (!coverage)
+    return std::unexpected(coverage.error());
+  content.field = std::move(*field);
+  content.coverage = std::move(*coverage);
+  content.blank = std::move(baked.blank);
+  return {};
+}
+
 /// The rows of the shaped content. The string is placed with `placeShaped` at the rows' pens:
 /// the distance field at `em` and at `bake_em`, the coverage raster exact at `bake_em` (its glyphs
 /// rounded to whole pixels, half up) and stretched to `em`.
@@ -265,49 +317,13 @@ shapedContent(Shaping &shaping, std::string_view text, asset::ScriptTag script, 
     return std::unexpected(shaped.error());
 
   SceneContent content;
-  // The digits of the counter come from the first font: its glyphs for '0' and '1'.
-  ft::FontRasterizer &first = shaping.rasterizers.front();
-  const auto zero = first.glyphIndex(U'0');
-  const auto one = first.glyphIndex(U'1');
-  if (!zero)
-    return std::unexpected(zero.error());
-  if (!one)
-    return std::unexpected(one.error());
-  content.counter.zero = asset::GlyphKey{first.face().id, *zero};
-  content.counter.one = asset::GlyphKey{first.face().id, *one};
-  const auto zero_metrics = first.metrics(*zero);
-  const auto one_metrics = first.metrics(*one);
-  if (!zero_metrics)
-    return std::unexpected(zero_metrics.error());
-  if (!one_metrics)
-    return std::unexpected(one_metrics.error());
-  content.counter.advance_em =
-      static_cast<float>(std::max(zero_metrics->advance_x, one_metrics->advance_x)) /
-      static_cast<float>(first.face().units.units_per_em);
-  content.counter.em_pixels = 32.0F;
-  content.counter.x = 20.0F;
-  content.counter.y = 462.0F;
-  content.counter.color = {255, 150, 150, 200};
-
-  font_detail::FontGlyphs baked;
-  for (const asset::GlyphKey &key : shaped_detail::usedGlyphs(*shaped, content.counter)) {
-    if (auto done = shaped_detail::bakeGlyph(shaping, key, baked); !done)
-      return std::unexpected(done.error());
-  }
-  auto field =
-      font_detail::pack(baked.field, asset::GlyphRasterKind::msdf, asset::PadFill::replicate_edge);
-  if (!field)
-    return std::unexpected(field.error());
-  auto coverage =
-      font_detail::pack(baked.coverage, asset::GlyphRasterKind::coverage, asset::PadFill::zero);
-  if (!coverage)
-    return std::unexpected(coverage.error());
+  if (auto counted = shaped_detail::fillCounter(shaping, content); !counted)
+    return std::unexpected(counted.error());
+  if (auto baked = shaped_detail::bakeAtlases(shaping, *shaped, content); !baked)
+    return std::unexpected(baked.error());
   auto rows = shaped_detail::shapedRows(*shaped, shaping.set, em_pixels);
   if (!rows)
     return std::unexpected(rows.error());
-  content.field = std::move(*field);
-  content.coverage = std::move(*coverage);
-  content.blank = std::move(baked.blank);
   content.rows = std::move(*rows);
   content.source = "shaped text from " + std::to_string(shaping.rasterizers.size()) +
                    " font file(s) " + std::string(source_name) +

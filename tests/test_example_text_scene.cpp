@@ -21,6 +21,10 @@
 //   - with the FreeType Adapter, the SHAPED path (#301 part 3, `--text`): "ABFG" shaped over the
 //     TrueType fixture with the CFF fixture as fallback, placed by placeShaped and drawn by the
 //     same Scene; the first glyph's quad is where placeShaped puts it, checked by pixel columns.
+//   - with the FreeType, HarfBuzz and ICU Adapters, the BIDIRECTIONAL path (#560, `--bidi`): a
+//   right
+//     to left paragraph of a fixture font with Hebrew code points, wrapped inside the Hebrew run,
+//     placed by placeBidiLayout and drawn by the same Scene (see bidiCase).
 // The validation layer must be available and stay silent (tests/gpu_device_loop.hpp).
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_pool.hpp>
@@ -37,6 +41,10 @@
 #include "font_fixture_builder.hpp"
 #include "text_font.hpp"
 #include "text_shaped.hpp"
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+#include "bidi_example_fixture.hpp"
+#include "text_bidi.hpp"
+#endif
 #endif
 
 #include <algorithm>
@@ -598,6 +606,320 @@ void shapedCase(Rig &rig) {
   rig.scene.reset();
 }
 
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+/// The pixels of a glyph quad that is a solid box (a fixture glyph): the pen plus the bearings of
+/// the atlas entry, its content wide and tall. The first and last pixel inside are the ink, the
+/// pixels just outside are the clear colour.
+void checkQuad(const Image &image, const std::array<std::uint8_t, 4> &colour,
+               const terreate::integration::asset_graphics::GlyphPlacement &glyph,
+               const te::SceneContent &content) {
+  const terreate::asset::GlyphAtlasEntry *entry = nullptr;
+  for (const auto &candidate : content.coverage.entries) {
+    if (candidate.raster.glyph == glyph.glyph)
+      entry = &candidate;
+  }
+  if (!context.check(entry != nullptr, "the glyph has an atlas entry"))
+    return;
+  const auto left = static_cast<std::int64_t>(glyph.x) + entry->bearing_x_px;
+  const auto top = static_cast<std::int64_t>(glyph.y) + entry->bearing_y_px;
+  const auto right = left + static_cast<std::int64_t>(entry->content.w);
+  const auto bottom = top + static_cast<std::int64_t>(entry->content.h);
+  const auto pixel = [&](std::int64_t x, std::int64_t y) {
+    return image.at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+  };
+  const std::int64_t mid_x = (left + right) / 2;
+  const std::int64_t mid_y = (top + bottom) / 2;
+  const std::array<float, 4> clear{grey, grey, grey, 255.0F};
+  const std::array<float, 4> ink = opaque(colour);
+  context.check(near(pixel(left - 1, mid_y), clear, 1.5F), "the column left of the quad is clear");
+  context.check(near(pixel(left, mid_y), ink, 1.5F), "the first column of the quad is the ink");
+  context.check(near(pixel(right - 1, mid_y), ink, 1.5F), "the last column of the quad is the ink");
+  context.check(near(pixel(right, mid_y), clear, 1.5F), "the column right of the quad is clear");
+  context.check(near(pixel(mid_x, top - 1), clear, 1.5F), "the row above the quad is clear");
+  context.check(near(pixel(mid_x, top), ink, 1.5F), "the first row of the quad is the ink");
+  context.check(near(pixel(mid_x, bottom - 1), ink, 1.5F), "the last row of the quad is the ink");
+  context.check(near(pixel(mid_x, bottom), clear, 1.5F), "the row below the quad is clear");
+}
+
+/// One glyph of a laid-out paragraph in placement order (line after line, segments in visual
+/// order): the line, the glyph's cluster (a byte offset of the text) and its glyph id.
+struct Placed {
+  std::size_t line = 0;
+  std::uint32_t cluster = 0;
+  std::uint32_t glyph = 0;
+};
+
+std::vector<Placed> placementOrder(const terreate::asset::ShapeResult &shaped,
+                                   const terreate::asset::BidiTextLayout &layout) {
+  std::vector<Placed> order;
+  for (std::size_t line = 0; line < layout.lines.size(); ++line) {
+    for (const auto &segment : layout.lines[line].segments) {
+      for (std::uint32_t g = segment.glyph_begin; g < segment.glyph_end; ++g)
+        order.push_back({line, shaped.glyphs[g].cluster, shaped.glyphs[g].glyph.glyph.value});
+    }
+  }
+  return order;
+}
+
+/// The glyphs of one line with the given cluster, ordered by the x of their placement, left to
+/// right. `skip` leaves out one cluster (the hanging space).
+struct Visual {
+  std::vector<std::uint32_t> clusters{};
+  std::vector<std::uint32_t> glyphs{};
+};
+
+Visual visualOrder(const std::vector<Placed> &order,
+                   const std::vector<terreate::integration::asset_graphics::GlyphPlacement> &placed,
+                   std::size_t line, std::uint32_t skip) {
+  std::vector<std::size_t> indices;
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    if (order[i].line == line && order[i].cluster != skip)
+      indices.push_back(i);
+  }
+  std::ranges::sort(indices,
+                    [&](std::size_t a, std::size_t b) { return placed[a].x < placed[b].x; });
+  Visual visual;
+  for (const std::size_t i : indices) {
+    visual.clusters.push_back(order[i].cluster);
+    visual.glyphs.push_back(order[i].glyph);
+  }
+  return visual;
+}
+
+// The bidirectional path of the example (--bidi, text_bidi.hpp): a right to left paragraph of
+// three Hebrew words (with a bracket pair in the second) and "AB", wrapped at 320 px, drawn by the
+// same Scene. THE FONT IS THE FIXTURE FONT because no font file with Hebrew or Arabic glyphs is
+// available to the tests (tests/bidi_example_fixture.hpp: a replacement cmap onto the boxes of the
+// fixture). What is checked, at the placement level (the example's rows against an independent
+// call of the library functions the example chains) and in the picture:
+//   - the paragraph is right to left (level 1) and wraps INSIDE the Hebrew run: the first line
+//     holds the first two words (the logically first ones), the second the third word and "AB";
+//   - visual order: the first Hebrew letter is the rightmost glyph of the first line and ends at
+//     the right edge of the box (BidiAlignment::start), the glyph ids of the second word run the
+//     way mirroring and rule L2 say (the brackets swap), the hanging space is LEFT of the ink; in
+//     the second line "AB" (level 2) is left of the rest and keeps its own order;
+//   - the rows hold exactly the placements of an independent resolveBidi, shapeBidiText,
+//     lineBreakOpportunities, layoutBidiLines and placeBidiLayout;
+//   - every line of both rows has ink, and the quad of the first letter in the exact coverage row
+//     is a solid box where the placement says;
+//   - `--rtl` changes the paragraph level of a text that begins with a Latin letter.
+// What this cannot cover: a real font (joining, marks, other scripts), a wrap width that no word
+// fits, the window path.
+void bidiCase(Rig &rig) {
+  rig.case_name = "bidi";
+  namespace fx = terreate::tests::fontfixture;
+  namespace ag = terreate::integration::asset_graphics;
+  namespace asset = terreate::asset;
+  namespace icu = terreate::adapter::asset_icu;
+  namespace hbz = terreate::adapter::asset_harfbuzz;
+  const fx::Bytes font = bidi_example_fixture::font();
+  te::BidiShaping shaping;
+  const std::array<te::FontFile, 1> files{{{fx::view(font), "bidi-fixture.ttf"}}};
+  if (!context.succeeded(te::openBidiShaping(files, shaping), "openBidiShaping"))
+    return;
+  const std::string_view text = bidi_example_fixture::paragraph;
+  constexpr float em = 24.0F;
+  constexpr float wrap = 320.0F;
+  auto content = te::bidiContent(shaping, text, false, {em, wrap}, "fixture");
+  if (!context.succeeded(content, "bidiContent"))
+    return;
+  if (!context.check(content->rows.size() == 2 && content->rows[0].atlas == te::AtlasSlot::field &&
+                         content->rows[1].atlas == te::AtlasSlot::coverage &&
+                         content->rows[0].placed && content->rows[1].placed,
+                     "the bidi content is a field row and a coverage row with placements"))
+    return;
+
+  // The independent chain: the same library functions called here, with the example's inputs.
+  if (!shaping.harfbuzz) {
+    context.check(false, "the bidi shaping has a HarfBuzz shaper");
+    return;
+  }
+  const asset::ShapeLimits limits = asset::defaultShapeLimits();
+  icu::BidiResult levels;
+  if (!context.succeeded(
+          icu::resolveBidi(text,
+                           {icu::ParagraphDirection::auto_first_strong, asset::Utf8Policy::error},
+                           limits, levels),
+          "resolveBidi"))
+    return;
+  std::vector<asset::BidiParagraph> paragraphs;
+  paragraphs.reserve(levels.paragraphs.size());
+  for (const icu::BidiParagraph &paragraph : levels.paragraphs)
+    paragraphs.push_back({paragraph.text_begin, paragraph.text_end, paragraph.base_level});
+  const auto hebrew = asset::makeScriptTag("Hebr");
+  if (!context.succeeded(hebrew, "makeScriptTag"))
+    return;
+  const asset::ShapeRequest request(text, asset::FontId{1}, asset::Direction::ltr, *hebrew,
+                                    asset::LanguageTag{}, {}, asset::Utf8Policy::error,
+                                    asset::MissingCoverage::notdef);
+  auto selector = [](char32_t codepoint, asset::FontId requested, const asset::FontSet &set) {
+    return asset::selectFallbackByCoverage(codepoint, requested, set);
+  };
+  const auto shaped = asset::shapeBidiText(
+      request, levels.runs, shaping.base.set, asset::FallbackSelector::bind(selector),
+      asset::ShaperView::bind(*shaping.harfbuzz), hbz::HarfbuzzShaper::capabilities(), limits);
+  if (!context.succeeded(shaped, "shapeBidiText"))
+    return;
+  std::vector<asset::BreakOpportunity> breaks;
+  if (!context.succeeded(
+          icu::lineBreakOpportunities(
+              text,
+              {asset::LanguageTag{}, icu::LineBreakStrictness::normal, asset::Utf8Policy::error},
+              limits, breaks),
+          "lineBreakOpportunities"))
+    return;
+  const auto layoutAt = [&](float size) {
+    return asset::layoutBidiLines(
+        *shaped, text, asset::Utf8Policy::error, paragraphs, breaks, shaping.base.set,
+        {wrap, asset::BidiAlignment::start, size, asset::LineHeight::fromFonts(),
+         asset::OverflowPolicy::allow, 1024},
+        limits);
+  };
+  const auto field_layout = layoutAt(em);
+  const auto exact_layout = layoutAt(te::bake_em);
+  if (!context.succeeded(field_layout, "layoutBidiLines (field)") ||
+      !context.succeeded(exact_layout, "layoutBidiLines (exact)"))
+    return;
+  const auto expectedAt = [&](const asset::BidiTextLayout &layout, const te::TextRow &row,
+                              ag::PenRounding rounding) {
+    std::vector<ag::GlyphPlacement> out;
+    const ag::PlaceLayoutOptions options(ag::LayoutOrigin{row.x, row.y}, row.color, rounding);
+    context.succeeded(ag::placeBidiLayout(*shaped, layout, shaping.base.set, options, out),
+                      "placeBidiLayout");
+    return out;
+  };
+  const te::TextRow &field_row = content->rows[0];
+  const te::TextRow &exact_row = content->rows[1];
+  context.check(field_row.y == 10.0F && exact_row.y == 10.0F + field_layout->height_px + 20.0F,
+                "the exact row starts below the field row's layout box");
+  const auto same = [](const std::vector<ag::GlyphPlacement> &a,
+                       const std::vector<ag::GlyphPlacement> &b) {
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(), [](const auto &x, const auto &y) {
+             return x.glyph == y.glyph && x.x == y.x && x.y == y.y && x.em_pixels == y.em_pixels &&
+                    x.color == y.color;
+           });
+  };
+  const auto expected_field = expectedAt(*field_layout, field_row, ag::PenRounding::none);
+  const auto expected_exact =
+      expectedAt(*exact_layout, exact_row, ag::PenRounding::round_pen_to_pixel);
+  context.check(same(expected_field, field_row.placed.value_or(std::vector<ag::GlyphPlacement>{})),
+                "the example's field row is the placeBidiLayout of the independent chain");
+  context.check(same(expected_exact, exact_row.placed.value_or(std::vector<ag::GlyphPlacement>{})),
+                "the example's exact row is the placeBidiLayout of the independent chain");
+
+  // The structure of the exact layout (32 px per em: a letter 32 px, a space 16 px).
+  const std::vector<ag::GlyphPlacement> placed =
+      exact_row.placed.value_or(std::vector<ag::GlyphPlacement>{});
+  const auto order = placementOrder(*shaped, *exact_layout);
+  if (!context.check(
+          exact_layout->lines.size() == 2 && order.size() == placed.size() &&
+              shaped->runs.size() == 2 && shaped->runs[0].bidi_level == 1 &&
+              shaped->runs[1].bidi_level == 2,
+          "two lines; a level 1 run of Hebrew and spaces and a level 2 run of Latin: lines " +
+              std::to_string(exact_layout->lines.size()) + " order " +
+              std::to_string(order.size()) + "/" + std::to_string(placed.size()) + " runs " +
+              std::to_string(shaped->runs.size())))
+    return;
+  const asset::BidiLine &first = exact_layout->lines[0];
+  const asset::BidiLine &second = exact_layout->lines[1];
+  context.check(first.paragraph_level == 1 && second.paragraph_level == 1,
+                "the paragraph is right to left (the first strong character is Hebrew)");
+  context.check(
+      first.text_begin == 0 && first.text_end == 18 && second.text_begin == 18 &&
+          second.text_end == text.size(),
+      "the line breaks inside the Hebrew run: the first two words, then the third and AB");
+  context.check(first.segments.size() == 1 && first.segments[0].level == 1 &&
+                    second.segments.size() == 2 && second.segments[0].level == 2 &&
+                    second.segments[1].level == 1,
+                "the first line is one segment; in the second the level 2 'AB' comes first (left)");
+  const float right_edge = exact_row.x + wrap;
+  const auto nearly = [](float a, float b) { return std::fabs(a - b) < 0.01F; };
+  const auto glyph_at = [&](std::size_t line, std::uint32_t cluster) -> const ag::GlyphPlacement * {
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      if (order[i].line == line && order[i].cluster == cluster)
+        return &placed[i];
+    }
+    return nullptr;
+  };
+  // Line 1: the clusters of the ink, left to right, decrease (rule L2 for an all level 1 line), and
+  // the glyph ids of the second word (clusters 7 to 16) are, left to right, bet, the mirrored ')'
+  // (the glyph of '('), gimel, the mirrored '(' (the glyph of ')'), alef, bet.
+  const Visual line1 = visualOrder(order, placed, 0, 17);
+  const std::vector<std::uint32_t> clusters1{15, 14, 12, 11, 9, 7, 6, 4, 2, 0};
+  context.check(
+      line1.clusters == clusters1,
+      "line 1: the logically first word is the rightmost, clusters decrease to the right");
+  const std::vector<std::uint32_t> word2{
+      bidi_example_fixture::glyph_bet,   bidi_example_fixture::glyph_open,
+      bidi_example_fixture::glyph_gimel, bidi_example_fixture::glyph_close,
+      bidi_example_fixture::glyph_alef,  bidi_example_fixture::glyph_bet};
+  context.check(line1.glyphs.size() == 10 &&
+                    std::equal(word2.begin(), word2.end(), line1.glyphs.begin()),
+                "line 1: the brackets of the right to left word are mirrored by the shaper");
+  const ag::GlyphPlacement *alef = glyph_at(0, 0);
+  const ag::GlyphPlacement *hang = glyph_at(0, 17);
+  if (context.check(alef != nullptr && hang != nullptr,
+                    "line 1 has its first letter and its space")) {
+    context.check(
+        nearly(alef->x + te::bake_em, right_edge),
+        "line 1 is aligned to the right edge: the first letter ends at the box's right edge");
+    context.check(nearly(first.width_px, 304.0F) && nearly(first.hang_width_px, 16.0F),
+                  "line 1: 304 px of ink and a 16 px hanging space");
+    const ag::GlyphPlacement *leftmost = glyph_at(0, 15);
+    context.check(leftmost != nullptr && nearly(leftmost->x - hang->x, 16.0F),
+                  "the hanging space is LEFT of the ink in a right to left paragraph");
+  }
+  // Line 2: A, B, the space, then the third word from its last letter to its first.
+  const Visual line2 = visualOrder(order, placed, 1, UINT32_MAX);
+  const std::vector<std::uint32_t> clusters2{25, 26, 24, 22, 20, 18};
+  context.check(
+      line2.clusters == clusters2,
+      "line 2: AB (level 2) keeps its order at the left, the Hebrew word is at the right");
+  const ag::GlyphPlacement *gimel = glyph_at(1, 18);
+  context.check(gimel != nullptr && nearly(gimel->x + te::bake_em, right_edge),
+                "line 2 is aligned to the right edge too");
+
+  // The picture.
+  const te::SceneContent saved = *content;
+  auto scene = te::Scene::create(rig.gpu.device, rig.gpu.allocator, rig.gpu.queue,
+                                 std::move(*content), target_format, sceneOptions(rig));
+  if (!context.succeeded(scene, "Scene::create (bidi)"))
+    return;
+  rig.scene = std::make_unique<te::Scene>(std::move(*scene));
+  const auto image = renderFrame(rig, 1);
+  if (image) {
+    // Every line of both rows has ink in its band (the fixture glyphs stand above the baseline).
+    const std::array<std::pair<const te::TextRow *, const asset::BidiTextLayout *>, 2> rows{
+        {{&saved.rows[0], &*field_layout}, {&saved.rows[1], &*exact_layout}}};
+    for (const auto &[row, layout] : rows) {
+      for (const asset::BidiLine &line : layout->lines) {
+        te::TextRow band;
+        band.y = row->y + line.baseline_y_px;
+        band.em_pixels = layout->em_pixels;
+        checkInk(*image, band, rig.gpu.device_name);
+      }
+    }
+    // The first letter of the exact row (a solid box) is where its placement says.
+    if (alef != nullptr)
+      checkQuad(*image, exact_row.color, *alef, saved);
+  }
+  rig.scene.reset();
+
+  // `--rtl`: a text that starts with a Latin letter is left to right by itself and right to left
+  // when forced.
+  constexpr std::string_view latin_first = "AB אבג";
+  const auto automatic = te::shapeBidiParagraphs(shaping, latin_first, false);
+  const auto forced = te::shapeBidiParagraphs(shaping, latin_first, true);
+  if (context.succeeded(automatic, "shapeBidiParagraphs (auto)") &&
+      context.succeeded(forced, "shapeBidiParagraphs (rtl)")) {
+    context.check(automatic->paragraphs.size() == 1 && automatic->paragraphs[0].base_level == 0 &&
+                      forced->paragraphs.size() == 1 && forced->paragraphs[0].base_level == 1,
+                  "the first strong character decides, and --rtl forces level 1");
+  }
+}
+#endif
+
 #endif
 
 /// Every case with the per-draw data in `placement`; the frames read back are left in `rig.images`.
@@ -609,6 +931,9 @@ bool runPlacement(te::ag::GlyphDataPlacement placement, Rig &rig) {
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
   fontCase(rig);
   shapedCase(rig);
+#if defined(TERREATE_EXAMPLE_TEXT_BIDI)
+  bidiCase(rig);
+#endif
 #endif
   return true;
 }

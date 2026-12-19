@@ -106,7 +106,7 @@ function(terreate_assert_install_boundary prefix name)
     if("${_installed_relative}" MATCHES
           "\\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$" AND
        NOT "${_installed_relative}" MATCHES
-            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_bidi|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/(line_break|bidi))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
+            "^include/terreate/(core/(diagnostics|error|result)|asset/(decode|text_shape|text_bidi|text_bidi_layout|text_itemize|text_layout|text_shaper|ibl_data|ibl_error|ibl_sh|ibl_specular|ibl_brdf|font|glyph_atlas|glyph_field|glyph_pack|glyph_outline|compressed_image|compressed_mesh|image_convert|image_cube|image_data|image_process|image_resize|ktx2|mip_chain|mesh_data|model_data|primitives|resource_resolver)|geometry/(geometry_error|vector|matrix|matrix_ops|shapes|bounds|intersection|frustum|cull|ray|pick)|rendering/(rendering_error|transform|view|light|depth_sort|material)|adapter/((asset_image_stb|asset_gltf_cgltf|asset_draco|asset_meshopt)/decoder|asset_basisu/transcoder|graphics_spirv_reflect/reflect|graphics_shaderc/(compiler|messages)|asset_freetype/rasterizer|asset_harfbuzz/shaper|asset_icu/(line_break|bidi))|platform/(runtime|window|events)|integration/(platform_graphics/surface|asset_rendering/(transform|light|material|world)|rendering_graphics/(mesh_shaders|mesh_draw|pbr_shaders|pbr_draw)|asset_graphics/(upload_submit_hook|mesh_upload|mesh_upload_convenience|image_upload|image_upload_convenience|texture_upload|compressed_image_upload|compressed_image_upload_convenience|glyph_placement|glyph_index|shaped_placement|glyph_atlas_upload|glyph_atlas_upload_convenience|glyph_shaders|glyph_render|ibl_upload|ibl_upload_convenience))|graphics/(allocator|buffer|command_pool|command_buffer|transfer_commands|upload_batch|readback_batch|spirv_binary|shader_module|descriptor_set_layout|descriptor_pool|descriptor_set|descriptor_write|specialization|pipeline_layout|compute_pipeline|graphics_pipeline|pipeline_cache|transient_allocator|pipeline_commands|rendering_commands|completion|submission|retirement|image|image_view|sampler|debug_utils|surface|presentation|swapchain|swapchain_frame|swapchain_retirement|synchronization|barriers|vertex_layout|mesh_draw_info|format_properties|query_pool|memory_statistics|measurement|shader_reflection|shader_compiler|reflection_conversion|device|instance|physical_device))\\.hpp$")
       message(FATAL_ERROR
         "${name} install unexpectedly contains a source/header file: "
         "${_installed_relative}")
@@ -310,7 +310,7 @@ function(terreate_package_configure_and_install name platform graphics)
 
   terreate_assert_install_boundary("${_prefix}" "${name}")
   if(_asset)
-    foreach(_asset_header IN ITEMS decode text_shape text_bidi text_itemize text_layout text_shaper ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
+    foreach(_asset_header IN ITEMS decode text_shape text_bidi text_bidi_layout text_itemize text_layout text_shaper ibl_data ibl_error ibl_sh ibl_specular ibl_brdf font glyph_atlas glyph_field glyph_pack glyph_outline compressed_image compressed_mesh image_convert image_cube image_data image_process image_resize ktx2 mip_chain mesh_data model_data primitives resource_resolver)
       if(NOT EXISTS "${_prefix}/include/terreate/asset/${_asset_header}.hpp")
         message(FATAL_ERROR "${name} install is missing the public Asset ${_asset_header} header")
       endif()
@@ -2227,6 +2227,7 @@ set(_asset_source [=[
 #include <terreate/asset/primitives.hpp>
 #include <terreate/asset/resource_resolver.hpp>
 #include <terreate/asset/text_bidi.hpp>
+#include <terreate/asset/text_bidi_layout.hpp>
 #include <terreate/asset/text_itemize.hpp>
 #include <terreate/asset/text_layout.hpp>
 #include <terreate/asset/text_shape.hpp>
@@ -2718,6 +2719,19 @@ int main() {
   if (smoke_bad || smoke_bad.error().code() !=
                        asset::make_error_code(asset::TextShapeError::invalid_layout_options))
     return 141;
+  // #560 part 2: layoutBidiLines puts the shaped "ab" in one line of one segment (the same
+  // baseline as layoutLines), and the rule L1 table knows the space.
+  const std::vector<asset::BidiParagraph> smoke_paragraphs{{0, 2, 0}};
+  const asset::BidiLayoutOptions smoke_bidi_options(asset::kNoWrap, asset::BidiAlignment::start,
+                                                    16.0F, asset::LineHeight::fromFonts(),
+                                                    asset::OverflowPolicy::allow, 8);
+  const auto smoke_bidi = asset::layoutBidiLines(*shape_done, "ab", asset::Utf8Policy::error,
+                                                 smoke_paragraphs, {}, shape_set,
+                                                 smoke_bidi_options, shape_limits);
+  if (!smoke_bidi || smoke_bidi->lines.size() != 1 || smoke_bidi->lines[0].segments.size() != 1 ||
+      smoke_bidi->lines[0].baseline_y_px != 12.8F ||
+      asset::bidiResetClass(U' ') != asset::BidiResetClass::whitespace)
+    return 142;
   std::puts("package.asset: mesh=PASS");
   return 0;
 }
@@ -3258,6 +3272,23 @@ int main() {
   if (!placed_layout || laid_placements.size() != 2 || laid_placements[0].x != 11.0F ||
       laid_placements[1].x != 21.0F || laid_placements[0].y != 2.0F)
     return 33;
+  // #560 part 2: the same text laid out with layoutBidiLines (`end` is the right edge in a paragraph
+  // of level 0) and placed by placeBidiLayout at the same positions.
+  const asset::BidiLayoutOptions bidi_options(30.0F, asset::BidiAlignment::end, 20.0F,
+                                              asset::LineHeight::fixedPx(24.0F),
+                                              asset::OverflowPolicy::allow, 4);
+  const std::vector<asset::BidiParagraph> bidi_paragraphs{{0, 2, 0}};
+  const auto bidi_laid =
+      asset::layoutBidiLines(shaped_text, "ab", asset::Utf8Policy::error, bidi_paragraphs, {},
+                             shaped_fonts, bidi_options, asset::defaultShapeLimits());
+  if (!bidi_laid || bidi_laid->lines.size() != 1 || bidi_laid->lines[0].x_offset_px != 10.0F)
+    return 34;
+  std::vector<ag::GlyphPlacement> bidi_placements;
+  const auto placed_bidi =
+      ag::placeBidiLayout(shaped_text, *bidi_laid, shaped_fonts, layout_place, bidi_placements);
+  if (!placed_bidi || bidi_placements.size() != 2 || bidi_placements[0].x != 11.0F ||
+      bidi_placements[1].x != 21.0F || bidi_placements[0].y != 2.0F)
+    return 35;
   shaped_text.runs[0].font = asset::FontId{9};
   const auto unknown_font = ag::placeShaped(shaped_text, shaped_fonts, place_options, shaped_placements);
   if (unknown_font || shaped_placements.size() != 2 ||

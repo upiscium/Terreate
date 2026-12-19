@@ -847,10 +847,26 @@ auto placed = ag::placeLayout(shaped, *laid, fontSet, options, placements);   //
 - Hanging glyphs (trailing spaces, the line terminator) are placed like any other glyph of the line. A terminator's `.notdef` glyph would be drawn as a box: let `buildGlyphInstances` skip it (`MissingGlyphPolicy::skip`) or keep it out of the atlas.
 - Checks: the origin is finite (`GlyphInstanceError::invalid_placement`), the rounding is an enumerator (`invalid_options`), the layout is finite, with a size above 0 and non-empty, ascending, non-overlapping lines inside the glyphs of `shaped` (`asset::TextShapeError::invalid_text_layout`), and the runs and glyphs `placeShaped` checks. That the layout was made from THIS result cannot be checked beyond the ranges. Strong guarantee: on failure `out` is as it was. A layout without lines appends nothing.
 
+## Placing bidirectional lines (#560, part 2)
+
+`placeBidiLayout(shaped, layout, fontSet, options, out)` (in `shaped_placement.hpp`, CPU only) places the glyphs of an `asset::BidiTextLayout` (lines made by `asset::layoutBidiLines`, see "Bidirectional lines" in [Asset](asset.md#bidirectional-lines-560-part-2)) with the maths and the options of `placeLayout`. `placeLayout` itself is unchanged (it is for `layoutLines`, where a line is a range of glyphs); use this one for mixed or right-to-left text.
+
+```cpp
+auto laid = asset::layoutBidiLines(shaped, text, utf8, paragraphs, breaks, fontSet, bidiOptions, limits);
+const ag::PlaceLayoutOptions options(ag::LayoutOrigin{20.0F, 40.0F}, color, ag::PenRounding::none);
+auto placed = ag::placeBidiLayout(shaped, *laid, fontSet, options, placements);   // appends
+```
+
+- A line is placed SEGMENT by segment in the visual order of `BidiLine::segments`, left to right, each segment glyph by glyph in glyph order. The pen of a line starts at `origin_x + line.x_offset_px` (the left edge of the line, a hanging space at the left of a right-to-left line included, so it can lie outside the box) and its baseline is `origin_y + line.baseline_y_px`. Inside a segment the pen is an exact `int64` count of font units, every quantity is converted once with the run's own `units_per_em` at `layout.em_pixels`, and the pen carried from one segment to the next is a pixel value: the `placeLayout` rule with "segment" for "run segment". The stored `LineSegment::x_px` and `width_px` are not read (they are the same sums rounded to float, for the caller's own use).
+- For a pure left-to-right text the placements are exactly those of `placeLayout` (tested on random texts, both roundings).
+- A segment is a contiguous glyph range of one run. A right-to-left run broken over two lines is placed as two segments, the first line's being the glyph tail of the run.
+- Checks: the origin is finite (`invalid_placement`), the rounding is an enumerator (`invalid_options`), `layout.em_pixels` is finite and above 0, every line has a finite offset and baseline and at least one segment, and every segment is non-empty, names a run of `shaped` and lies inside that run's glyph range (`asset::TextShapeError::invalid_text_layout`), and the runs and glyphs `placeShaped` checks. Strong guarantee as `placeLayout`: on any failure `out` is as it was.
+- Mirroring is not done here: a mirrored glyph is the shaper's choice and is already in the glyph key.
+
 ## What is not covered
 
 - What parts 2, 3 and 4 leave out is listed in "Not covered by part 2", "Not covered by part 3" and "Not covered by part 4".
-- Bidirectional text, line layout and complex-script shaping (the rest of #301 and the application); the SimpleShaper glue is "Placing shaped text".
+- Complex-script shaping beyond what the shaper does (the rest of #301 and the application); bidirectional lines are "Placing bidirectional lines" (no caret or selection mapping, no justification); the SimpleShaper glue is "Placing shaped text".
 - Colour handling: the instance colour is not converted; `color_bgra` glyphs are indexed and placed like
   coverage glyphs, their pixel interpretation is the upload (part 2) and the shaders (part 3).
 - `GlyphInstanceError` has no `kind_mismatch`: the kind of every glyph is that of the atlas, and
