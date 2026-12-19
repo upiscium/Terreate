@@ -593,6 +593,37 @@ _terreate_case(asset_includes_asset_ui
   "dependency-direction: modules/asset/src/b\\.cpp:1: component 'asset' includes component 'integration/asset_ui'"
   ${_fx_core} ${_fx_asset}
   "modules/asset/src/b.cpp" "#include <terreate/integration/asset_ui/text_measure.hpp>")
+
+# The Platform-Ui Integration (#300) sees exactly Platform and Ui (plus Core); Asset, Graphics, GLFW, Vulkan and
+# the other Integrations are out; Platform and Ui never see each other or the bridge.
+set(_fx_platform "modules/platform/include/terreate/platform/events.hpp" "#include <cstdint>")
+_terreate_case(platform_ui_legal_includes ""
+  ${_fx_core} ${_fx_platform} ${_fx_ui}
+  "integrations/platform-ui/src/ok.cpp"
+  "#include <terreate/platform/events.hpp>\n#include <terreate/ui/layout.hpp>\n#include <terreate/core/result.hpp>")
+_terreate_case(platform_ui_includes_asset
+  "dependency-direction: integrations/platform-ui/src/g\\.cpp:2: component 'integration/platform_ui' includes component 'asset'"
+  ${_fx_core} ${_fx_asset} ${_fx_platform} ${_fx_ui}
+  "integrations/platform-ui/src/g.cpp" "#include <terreate/ui/layout.hpp>\n#include <terreate/asset/image.hpp>")
+_terreate_case(platform_ui_includes_graphics
+  "dependency-direction: integrations/platform-ui/src/g\\.cpp:2: component 'integration/platform_ui' includes component 'graphics'"
+  ${_fx_core} ${_fx_graphics} ${_fx_platform} ${_fx_ui}
+  "integrations/platform-ui/src/g.cpp" "#include <terreate/platform/events.hpp>\n#include <terreate/graphics/device.hpp>")
+_terreate_case(platform_ui_includes_platform_graphics
+  "dependency-direction: integrations/platform-ui/src/i\\.cpp:1: component 'integration/platform_ui' includes component 'integration/platform_graphics'"
+  ${_fx_core}
+  "integrations/platform-ui/src/i.cpp" "#include <terreate/integration/platform_graphics/surface.hpp>")
+_terreate_case(platform_ui_includes_glfw
+  "third-party: integrations/platform-ui/src/v\\.cpp:1: component 'integration/platform_ui' includes the glfw header"
+  "integrations/platform-ui/src/v.cpp" "#include <GLFW/glfw3.h>")
+_terreate_case(ui_includes_platform_ui
+  "dependency-direction: modules/ui/src/b\\.cpp:1: component 'ui' includes component 'integration/platform_ui'"
+  ${_fx_core}
+  "modules/ui/src/b.cpp" "#include <terreate/integration/platform_ui/convert.hpp>")
+_terreate_case(platform_includes_platform_ui
+  "dependency-direction: modules/platform/src/b\\.cpp:1: component 'platform' includes component 'integration/platform_ui'"
+  ${_fx_core}
+  "modules/platform/src/b.cpp" "#include <terreate/integration/platform_ui/convert.hpp>")
 _terreate_case(example_reaches_private_header
   "private-reach: examples/e/main\\.cpp:1: '@examples' includes \"instance_query\\.hpp\""
   ${_fx_graphics_private}
