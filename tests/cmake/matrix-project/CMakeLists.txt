@@ -15,7 +15,7 @@ if(NOT TARGET Terreate::${_component})
   message(FATAL_ERROR "expected Terreate::${_component} to be configured")
 endif()
 
-foreach(_component_name IN ITEMS Core Asset Geometry Rendering Platform Graphics)
+foreach(_component_name IN ITEMS Core Asset Geometry Rendering Ui Platform Graphics)
   string(TOUPPER "${_component_name}" _component_upper)
   if(TERREATE_EXPECT_${_component_upper})
     if(NOT TARGET Terreate::${_component_name})
@@ -50,6 +50,18 @@ if(TERREATE_EXPECT_RENDERING)
     if(NOT "${_rendering_sorted}" STREQUAL "Terreate::Core;Terreate::Geometry")
       message(FATAL_ERROR
         "Rendering must publicly link exactly Geometry and Core in ${_link_property}: ${_rendering_links}")
+    endif()
+  endforeach()
+endif()
+
+# Ui (#299) is CPU-only: its only public dependency is Core, so it receives neither Asset, Geometry,
+# Graphics, Platform, Vulkan nor GLFW through it.
+if(TERREATE_EXPECT_UI)
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_ui_links terreate_ui ${_link_property})
+    if(NOT "${_ui_links}" STREQUAL "Terreate::Core")
+      message(FATAL_ERROR
+        "Ui must publicly link exactly Core in ${_link_property}: ${_ui_links}")
     endif()
   endforeach()
 endif()
@@ -701,7 +713,7 @@ foreach(_other_target IN ITEMS terreate_core terreate_asset terreate_platform te
     endforeach()
   endif()
 endforeach()
-foreach(_module IN ITEMS core asset geometry rendering platform graphics)
+foreach(_module IN ITEMS core asset geometry rendering ui platform graphics)
   if(TARGET terreate_${_module})
     foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_target_property(_module_links terreate_${_module} ${_link_property})
@@ -714,7 +726,7 @@ foreach(_module IN ITEMS core asset geometry rendering platform graphics)
   endif()
 endforeach()
 
-foreach(_target_name IN ITEMS Core Asset Geometry Rendering Platform Graphics)
+foreach(_target_name IN ITEMS Core Asset Geometry Rendering Ui Platform Graphics)
   string(TOLOWER "${_target_name}" _target_lower)
   if(TARGET terreate_${_target_lower})
     foreach(_interface_property IN ITEMS
@@ -797,7 +809,7 @@ foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
   endif()
 endforeach()
 
-if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz|AdapterAssetIcu)$")
+if(NOT _component MATCHES "^(Core|Asset|Geometry|Rendering|Ui|Platform|Graphics|IntegrationPlatformGraphics|IntegrationAssetGraphics|IntegrationAssetRendering|IntegrationRenderingGraphics|AdapterAssetImageStb|AdapterAssetGltfCgltf|AdapterAssetDraco|AdapterAssetMeshopt|AdapterAssetBasisu|AdapterGraphicsSpirvReflect|AdapterGraphicsShaderc|AdapterAssetFreetype|AdapterAssetHarfbuzz|AdapterAssetIcu)$")
   message(FATAL_ERROR "unknown matrix component ${_component}")
 endif()
 
@@ -860,6 +872,24 @@ int main() {
   const auto view = terreate::rendering::lookAt({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
                                                 {0.0F, 1.0F, 0.0F});
   return (matrix[12] == 1.0F && !view.has_value()) ? 0 : 1;
+}
+]=])
+elseif(_component STREQUAL "Ui")
+  # One include per header proves the Ui usage requirements reach a consumer, that the consumer
+  # sees no Vulkan or GLFW header through them, and (the call) that the archive links.
+  set(_consumer_source [=[
+#include <terreate/ui/layout.hpp>
+#include <terreate/ui/node.hpp>
+
+#if defined(VK_VERSION_1_0) || defined(VULKAN_HPP_H) || defined(GLFW_VERSION_MAJOR)
+#error "Ui must not expose Vulkan or GLFW"
+#endif
+
+int main() {
+  using namespace terreate::ui;
+  const Node nodes[] = {makeAnchored(no_parent, HorizontalMode::physical, {{0, 0}, {1, 1}}, {0, 0, 0, 0})};
+  const auto result = layout(nodes, {{64.0F, 32.0F}, Direction::ltr, 1.0F, SnapPolicy::none}, {});
+  return (result.has_value() && result->size() == 1 && (*result)[0].rect.max.x == 64.0F) ? 0 : 1;
 }
 ]=])
 elseif(_component STREQUAL "Asset")

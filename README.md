@@ -345,6 +345,16 @@ matrix (`lookAt`), the perspective and orthographic projections with explicit de
 that hands the same options to Geometry's frustum extraction and screen picking; part 2 adds the punctual lights (see
 [Rendering](docs/architecture/rendering.md)).
 
+Ui (#299) is the CPU-only module that computes the rectangles of a user interface: `TERREATE_BUILD_UI` (default follows Core) builds
+`Terreate::Ui`, which depends on Core only (never on Asset, Geometry, Graphics or Platform), needs neither Vulkan nor GLFW, and is
+requested with `find_package(Terreate REQUIRED COMPONENTS Ui)`. It requires Core and never enables it implicitly. The application owns a flat
+array of nodes (the id of a node is its index, parents come before children, so a cycle is impossible); `layout` is a pure function from that
+array, a root size, a direction, a content scale and an optional measure callback to one result per node: its rectangle in root space and in its
+parent's space (physical pixels, optionally snapped edge by edge to whole pixels), its effective clip rectangle and a visible flag. Placement is
+anchors plus offsets (relative), an absolute offset from the parent's origin, or a minimal stack (spacing, minimum and maximum, weights, alignment);
+every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing; the Asset text bridge, scrolling and hit
+testing are separate later work (see [Ui](docs/architecture/ui.md)).
+
 The Asset-Rendering Integration (#286 part 3), `Terreate::IntegrationAssetRendering`, converts Asset node transforms (`TrsTransform`,
 `MatrixTransform`, `NodeTransform`) into `Transform` and `Mat4` and an `asset::LightData` plus the world matrix of its node into a
 `rendering::Light`, on the CPU only (see [Asset-Rendering Integration](docs/architecture/asset_rendering.md)). It links exactly Asset and

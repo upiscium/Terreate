@@ -1,0 +1,57 @@
+#ifndef TERREATE_UI_UI_ERROR_HPP
+#define TERREATE_UI_UI_ERROR_HPP
+
+#include <cstdint>
+#include <system_error>
+
+namespace terreate::ui {
+
+/// The failures that the validating and layout functions of Ui report (#299). Values start at 1;
+/// new values are appended at the END (never reorder, never reuse a value), so that later parts
+/// can extend the enumeration. A failed call returns the error and nothing else: no partial
+/// result.
+enum class UiError : std::uint8_t {
+  /// A value that is read is NaN or infinite (a `max_size` of `+infinity` is the one allowed
+  /// infinity: it means "unbounded").
+  non_finite_input = 1,
+  /// A size, minimum, maximum, spacing, padding, weight or the root size is negative.
+  invalid_size,
+  /// A `min_size` is above its `max_size` on an axis.
+  invalid_range,
+  /// `content_scale` is not above 0.
+  invalid_scale,
+  /// An enumeration value is 0 or not a named value, or a combination of options is not allowed
+  /// (a flow child whose parent is not a stack, a cross alignment that names the wrong axis).
+  invalid_option,
+  /// A parent index is not valid: the root (node 0) has a parent, another node has none, or a
+  /// parent index is not below the node's own index. Because every parent must come BEFORE its
+  /// children in the array, a cycle (and a self parent) is always reported as this error.
+  invalid_parent,
+  /// The node array is empty (the root, node 0, must exist).
+  empty_tree,
+  /// A node is content-sized but the `MeasureView` is not bound.
+  measure_not_bound,
+  /// The measure callback returned a size that is negative, NaN or infinite.
+  invalid_measure_result,
+  /// A layout result is inconsistent (`validate` of the results).
+  invalid_result,
+  /// The array has more nodes than a 32-bit node index can name.
+  too_many_nodes,
+  /// A computed coordinate does not fit in a `float` (or, with snapping, is outside +-2^24 where
+  /// whole pixels are no longer exact in a `float`).
+  value_overflow,
+};
+
+/// The category of UiError codes (name "terreate.ui").
+[[nodiscard]] auto ui_error_category() noexcept -> const std::error_category &;
+/// Makes the std::error_code of a UiError.
+[[nodiscard]] auto make_error_code(UiError error) noexcept -> std::error_code;
+
+} // namespace terreate::ui
+
+namespace std {
+/// Lets UiError convert to std::error_code.
+template <> struct is_error_code_enum<terreate::ui::UiError> : true_type {};
+} // namespace std
+
+#endif // TERREATE_UI_UI_ERROR_HPP

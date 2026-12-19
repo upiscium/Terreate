@@ -16,7 +16,7 @@ endif()
 
 # The public include trees that exist in this checkout; src/ is never an input.
 set(_terreate_doxygen_inputs "")
-foreach(_tree IN ITEMS core/include modules/asset/include modules/geometry/include modules/rendering/include modules/platform/include modules/graphics/include
+foreach(_tree IN ITEMS core/include modules/asset/include modules/geometry/include modules/rendering/include modules/ui/include modules/platform/include modules/graphics/include
         integrations/platform-graphics/include integrations/asset-graphics/include integrations/asset-rendering/include integrations/rendering-graphics/include
         adapters/asset-image-stb/include adapters/asset-gltf-cgltf/include
         adapters/asset-draco/include adapters/asset-meshopt/include
