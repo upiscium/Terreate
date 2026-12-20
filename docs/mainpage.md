@@ -13,7 +13,7 @@ namespace each:
 | Asset | `terreate::asset` | CPU-side `MeshData`: no Vulkan, no window system |
 | Geometry | `terreate::geometry` | CPU-only bounds, culling and picking math (value types `Aabb`, `Sphere`, `Obb`, `Plane`, column-major `Mat4`, conventions and numerics): depends on Core only |
 | Rendering | `terreate::rendering` | CPU-only common rendering data (`Transform`, view and projection matrices with explicit depth options, `View`): depends on Core and Geometry only |
-| Ui | `terreate::ui` | CPU-only UI layout (a node array, anchors and margins, absolute placement, a minimal stack, min/max, start/end and left/right, content scale with pixel snapping, clip metadata, a measure callback): depends on Core only |
+| Ui | `terreate::ui` | CPU-only UI layout (a node array, anchors and margins, absolute placement, a minimal stack, min/max, start/end and left/right, content scale with pixel snapping, clip metadata, a measure callback; interaction (#300): hit testing, hover, press, click, pointer capture, keyboard focus and Tab navigation as pure functions over application-owned state): depends on Core only |
 | Platform | `terreate::platform` | Runtime, Window and events |
 | Graphics | `terreate::graphics` | Vulkan Instance to Swapchain, resources, commands, submission |
 | Platform-Graphics Integration | `terreate::integration::platform_graphics` | A Window's Surface |

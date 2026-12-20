@@ -352,8 +352,16 @@ array of nodes (the id of a node is its index, parents come before children, so 
 array, a root size, a direction, a content scale and an optional measure callback to one result per node: its rectangle in root space and in its
 parent's space (physical pixels, optionally snapped edge by edge to whole pixels), its effective clip rectangle and a visible flag. Placement is
 anchors plus offsets (relative), an absolute offset from the parent's origin, or a minimal stack (spacing, minimum and maximum, weights, alignment);
-every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing; scrolling and hit testing are separate later work, and
+every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing. Scrolling is separate later work (#300 part 2), and
 the bridge from shaped Asset text to its measure callback is the Asset-Ui Integration below (see [Ui](docs/architecture/ui.md)).
+
+Ui also holds the interaction contract (#300 part 1), still Core only and testable with no window: Ui defines its own small input events (pointer move,
+button press and release, a key, a code point, window focus), the application owns one plain `InteractionState` value and a `NodeInteraction` flag
+per node (`hit_testable`, `blocks_input`, `focusable`, `enabled`), and a pure `processEvent(state, view, options, event, out_events)` updates the
+state and appends hover, pointer-down/up, click, capture, focus and forwarded key/text events for node indices. `hitTest` takes physical-pixel
+points and orders by array order (a later node is above an earlier one) over `rect` intersected with `clip`; Tab and Shift+Tab walk the focusable
+nodes in depth-first pre-order; `revalidate` brings the state in line after a relayout. Calls have the strong guarantee, no callback and no thread.
+The conversion from raw Platform events is a separate Integration (the stacked follow-up of this change).
 
 The Asset-Ui Integration (#590), `Terreate::IntegrationAssetUi`, makes Asset's text layout (`layoutLines`, `layoutBidiLines`) the measure
 callback of the Ui layout, so a wrapped text gets from Ui exactly the box it is drawn in (see

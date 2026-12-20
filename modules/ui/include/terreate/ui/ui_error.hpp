@@ -40,6 +40,25 @@ enum class UiError : std::uint8_t {
   /// A computed coordinate does not fit in a `float` (or, with snapping, is outside +-2^24 where
   /// whole pixels are no longer exact in a `float`).
   value_overflow,
+  /// (#300) The node array, the layout results and the interaction flags do not have the same
+  /// length.
+  interaction_size_mismatch,
+  /// (#300) A node index (in a state, or an argument) is neither `no_node` nor below the node
+  /// count. After a relayout that removed nodes, `revalidate` brings the state back in range.
+  node_out_of_range,
+  /// (#300) An input event or an interaction option is not valid: an enumeration value is 0 or not
+  /// a named value (also a focus reason or a wrap policy), a `Button` of a kind other than `other`
+  /// has an index, a code point is not a
+  /// Unicode scalar value.
+  invalid_event,
+  /// (#300) An `InteractionState` is inconsistent (a pressed node without a valid button, a
+  /// captured node that is not the pressed one, a press or a hovered node while the pointer is
+  /// unknown, a non-finite pointer).
+  invalid_state,
+  /// (#300) A point is NaN or infinite.
+  non_finite_point,
+  /// (#300) `setFocus` named a node that is not focusable and enabled.
+  not_focusable,
 };
 
 /// The category of UiError codes (name "terreate.ui").
