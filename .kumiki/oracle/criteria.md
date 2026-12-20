@@ -1,8 +1,8 @@
 # 判断基準
 
 ## merge
-- **C1** main へは PR だけで入れる。merge の関門は、PR の先頭の commit で CI（`just project::check` 相当）がすべて通ること。`check-fast` は関門ではない。
-- **C2** 次をすべて満たす PR は、自動で merge してよい：CI が通る、Issue の受入条件を満たす、revert で戻せる、設計セッションとは別のセッションによる独立レビュー（KAGARI の PR はそのレビュー）がすべて PASS、never.md と asking.md に当たらない。
+- **C1** main へは PR だけで入れる（main の ruleset）。merge の関門は `just project::check`（README・`docs/development/release.md`）で、PR の先頭の commit で CI（`.github/workflows/check.yml`、同じ関門）がすべて通ること。`check-fast` は関門ではない。
+- **C2** 次をすべて満たす PR は、自動で merge してよい：CI が通る、Issue の受入条件を満たす、revert で戻せる、設計セッションとは別のセッションによる独立レビュー（KAGARI の PR はそのレビュー）がすべて PASS、never.md と asking.md に当たらない。KAGARI の PR は、これに加えて、runner の試験の再実行が PR の先頭の commit で通っていること（KUMIKI ADR-0016 D5）。
 - **C3** RC の期間（rc.1 から GA まで）は、修正・文書・パッケージングの PR だけを merge する（`docs/development/release.md`）。
 
 ## close

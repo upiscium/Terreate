@@ -19,7 +19,11 @@ Unit / TaskSpec / OpenCode workflow is no longer used (KUMIKI ADR-0015).
 
 - Write acceptance criteria that can be judged from the diff and the test result.
 - The test command runs without a login shell, as the agent user, in a directory without `.git`.
-  Use the Nix devShell explicitly, e.g. `nix develop --command just project::check-in-dev-shell`,
-  or a narrower CTest selection when the full gate is not needed.
+  Enter the Nix devShell with `nix develop path:. -c <command>` (the KUMIKI README: the worktree's
+  `.git` cannot be read there), e.g. `nix develop path:. -c just project::check-in-dev-shell`, or a
+  narrower CTest selection when the full gate is not needed.
+- Without `.git`, the format and lint checks (which list files with `git ls-files`) check no files
+  in that re-run. The full gate, including format and lint, is the CI on the PR
+  (`.github/workflows/check.yml`).
 - Changes to protected files (`AGENTS.md`, `.github/workflows/**`, `.kumiki/**`, …) stop the run
   unless the Issue lists them under `### 変更する保護ファイル`.
