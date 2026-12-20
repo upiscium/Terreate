@@ -9,6 +9,7 @@
 - **C4** close するときは、何を確かめ、何を確かめていないかをコメントに書く。テストを実行できなかったものは skipped と書く（`docs/development/issue-lifecycle.md`）。
 - **C5** child Issue は、受入条件を満たす PR が merge されたら、C4 の記録つきで close してよい。親 Issue は、子が閉じても自動では閉じず、自分の完了条件で閉じる。
 - **C6** Proposal は、使い道が無い・基盤で足りる・責任の境界を破る、のどれかに当たるとき、理由を書いて not planned で close してよい（#224）。
+- **C10** ほかの PR が merge されて不要になった PR は、置き換えた PR の番号と理由を書いて、merge せずに閉じてよい。ブランチも消してよい（2026-12-21 の対話）。
 
 ## Issue の起票
 - **C7** owner が承認した親 Issue・Proposal の範囲の中での、part ごとの child Issue の起票は、自動でよい。
