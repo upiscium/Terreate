@@ -35,6 +35,7 @@ set(TERREATE_BOUNDARY_COMPONENTS
   integration/asset_graphics
   integration/asset_rendering
   integration/asset_ui
+  integration/platform_ui
   integration/rendering_graphics)
 
 # --- Allowed dependencies (a component may always include its own headers). -------------------
@@ -75,6 +76,9 @@ set(TERREATE_BOUNDARY_ALLOW_integration_asset_rendering asset rendering geometry
 # The Asset-Ui Integration (#590) sees exactly Asset and Ui, plus Core: no Geometry, Graphics, Platform,
 # Vulkan or any other Integration or Adapter; Asset and Ui never see each other or the bridge.
 set(TERREATE_BOUNDARY_ALLOW_integration_asset_ui asset ui core)
+# The Platform-Ui Integration (#300) sees exactly Platform and Ui, plus Core: no Asset, Geometry, Graphics,
+# Vulkan, GLFW or any other Integration or Adapter; Platform and Ui never see each other or the bridge.
+set(TERREATE_BOUNDARY_ALLOW_integration_platform_ui platform ui core)
 # The Rendering-Graphics Integration (#287) sees exactly Rendering and Graphics, plus Geometry and Core.
 set(TERREATE_BOUNDARY_ALLOW_integration_rendering_graphics rendering graphics geometry core)
 # Tests, examples and src/main.cpp are consumers of the installed surface, not components: they
