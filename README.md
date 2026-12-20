@@ -2,8 +2,9 @@
 
 Terreate is a code-first C++23/Vulkan rendering-support library, not an application engine.
 The application retains its own loop, scheduling, and resource lifetime decisions.
-The project uses GCC/g++, CMake, Ninja, CTest, Nix, and Just. KAGARI v0.1.0
-is an optional external, isolated Work Unit developer tool rather than a repository-owned agent runtime.
+The project uses GCC/g++, CMake, Ninja, CTest, Nix, and Just. KAGARI (the Issue-driven worker of
+KUMIKI, see `docs/development/kagari.md`) is an optional external developer tool rather than a
+repository-owned agent runtime.
 
 ## Architecture documentation
 
