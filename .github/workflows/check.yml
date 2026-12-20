@@ -1,0 +1,27 @@
+name: check
+
+# The merge gate (`just project::check`, docs/development/release.md) on every pull request and on main.
+# It runs in the pinned Nix devShell; Vulkan uses Mesa's software rasterizer, so no GPU is needed.
+# Real-GPU and real-window verification stays with the owner (docs/development/release-verification.md).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: project::check
+        run: nix develop --command just project::check-in-dev-shell
