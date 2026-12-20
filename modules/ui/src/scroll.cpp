@@ -97,6 +97,16 @@ auto checkInputs(std::span<const Node> nodes, std::span<const NodeLayout> result
           makeError(UiError::invalid_result, op,
                     "node " + std::to_string(i) + ": the layout result disagrees with the node"));
     }
+    // The same scroll-state check as the interaction view: a scale of 0 or a non-finite maximum
+    // would otherwise give NaN offsets without an error.
+    const ScrollInfo &info = results[i].scroll;
+    if (info.container && (!std::isfinite(info.content_scale) || !(info.content_scale > 0.0F) ||
+                           !std::isfinite(info.max_offset.x) || !std::isfinite(info.max_offset.y) ||
+                           info.max_offset.x < 0.0F || info.max_offset.y < 0.0F)) {
+      return std::unexpected(makeError(
+          UiError::invalid_result, op,
+          "node " + std::to_string(i) + ": the scroll state of the layout result is not usable"));
+    }
   }
   return {};
 }

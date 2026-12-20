@@ -752,7 +752,9 @@ Appended `UiError` values 19 to 25 (see "Errors and diagnostics"): `scroll_offse
 `scroll_without_clip`, `invalid_scroll_axes`, `invalid_scroll_option`, `not_scroll_container` and `invalid_scroll_target`. A
 `Scrolled` event with a unit that is not named is `invalid_event`. All validation happens before anything is written, and
 `processEvent` keeps its STRONG GUARANTEE (no partial output, the state unchanged on failure). The view check also requires
-the layout results to agree with the nodes about which nodes are scroll containers (`invalid_result`).
+the layout results to agree with the nodes about which nodes are scroll containers, and the scroll state of each container
+result to be usable (finite `content_scale` above 0, finite `max_offset` not negative) (`invalid_result`); `scrollIntoView`
+and `scrollIntoViewChain` make the same checks.
 
 ### Not included
 

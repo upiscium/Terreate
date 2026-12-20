@@ -670,6 +670,17 @@ void testScrollIntoViewErrors() {
   bad(scrollIntoView(rig.nodes, fewer, rig.offsets, 1, 2, margin(0)),
       UiError::interaction_size_mismatch, "results of another length");
   bad(scrollIntoView({}, {}, {}, 0, 0, margin(0)), UiError::empty_tree, "empty arrays");
+  std::vector<NodeLayout> unusable = rig.results;
+  unusable[1].scroll.content_scale = 0.0F;
+  bad(scrollIntoView(rig.nodes, unusable, rig.offsets, 1, 2, margin(0)), UiError::invalid_result,
+      "a container result with scale 0");
+  check(hasError(scrollIntoViewChain(rig.nodes, unusable, rig.offsets, 2, margin(0)),
+                 UiError::invalid_result),
+        "chain: a container result with scale 0");
+  unusable = rig.results;
+  unusable[1].scroll.max_offset.y = std::numeric_limits<float>::infinity();
+  bad(scrollIntoView(rig.nodes, unusable, rig.offsets, 1, 2, margin(0)), UiError::invalid_result,
+      "a container result with an infinite maximum");
   check(hasError(scrollIntoViewChain(rig.nodes, rig.results, rig.offsets, 99, margin(0)),
                  UiError::node_out_of_range),
         "chain: target out of range");
