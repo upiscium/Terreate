@@ -8,5 +8,6 @@
 | `kagari:approved` の付与 | owner か設計セッションが書いた Issue で、criteria.md#C7 |
 | PR の merge | criteria.md#C1・C2・C3 |
 | Issue の close | criteria.md#C4・C5・C6 |
+| 置き換わった PR の close | criteria.md#C10 |
 | リリースの時期の提案、release Issue の下書き | criteria.md#C9 |
 | 設計セッションの commit・push | 今の扱いのまま（毎回、owner の許可を得る） |
