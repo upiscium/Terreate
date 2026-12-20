@@ -3624,8 +3624,14 @@ int main() {
   if (!tab || !tab->has_value()) return 3;
   const auto *key = std::get_if<ui::KeyEvent>(&**tab);
   if (key == nullptr || key->key != ui::UiKey::tab || !key->modifiers.shift) return 4;
-  const auto ignored = pu::toUiInput(metrics, plat::Scrolled{0.0, 1.0});
-  if (!ignored || ignored->has_value()) return 5;
+  // GLFW's wheel y 1 (away from the user) is a Ui delta of -1 line (the view moves up).
+  const auto wheel = pu::toUiInput(metrics, plat::Scrolled{0.0, 1.0});
+  if (!wheel || !wheel->has_value()) return 5;
+  const auto *scrolled = std::get_if<ui::Scrolled>(&**wheel);
+  if (scrolled == nullptr || scrolled->unit != ui::ScrollUnit::lines || scrolled->delta.x != 0.0F ||
+      scrolled->delta.y != -1.0F) return 9;
+  const auto ignored = pu::toUiInput(metrics, plat::CloseRequested{});
+  if (!ignored || ignored->has_value()) return 10;
   const auto bad = pu::toUiInput(metrics, plat::MouseButtonInput{-1, plat::InputAction::press, 0});
   if (bad || bad.error().code() != pu::make_error_code(pu::PlatformUiError::invalid_button)) return 6;
   if (!pu::updateMetrics(metrics, plat::FramebufferResized{300, 300})) return 7;
