@@ -29,6 +29,9 @@ auto isNamed(KeyAction value) noexcept -> bool {
   return value >= KeyAction::release && value <= KeyAction::repeat;
 }
 auto isNamed(UiKey value) noexcept -> bool { return value >= UiKey::other && value <= UiKey::tab; }
+auto isNamed(ScrollUnit value) noexcept -> bool {
+  return value >= ScrollUnit::pixels && value <= ScrollUnit::lines;
+}
 
 } // namespace detail
 
@@ -60,6 +63,14 @@ auto validate(const InputEvent &event) -> terreate::Result<void> {
           }
           if (!detail::isNamed(value.action)) {
             return std::unexpected(invalidEvent("a key action is not a named value"));
+          }
+        } else if constexpr (std::is_same_v<T, Scrolled>) {
+          if (!detail::isNamed(value.unit)) {
+            return std::unexpected(invalidEvent("a scroll unit is not a named value"));
+          }
+          if (!std::isfinite(value.delta.x) || !std::isfinite(value.delta.y)) {
+            return std::unexpected(
+                makeError(UiError::non_finite_scroll, op, "the scroll delta is NaN or infinite"));
           }
         } else if constexpr (std::is_same_v<T, TextInput>) {
           const auto cp = static_cast<std::uint32_t>(value.code_point);

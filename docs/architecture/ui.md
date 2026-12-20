@@ -16,7 +16,7 @@ the measure callback is the separate Asset-Ui Integration (#590, see "The Asset 
 | Non-goal | Where it belongs instead |
 | --- | --- |
 | Drawing: rectangles, text, images, any GPU object | Graphics and an Integration. Ui produces numbers; a renderer reads them. |
-| Scrolling | #300 part 2 (planned, see "Plan of #300"). |
+| Scroll STATE, scrollbars, keyboard scrolling, kinetic inertia, overscroll bounce, scroll animation | The application. Ui translates the content by offsets it is given and turns wheel and drag input into offset events ("Scrolling", #300 part 2); it keeps no offset. |
 | Reading raw Platform events | The [Platform-Ui Integration](platform_ui.md). Ui defines its own input events and includes no Platform header. |
 | What a focused node or a clicked node DOES | The application. Ui delivers events to node indices and infers no widget meaning. |
 | Accessibility | #359. |
@@ -59,9 +59,9 @@ the request imports Ui and Core.
 - **Direction.** The ROOT has a required `Direction` (`ltr` or `rtl`) in `LayoutOptions`; it resolves every logical
   value in the tree. There is no per-node direction in this part.
 - **No hidden defaults.** Every option and every enumeration is required; 0 is invalid for each (`Placement`,
-  `HorizontalMode`, `Container`, `StackDirection`, `MainAlign`, `CrossAlign`, `Direction`, `SnapPolicy`). The
-  `makeAnchored`, `makeAbsolute` and `makeFlow` helpers set the members they do not take to neutral values (no
-  container, no clip, not content-sized, minimum 0, maximum unbounded) and take the rest as arguments.
+  `HorizontalMode`, `Container`, `StackDirection`, `MainAlign`, `CrossAlign`, `Direction`, `SnapPolicy`, `ScrollAxes`).
+  The `makeAnchored`, `makeAbsolute` and `makeFlow` helpers set the members they do not take to neutral values (no
+  container, no clip, not content-sized, minimum 0, maximum unbounded, not a scroll container) and take the rest as arguments.
 - **Types are plain values.** `Node` and the results are copyable aggregates with no pointer. The measure callback is the
   one borrowed thing (a non-owning view).
 
@@ -100,6 +100,7 @@ A member is read only by the placement or container that names it; the other mem
 | `size`, `weight`, `cross_align` | `flow` | Base size, share of the free main-axis space, cross-axis placement. |
 | `min_size`, `max_size` | all but the root | Limits applied after anchoring or flowing. `max_size` may be `+infinity` (`unbounded_size`). |
 | `stack` | `container == stack` | Direction, main-axis alignment, spacing, padding. |
+| `scroll` | all (#300 part 2) | `ScrollAxes`: `none`, or the axes on which the node's content scrolls (see "Scrolling"). A scroll container needs `clip_children`. |
 
 ## Positioning semantics
 
@@ -354,10 +355,12 @@ struct NodeLayout {
   bool visible;
   bool measured;
   Size2 content_size;   // the last measure answer, {0,0} when not measured
+  ScrollInfo scroll;    // (#300 part 2) a scroll container's content size, max offset, effective offset; else zero
 };
 ```
 
-- `layout(nodes, options, measure)` returns `Result<std::vector<NodeLayout>>`: one result per node at the node's
+- `layout(nodes, options, measure)` (and, with scroll containers, `layout(nodes, options, scroll_offsets, measure)`, see
+  "Scrolling") returns `Result<std::vector<NodeLayout>>`: one result per node at the node's
   index, or an error and nothing else. It validates first, so no result is ever computed from an invalid tree.
 - `validate(span<const Node>)`, `validate(const LayoutOptions &)` and `validate(span<const NodeLayout>)` are
   separate and public: the first two are what `layout` calls; the third checks a result array (finite, ordered, a
@@ -382,7 +385,7 @@ ui layout: 3 nodes
 Interaction is hit testing, pointer hover, press, click and capture, keyboard focus, Tab navigation and the forwarding of
 keys and text, all as PURE functions over values the application owns. It is in the same module (`Terreate::Ui`, headers
 `input.hpp` and `interaction.hpp`), still depends on Core only, and is testable with no window, no GPU and no rendering.
-Scrolling is the second part of #300 (see "Plan of #300"). Ui does not infer what a node MEANS: a node is a rectangle with
+Scrolling (wheel, drag, `scrollIntoView`) is the second part of #300 and has its own section, "Scrolling". Ui does not infer what a node MEANS: a node is a rectangle with
 flags, an event goes to a node index, and what a button or a text field does with it is the application's.
 
 ```cpp
@@ -407,9 +410,8 @@ conversion from raw Platform events is the [Platform-Ui Integration](platform_ui
 | `ButtonPressed{button, modifiers}`, `ButtonReleased{...}` | A button changed at the LAST KNOWN pointer position. `Button` is `{primary, secondary, tertiary, other + index}`; the index is 0 unless `other`, so two buttons are equal exactly when `==`. |
 | `KeyEvent{key, action, modifiers, key_code, scancode, raw_modifiers}` | `key` is the one thing Ui interprets: `UiKey::tab` (navigation). Everything else is `UiKey::other`; `key_code`, `scancode` and `raw_modifiers` are opaque plain integers that go to the focused node's owner unchanged (they are NOT a copy of GLFW's key enumeration). |
 | `TextInput{code_point}` | One Unicode scalar value, to the focused node. |
-| `WindowFocusChanged{focused}` | Losing the window focus cancels a pressed button. |
-
-A scroll/wheel event will be APPENDED to the `InputEvent` list by part 2.
+| `WindowFocusChanged{focused}` | Losing the window focus cancels a pressed button and ends a drag. |
+| `Scrolled{delta, unit}` | (part 2, appended to the variant) A wheel or scroll gesture at the last known pointer position: `delta` is the movement of the view in screen directions in `pixels` or `lines`. See "Scrolling". |
 
 ### Units and DPI
 
@@ -465,19 +467,24 @@ state. Indices are positions in the node array; `no_node` is "none".
 | `captured` | `pressed` while the press is active under `CapturePolicy::automatic_while_pressed`, else none. |
 | `focused` | The node with the keyboard focus. The application owns it and may set it with `setFocus`. |
 | `pointer`, `pointer_known` | The last pointer position; unknown until the first `PointerMoved` and after `PointerLeft`. |
+| `press_position`, `dragged`, `drag_button`, `drag_pointer`, `drag_offset` | (part 2) Where the active press began, and the scroll container being dragged (`no_node` when none) with its button, the pointer and the offset (logical) at the drag start. A drag and a press are never active together. See "Scrolling". |
 
 The state is validated before every call: indices are `no_node` or below the node count (`node_out_of_range`), a pressed
 node has a valid button and a known pointer, a captured node is the pressed one (`invalid_state`).
 
 ### Options
 
-`InteractionOptions` has three REQUIRED members; 0 is invalid (`invalid_event`), there are no defaults.
+`InteractionOptions` has five REQUIRED members; 0 is invalid (`invalid_event` for the three enumerations, `invalid_scroll_option`
+for the two numbers added by part 2), there are no defaults. A value of `InteractionOptions` written with only the first three
+members (part 1) now has `lines_to_pixels` and `drag_threshold` 0 and is refused.
 
 | Member | Values |
 | --- | --- |
 | `capture` | `none`: the release goes to what is under the pointer. `automatic_while_pressed`: a press captures the pointer for the pressed node; the release always ends on it. |
 | `focus_on_press` | `never`, or `primary_press`: a primary press focuses the nearest focusable and enabled ancestor-or-self of the target (nested focusable nodes: the innermost wins); a primary press on nothing, or on a node without such an ancestor, CLEARS the focus. A press swallowed by a disabled node or a blocker leaves the focus alone. Other buttons never change the focus. |
 | `tab_wrap` | `wrap`: Tab at the last focusable node goes to the first (Shift+Tab the reverse). `stop`: the focus stays at the ends. |
+| `lines_to_pixels` | (part 2) Physical pixels in one line of a `Scrolled` event with `ScrollUnit::lines`; finite and above 0. |
+| `drag_threshold` | (part 2) Physical pixels the pointer must move from the press position, strictly more than which, before the press becomes a scroll drag; finite and above 0. |
 
 ### Output events
 
@@ -492,11 +499,13 @@ is a flat value with a `kind`, the target `node` and the members that kind reads
 | `capture_began` | the pressed node | After `pointer_down`, when the policy captures. |
 | `pointer_up` | with capture: the captured node; without: the node under the pointer, if any | The active button was released. |
 | `click` | the pressed node | The active button was released while the pointer is over the pressed node (the node under the pointer at the release is the one pressed; with capture, outside means no click though `pointer_up` still arrives). |
-| `cancelled` | the pressed node | The press ended without a `pointer_up` on it: the pointer left the window (`pointer_left`), the window lost focus (`window_focus_lost`), the button was released elsewhere without capture (`released_elsewhere`), the node was disabled or removed (`invalidated`). |
+| `cancelled` | the pressed node | The press ended without a `pointer_up` on it: the pointer left the window (`pointer_left`), the window lost focus (`window_focus_lost`), the button was released elsewhere without capture (`released_elsewhere`), the node was disabled or removed (`invalidated`), or the press became a scroll drag (`became_drag`, part 2). |
 | `capture_ended` | the captured node | After `pointer_up`/`click` or `cancelled`. |
 | `focus_lost`, `focus_gained` | the nodes | Focus changed, with a `FocusReason`: `pointer`, `navigation_next`, `navigation_previous`, `programmatic`, `invalidated`. `focus_lost` comes first. |
 | `key_forwarded` | the focused node | Any key other than Tab, with its opaque values; also release and repeat. Only when a node is focused and enabled. |
 | `text_forwarded` | the focused node | A code point, under the same rule. |
+| `scroll_changed` | the scroll container | (part 2) The effective offset changed by a wheel or a drag: `scroll_offset` (logical, both axes), `scroll_delta`. |
+| `drag_started`, `drag_ended` | the scroll container | (part 2) A press became a drag; the drag ended. |
 
 Every `pointer_down` of a node is later followed by exactly one `pointer_up` or `cancelled` of the same node (the one exception: `revalidate` drops a press whose node no longer exists, with no event, as for any vanished node; the press is
 paired), and every `capture_began` by one `capture_ended`. Sequences of one input, in order:
@@ -504,7 +513,9 @@ paired), and every `capture_began` by one `capture_ended`. Sequences of one inpu
 - press: (hover change), `pointer_down`, `capture_began`, (`focus_lost`, `focus_gained` with `pointer`);
 - release: (hover change), then with capture `pointer_up`, (`click`), `capture_ended`; without capture (`cancelled
   released_elsewhere` when the pointer is not over the pressed node), (`pointer_up` on the node under the pointer), (`click`);
-- leave: `hover_leave`, `cancelled`, (`capture_ended`).
+- leave: `hover_leave`, `cancelled`, (`capture_ended`), (`drag_ended`);
+- a move that turns a press into a scroll drag (part 2): (hover change), `cancelled` (`became_drag`), (`capture_ended`),
+  `drag_started`; later moves give `scroll_changed`, the release `drag_ended` (see "Scrolling").
 
 A press and a release first bring the hover to what is under the LAST KNOWN pointer position in the CURRENT layout, so a node
 that moved under a still pointer is the one pressed. A press or release while the pointer is unknown is ignored. A press
@@ -544,7 +555,7 @@ platforms that keep delivering events during a grab could instead keep the captu
 After the application relayouts or changes flags it calls `revalidate(state, view, out)` BEFORE the next `processEvent` (a
 state with an index at or beyond the node count is `node_out_of_range` there). In this order: indices at or beyond the node
 count are dropped silently (a vanished node gets no event); a press whose node is no longer `hit_testable` and `enabled` is
-cancelled (`invalidated`, then `capture_ended`); hover is recomputed at the last pointer position; focus is dropped
+cancelled (`invalidated`, then `capture_ended`); a drag whose container no longer exists is dropped silently and one whose node is no longer a scroll container ends (`drag_ended`); hover is recomputed at the last pointer position; focus is dropped
 (`focus_lost`, `invalidated`) when the focused node is no longer focusable and enabled. Node identity is the index: when
 nodes are inserted or removed in the middle the application remaps or resets the state itself (`InteractionState{}`).
 
@@ -559,6 +570,196 @@ a failure (an error or an allocation failure) leaves the state and the output as
 written. There is no callback, no global state and no thread: the application decides when and on which thread to call, and
 what to do with the events. Two states never interact; calls on different states and the same read-only arrays may run on
 different threads, and the arrays must not be modified by another thread meanwhile.
+
+## Scrolling (#300 part 2)
+
+Scrolling is a layout feature and an interaction feature, and Ui owns no scroll state in either. A node becomes a SCROLL
+CONTAINER through a new required member, `Node::scroll` (`ScrollAxes`: `none`, `horizontal`, `vertical`, `both`). The
+APPLICATION owns the scroll offsets, an array of `ScrollOffset { float x, y; }` PARALLEL to the node array, and passes it
+to the layout, which translates the container's content by it and reports what it did. Wheel and drag input do not
+change anything: `processEvent` appends `scroll_changed` events with the new offsets, the application stores them and lays
+out again (`layout` with the new array, then `revalidate`). Hit testing and clipping need no change: they read the results
+of the scrolled layout, in which a child scrolled out of the viewport is outside the container's clip.
+
+```cpp
+std::vector<ScrollOffset> offsets(nodes.size(), ScrollOffset{0, 0});   // the application's state, parallel to nodes
+auto results = layout(nodes, layout_options, offsets, measure);         // translates the content, clamps, reports
+InteractionView view{nodes, *results, flags, offsets};                  // the same offsets for the interaction
+processEvent(state, view, options, Scrolled{{0, 1}, ScrollUnit::lines}, events);
+for (const auto &e : events)                                            // apply: store the new offset ...
+  if (e.kind == InteractionEventKind::scroll_changed)
+    offsets[e.node] = {e.scroll_offset.x, e.scroll_offset.y};
+results = layout(nodes, layout_options, offsets, measure);              // ... and lay out again
+revalidate(state, InteractionView{nodes, *results, flags, offsets}, events);
+```
+
+### The node property
+
+`Node::scroll` is read for every node (the root included) and is REQUIRED: 0 is `UiError::invalid_scroll_axes`. The
+`makeAnchored`, `makeAbsolute` and `makeFlow` helpers set `ScrollAxes::none` (the neutral value, like `Container::none`),
+so every existing tree is unchanged. `makeScrollContainer(node, axes)` sets `scroll` and `clip_children` on a node you
+built. A node that is written by hand, member by member, must now name `scroll` (the member is appended last, so the
+aggregate order of the other members is the same).
+
+A scroll container MUST clip its children: `clip_children == false` on a container is `UiError::scroll_without_clip`.
+The rule is explicit (the library does not set the flag for you) because "no hidden defaults" is the convention of this
+module, and because content that is scrolled out of the viewport and still drawn or hit would be a bug in every case. An
+axis that the container does not scroll is not scrolled at all: its offset entry is ignored, its max offset is 0.
+
+### The offsets input
+
+`layout(nodes, options, scroll_offsets, measure)` takes `std::span<const ScrollOffset>` as a REQUIRED input.
+
+- It has one entry per node, at the node's index, or it is EMPTY and no node is a scroll container. A scroll container with
+  an empty array, or an array of another length, is `UiError::scroll_offsets_mismatch`. Only the entries of scroll
+  containers are read (and validated finite, `non_finite_scroll`); the entries of every other node may hold anything.
+- The three-argument `layout(nodes, options, measure)` is exactly the four-argument form with an empty array: it keeps
+  working for every tree without scroll containers and refuses one with a container.
+- Offsets are in LOGICAL units, like every length the application gives Ui; the layout multiplies by `content_scale`.
+  `x` is measured from the START edge (see "rtl" below), `y` from the top; both grow towards the end of the content. `(0, 0)`
+  shows the start of the content.
+
+### Content size, clamping and the results
+
+For each scroll container, in the container's own unscrolled frame and in physical pixels:
+
+- The CONTENT SIZE is the extent that the container's DIRECT children reach from the container's own start edge: on the
+  vertical axis `max(child.max.y) - container.min.y` (at least 0), on the horizontal axis `max(child.max.x) -
+  container.min.x` (in rtl `container.max.x - min(child.min.x)`). EVERY child counts, whatever its placement (anchored,
+  absolute or flow), also a child with no area and a child that is itself hidden or clipped. Descendants of a child do not
+  count (a child that overflows into its own children is the application's to size); a child that starts before the start
+  edge does not extend the content at the start (that part cannot be reached, offsets are never negative). A STACK
+  container adds its END padding on each axis (bottom, and the end side horizontally: the start padding is already in the
+  children's positions), so the last child can be scrolled clear of the edge. A container without children has content size
+  0. The content size is NOT floored to the viewport: it may be smaller.
+- `max_offset` is `max(content_size - viewport, 0)` per scrolled axis, in physical pixels; 0 on an axis that is not scrolled.
+- The REQUESTED offset (logical, from the array) times `content_scale` is CLAMPED to `[0, max_offset]` per axis. The
+  EFFECTIVE offset is reported in `NodeLayout::scroll` in both forms: `offset_px` (physical, what was applied) and `offset`
+  (logical: `offset_px / content_scale` rounded to `float`, the value the application stores back). Storing it back and
+  laying out again gives bit-identical results (the test checks this at scales 0.75 to 3).
+- All of the container's children and all their descendants are translated by `-offset_px` (vertically, and horizontally in
+  ltr; in rtl by `+offset_px` horizontally: see below). The container itself does not move and keeps its own clip state; the
+  children are clipped by the container's rectangle (a scroll container is a clipping node, as
+  required), so `visible`, `clip_state` and hit testing work on the scrolled rectangles unchanged. Nested containers: the
+  inner container is a child of the outer one, so it moves with it; its content size and max offset are measured in its own
+  frame and do not depend on the outer offset.
+- Snapping: the translation is applied BEFORE the edges are snapped, so two edges that were shared before scrolling are still
+  shared after (neighbouring rows never gap or overlap at any offset), and a scrolled edge is `floor(edge - offset + 0.5)`. The
+  content size and max offset are of the UNSNAPPED geometry (the rounding of a snapped edge is within 1 pixel of it).
+- The results: `NodeLayout::scroll` is a `ScrollInfo { container, reversed_x, content_scale, content_size, max_offset,
+  offset_px, offset }`, all zero for a node that is not a container. `reversed_x` is `true` in `Direction::rtl`.
+  `validate(results)` checks it (zero for a non-container; finite, not negative and not above the maximum for a container).
+  `dump` appends ` scroll[content=WxH max=(x,y) offset=(x,y)]` to a container's line and leaves every other line as it was.
+  The existing golden hashes of trees without scroll containers are unchanged (the test suite still pins them).
+
+### Direction (rtl)
+
+The horizontal scroll origin is the START edge of the root's direction: the left edge in `ltr`, the RIGHT edge in `rtl`. The
+choice is by the root's `Direction` alone, not by the container's `HorizontalMode`. Offset 0 shows the start of the content
+(for text and lists in rtl, the right side); a positive x offset reveals content towards the end (the left in rtl), by moving
+the content to the right in rtl and to the left in ltr. The content size and `max_offset` are measured from the start edge,
+so content that sticks out beyond the container's left edge in rtl is reachable, and content beyond the right edge is not.
+
+### Wheel input
+
+`Scrolled { Vec2 delta; ScrollUnit unit; }` is an input event (appended to the `InputEvent` variant). `delta` is the
+movement of the VIEW in SCREEN directions: `delta.y > 0` moves the view down (the content up; "scroll down"), `delta.x > 0`
+moves it right; the signs do not depend on `Direction` (in rtl the library flips the x offset itself). A GLFW wheel `y > 0`
+(away from the user, "scroll up") is therefore `delta.y < 0`; the Platform-Ui Integration does this conversion.
+
+Units: `ScrollUnit::pixels` is PHYSICAL pixels (a trackpad, or an application that scrolls by an exact amount);
+`ScrollUnit::lines` is wheel notches, converted with `InteractionOptions::lines_to_pixels` (physical pixels per line, finite
+and above 0, REQUIRED; the application picks it, for instance three text lines). Both are converted to physical pixels and
+then to logical offset units with the container's `content_scale`, which the layout results carry.
+
+Routing, per `Scrolled` event:
+
+1. The wheel needs a known pointer position (`pointer_known`), and is ignored during a drag. The container under the pointer is the
+   scroll container with the highest array index whose visible area (rectangle intersected with clip, half-open) contains the
+   pointer and that is not hidden by a node above it: a `hit_testable` or `blocks_input` node that swallows the hit (the topmost
+   one at the pointer, as `hitTest` finds it) hides every node below it except its own ancestors. Containers themselves need no
+   flag: a container that is `inert_node` still scrolls.
+2. The ancestors that are scroll containers form the CHAIN, innermost first. The two axes are routed INDEPENDENTLY: a
+   diagonal delta is split, each non-zero component goes to the first container of the chain that scrolls that axis AND can
+   move in that direction (its clamped offset plus the delta changes the clamped value). A container already at its end in
+   the direction of the wheel is skipped, so the wheel CHAINS to the next outer container; if none can move, that component
+   does nothing. A component that is larger than the remaining range is clamped and the rest is dropped (it does not spill
+   over to the outer container in the same event).
+3. One `scroll_changed` is appended per container that moves, in the order of the chain (the same container taking both axes
+   gets one event). It never has a zero delta.
+
+### Drag input
+
+A press of the PRIMARY button (other buttons never drag) on a node inside a scroll container (the node itself may be the
+container; the container or its content must be `hit_testable`, because a drag needs a press) becomes a DRAG when the pointer
+has moved strictly more than `InteractionOptions::drag_threshold` (physical pixels, finite and above 0, REQUIRED) from the
+press position, in a direction a container can follow. At that moment, in this order:
+
+1. the container is chosen: the innermost ancestor-or-self scroll container of the pressed node whose offset can move in the
+   dragged direction (content follows the pointer: moving the pointer up scrolls down). A container at its end in that
+   direction is skipped and the next outer one is tried. If none can move, nothing happens: the press goes on as a press
+   (`pointer_moved` events, a click on release), and the test is repeated at every further move, so reversing the direction can
+   start the drag later;
+2. the press is cancelled: `cancelled` with `CancelReason::became_drag` for the pressed node (then `capture_ended` when the
+   press captured the pointer): the press is paired as `pointer_down` followed by `cancelled`, never by `pointer_up` or `click`;
+3. `drag_started` for the container is appended (button and position as for a press).
+
+The drag then follows the pointer: every `PointerMoved` appends a `scroll_changed` for the container when its effective offset
+changes. The position is ABSOLUTE from the drag start (the pointer and offset of the moment the threshold was passed; the
+content does not jump by the threshold): `offset = origin_offset - (pointer - origin_pointer)` per scrolled axis (mirrored in x
+in rtl), clamped to `[0, max_offset]`, so pulling past an end and back follows the pointer, and the result does not depend on
+whether the application has applied the earlier events yet. Below the threshold nothing changes: a press and a small move
+and a release is still a `click`. The drag ends with the release of its button (`drag_ended`, no `pointer_up`, no `click`),
+when the pointer leaves the window, when the window loses the focus, or when `revalidate` finds that the node is not a scroll
+container any more; every `drag_started` is paired with exactly one `drag_ended` (a container that no longer exists is
+dropped silently, as any vanished node). During a drag a further press or release of another button is ignored, hover
+continues to follow the pointer, and the wheel does nothing. Inertia, overscroll and any animation are NOT included: the
+application owns time.
+
+### Events
+
+`processEvent` reads the container's maximum, scale and axes from the layout results and the CURRENT offsets from
+`InteractionView::scroll_offsets`, and appends events; it never writes the offsets (the application stores them and lays out
+again). Each is a value of `InteractionEvent`:
+
+| Kind | Delivered to | Members |
+| --- | --- | --- |
+| `scroll_changed` | the scroll container | `scroll_offset`: the new EFFECTIVE offset, logical units, both axes; `scroll_delta`: new minus old, per axis (the old offset is the stored one clamped to the container's range). Never zero. |
+| `drag_started`, `drag_ended` | the scroll container | `button`, `position` (the pointer). |
+| `cancelled` | the pressed node | `cancel_reason == became_drag` when the press became a drag. |
+
+`InteractionState` gains `press_position` (where the press began), `dragged`, `drag_button`, `drag_pointer` and `drag_offset`
+(all with defaults, so a default state is still the valid initial state). The dump of the new events is `scroll_changed
+node=1 offset=(0,40) delta=(0,40)`, `drag_started node=1 button=primary at=(50,40)`, `drag_ended ...`, and `cancelled ... reason=became_drag`.
+
+### scrollIntoView
+
+`scrollIntoView(nodes, results, offsets, container, target, options) -> Result<ScrollOffset>` returns the offset of `container`
+that brings `target` (a strict descendant) into the container's viewport. It is a pure function of the layout results and the
+current offsets and is NOT called by Ui, in particular not when the focus moves: an application that wants the focused node to
+be visible calls it after a `focus_gained` event and then stores the offset and lays out again. Per axis it moves as little as
+possible: a target already inside the viewport (less `ScrollIntoViewOptions::margin`, logical units, 0 or more, REQUIRED; a margin that leaves no room, twice it at or above the viewport size, is ignored on that axis) keeps
+the offset; a target before the viewport is aligned to the start edge, one after it to the end edge; a target LARGER than the
+viewport aligns its nearest edge (the start edge on a tie). The result is clamped to the container's range. The target is
+positioned with the CURRENT offsets, so offsets that have been applied since the last layout are accounted for. The target's
+`rect` is used, not its clip. `scrollIntoViewChain(nodes, results, offsets, target, options)` does the same for every scroll
+container that is an ancestor of the target and returns the offsets that change, from the OUTERMOST to the INNERMOST (the
+containers are solved innermost first, each seeing the target where the inner ones have moved it).
+
+### Errors
+
+Appended `UiError` values 19 to 25 (see "Errors and diagnostics"): `scroll_offsets_mismatch`, `non_finite_scroll`,
+`scroll_without_clip`, `invalid_scroll_axes`, `invalid_scroll_option`, `not_scroll_container` and `invalid_scroll_target`. A
+`Scrolled` event with a unit that is not named is `invalid_event`. All validation happens before anything is written, and
+`processEvent` keeps its STRONG GUARANTEE (no partial output, the state unchanged on failure). The view check also requires
+the layout results to agree with the nodes about which nodes are scroll containers (`invalid_result`).
+
+### Not included
+
+Scrollbars (drawing or dragging a bar), keyboard scrolling (PageUp, PageDown, arrows, Home, End), kinetic inertia, overscroll
+bounce, smooth-scroll animation, and a modifier that swaps the wheel axes: none of them needs library state, and the
+application owns time and input policy. A wheel event of the application's own (pixels from a precise device) is the same
+`Scrolled` event with `ScrollUnit::pixels`.
 
 ## Errors and diagnostics
 
@@ -584,9 +785,16 @@ error carries the operation as context and a detail text that names the node (`n
 | `interaction_size_mismatch` | 13 | (#300) The node array, the layout results and the interaction flags differ in length. |
 | `node_out_of_range` | 14 | (#300) A node index in a state or an argument is neither `no_node` nor below the node count. |
 | `invalid_event` | 15 | (#300) An enumeration of an input event, an interaction option or a focus reason is 0 or not named, a `Button` of a kind other than `other` has an index, or a code point is not a Unicode scalar value. |
-| `invalid_state` | 16 | (#300) An `InteractionState` is inconsistent (a press without a valid button or a known pointer, a captured node that is not the pressed one, a hovered node without a known pointer, a non-finite pointer). |
+| `invalid_state` | 16 | (#300) An `InteractionState` is inconsistent (a press without a valid button or a known pointer, a captured node that is not the pressed one, a hovered node without a known pointer, a non-finite pointer; part 2: a drag without a valid button or a known pointer, a drag together with a press, a non-finite drag origin). |
 | `non_finite_point` | 17 | (#300) A pointer position or a hit-test point is NaN or infinite. |
 | `not_focusable` | 18 | (#300) `setFocus` named a node that is not focusable and enabled. |
+| `scroll_offsets_mismatch` | 19 | (#300 part 2) The scroll offsets are not one per node (non-empty and not the node count), or empty / missing while a node is a scroll container. |
+| `non_finite_scroll` | 20 | (#300 part 2) The offset of a scroll container, a `Scrolled` delta or a scroll-into-view margin is NaN or infinite. |
+| `scroll_without_clip` | 21 | (#300 part 2) A scroll container without `clip_children`. |
+| `invalid_scroll_axes` | 22 | (#300 part 2) `Node::scroll` is 0 or not a named value. |
+| `invalid_scroll_option` | 23 | (#300 part 2) `lines_to_pixels` or `drag_threshold` is not finite and above 0, or a scroll-into-view margin is negative. |
+| `not_scroll_container` | 24 | (#300 part 2) `scrollIntoView` named a container that is not a scroll container. |
+| `invalid_scroll_target` | 25 | (#300 part 2) The node to scroll into view is not a strict descendant of the container. |
 
 The error of a measure callback keeps its own code and category.
 
@@ -618,8 +826,11 @@ result is exactly what they say.
 
 - #248 (parent): the UI area. #249: rendering of what Ui lays out is a Graphics concern.
 - #300: part 1 (hit testing, hover, press, click, capture, focus, Tab, key and text forwarding; see "Interaction") reads `rect`,
-  `clip` and `clip_state` and nothing else from the layout; scrolling (part 2) will add a scroll offset on a clipping node.
-- #359: accessibility will need the same tree and rectangles; it adds no layout input.
+  `clip` and `clip_state` and nothing else from the layout. Part 2 (see "Scrolling") adds the scroll container property, the
+  offset array, the wheel and drag input and `scrollIntoView`; hit testing is unchanged and reads the scrolled results.
+- #359: accessibility will need the same tree and rectangles; it adds no layout input. It will also need the scroll container
+  facts that part 2 puts in the results (`NodeLayout::scroll`: content size, maximum offset, effective offset) and
+  `scrollIntoView` for moving the focus into view; neither needs a change for it.
 - #301 and #560: Asset's text shaping and bidi layout are the measure callback, through the [Asset-Ui Integration](asset_ui.md) (#590).
 - Geometry: Ui does not depend on it. `Viewport` and `ScreenPoint` share the screen conventions above.
 
@@ -636,16 +847,21 @@ result is exactly what they say.
 | Part | Content | Status |
 | --- | --- | --- |
 | 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | PR 1a |
-| 1b | The [Platform-Ui Integration](platform_ui.md): raw Platform events to Ui input events, with the window-to-physical coordinate conversion | this PR (stacked on 1a) |
-| 2 | Scrolling: a `Scrolled` input event appended to `InputEvent`, a scroll offset per clipping node (a further array in `InteractionView`, additive) applied in hit testing; clamping and momentum stay with the application | planned, not in this PR |
+| 1b | The [Platform-Ui Integration](platform_ui.md): raw Platform events to Ui input events, with the window-to-physical coordinate conversion | merged |
+| 2 | Scrolling: `Node::scroll`, the application's offset array as a layout input, content size, clamping and translation in the layout with the results in `NodeLayout::scroll`, `Scrolled` wheel input with chaining, drag scrolling, `scrollIntoView`; the `Scrolled` mapping in the Platform-Ui Integration (see "Scrolling") | implemented (this PR) |
 
-The types are laid out for part 2 to be additive: `InputEvent` and `UiError` only gain values at the end, `InteractionView` gains a trailing member, `InteractionState` gains members with defaults, and `InteractionEventKind` gains a kind at the end.
+Part 2 changed the types additively where it could: `InputEvent` and `UiError` gained values at the end, `InteractionView` a
+trailing member with an empty default, `InteractionState` members with defaults, `InteractionEventKind` and `CancelReason`
+values at the end, `NodeLayout` a trailing member, `Node` a trailing member (the helpers set it; a node built by hand must
+name it). Two changes are NOT source compatible with a part 1 caller that spells every member: `InteractionOptions` gained the
+required `lines_to_pixels` and `drag_threshold` (so a three-member initializer is refused at run time with
+`invalid_scroll_option`), and a `Node` written without the helpers has `scroll == 0` (`invalid_scroll_axes`).
 
 ## What is not covered
 
 Wrapping, shrinking and a flex basis; a grid; anchored/absolute children inside a stack's padding; per-child margins in a
 stack (use the stack's padding and spacing, or nest a node); more than one root; a per-node direction; a transform other
-than a translation; scrolling (#300 part 2); chords of several pointer buttons; multi-touch; any drawing; the Asset bridge (it is the Asset-Ui Integration, not Ui); a node that is "hidden" by the application (the
+than a translation; scrollbars, keyboard scrolling, inertia, overscroll and scroll animation (see "Scrolling", "Not included"); chords of several pointer buttons; multi-touch; any drawing; the Asset bridge (it is the Asset-Ui Integration, not Ui); a node that is "hidden" by the application (the
 application leaves it out of the array or gives it size 0).
 
 ## Tests
@@ -666,7 +882,21 @@ ancestors), `ui.pointer` (hover, click, drag off and release, press on A release
 buttons, cancel by leaving and by window focus loss, ignored input, every error with state and output left untouched, a golden
 hash of a scripted event sequence), `ui.focus` (click to focus with a nested focusable node, Tab and Shift+Tab over a
 non-contiguous tree with wrap and stop, disabled nodes, `setFocus`, key and text forwarding, `revalidate`) and `ui.session`
-(the layout of a small UI with a stack and a clipping list driven by a scripted session, the whole event log asserted). All link
+(the layout of a small UI with a stack and a clipping list driven by a scripted session, the whole event log asserted). The
+scrolling tests (#300 part 2): `ui.scroll` (offset 0, in the middle, beyond the maximum, negative, content smaller than the
+viewport, both axes, nested containers, absolute children, stack end padding, content scale 1.5 and 2 with snapping staying
+gap-free, the stored effective offset as a fixed point at six scales, an rtl root, hit testing after a scroll with a
+scrolled-out row that cannot be hit and a scrolled-in one that can, every error, the dump and a golden hash of a scrolled
+tree), `ui.scroll_input` (the wheel in pixels and lines, at scale 2 and 1.5, innermost-first routing, chaining to the outer
+container, no-op at both ends, diagonal split between containers, rtl, a blocking node above the list, a drag: the threshold,
+a click below it, a drag cancelling the click with the exact event sequence, the direction rule, clamping at the edges,
+capture, secondary button, nested containers, release / leave / focus loss, stale offsets; `scrollIntoView` above, below,
+larger than the viewport, with a margin, on both axes and as a nested chain; every error) and `ui.scroll_property` (a scripted
+session over a 1000-row list, 600 random trees against a reference layout that places everything unscrolled and then adds the
+translation of every scroll ancestor, 120 random sessions of wheel, drag, press, release, leave, focus loss and
+scrollIntoView with the invariants (offsets inside `[0, max]`, the stored offsets a layout fixed point, every press paired
+with a `pointer_up` or `cancelled`, every drag paired, no hit outside the effective clip), and 300 random trees whose wheel
+routing is compared with a brute-force reference). All link
 `Terreate::Ui` alone, with no window and no rendering.
 `cmake.component_matrix`, `cmake.package_smoke` and `cmake.include_boundary` cover the build, the installed package and
 the include rules.

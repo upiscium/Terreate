@@ -35,6 +35,39 @@ void appendFloat(std::string &out, float value) {
   out.append(buffer.data(), result.ptr);
 }
 
+/// The consistency of one result's scroll state (#300 part 2).
+auto checkScroll(const ScrollInfo &s, const std::string &where) -> terreate::Result<void> {
+  constexpr const char *op = "ui::validate(results)";
+  const float values[] = {s.content_scale, s.content_size.width, s.content_size.height,
+                          s.max_offset.x,  s.max_offset.y,       s.offset_px.x,
+                          s.offset_px.y,   s.offset.x,           s.offset.y};
+  for (const float v : values) {
+    if (!std::isfinite(v)) {
+      return std::unexpected(
+          makeError(UiError::non_finite_input, op, where + "a scroll value is NaN or infinite"));
+    }
+  }
+  if (!s.container) {
+    bool zero = !s.reversed_x;
+    for (const float v : values) {
+      zero = zero && v == 0.0F;
+    }
+    if (!zero) {
+      return std::unexpected(makeError(UiError::invalid_result, op,
+                                       where + "scroll state on a node that is not a container"));
+    }
+    return {};
+  }
+  if (!(s.content_scale > 0.0F) || s.content_size.width < 0.0F || s.content_size.height < 0.0F ||
+      s.max_offset.x < 0.0F || s.max_offset.y < 0.0F || s.offset_px.x < 0.0F ||
+      s.offset_px.y < 0.0F || s.offset.x < 0.0F || s.offset.y < 0.0F ||
+      s.offset_px.x > s.max_offset.x || s.offset_px.y > s.max_offset.y) {
+    return std::unexpected(makeError(UiError::invalid_result, op,
+                                     where + "the scroll state is negative or above its maximum"));
+  }
+  return {};
+}
+
 void appendRect(std::string &out, const Rect &r) {
   out += '[';
   appendFloat(out, r.min.x);
@@ -116,6 +149,9 @@ auto validate(std::span<const NodeLayout> results) -> terreate::Result<void> {
       return std::unexpected(
           makeError(UiError::invalid_result, op, where + "content_size without measured"));
     }
+    if (auto status = checkScroll(r.scroll, where); !status) {
+      return status;
+    }
   }
   return {};
 }
@@ -143,6 +179,21 @@ auto dump(std::span<const NodeLayout> results) -> std::string {
       break;
     }
     out += r.visible ? " visible" : " hidden";
+    if (r.scroll.container) {
+      out += " scroll[content=";
+      appendFloat(out, r.scroll.content_size.width);
+      out += 'x';
+      appendFloat(out, r.scroll.content_size.height);
+      out += " max=(";
+      appendFloat(out, r.scroll.max_offset.x);
+      out += ',';
+      appendFloat(out, r.scroll.max_offset.y);
+      out += ") offset=(";
+      appendFloat(out, r.scroll.offset.x);
+      out += ',';
+      appendFloat(out, r.scroll.offset.y);
+      out += ")]";
+    }
     if (r.measured) {
       out += " content=";
       appendFloat(out, r.content_size.width);

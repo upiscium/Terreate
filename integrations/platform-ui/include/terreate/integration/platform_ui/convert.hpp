@@ -81,15 +81,26 @@ struct SurfaceMetrics {
 /// `key`, `scancode` and `mods` are also copied unchanged as the raw values; `repeat` stays
 /// `repeat` | | `CharacterInput` | `TextInput` (the code point is validated by Ui when processed) |
 /// | `FocusChanged` | `WindowFocusChanged` |
+/// | `Scrolled{x, y}` | `Scrolled{{x, -y}, ScrollUnit::lines}`, see SCROLLING below |
 /// | anything else | no event (`std::nullopt`): resizes, moves, content scale, iconify, maximize,
-/// refresh, close, and `Scrolled` (scrolling is part 2 of #300) |
+/// refresh, close |
+///
+/// SCROLLING. GLFW's scroll offsets (`Scrolled::x`, `Scrolled::y`) carry NO unit: a wheel notch
+/// is about 1.0 and a trackpad or smooth-scrolling wheel sends fractions, so they are "lines
+/// (ticks)" in the loose sense, never pixels. The Integration converts them as
+/// `ScrollUnit::lines`, unscaled, and the application decides what a line is in pixels with
+/// `InteractionOptions::lines_to_pixels`. No window / framebuffer ratio applies: nothing here is
+/// a coordinate. The SIGN follows Ui's convention (the movement of the VIEW in screen directions,
+/// right and down positive): GLFW's positive `y` (wheel away from the user: scroll UP) becomes a
+/// NEGATIVE Ui `y`, GLFW's positive `x` (scroll right) stays positive. A zero stays +0. A
+/// non-finite offset, or one that does not fit a `float`, is `invalid_scroll`.
 ///
 /// The window id of a `WindowEvent` is not used: the application routes each window's events to
 /// that window's metrics and `InteractionState`. Modifier bits `GLFW_MOD_SHIFT/CONTROL/ALT/SUPER`
 /// become the Ui `Modifiers`; other bits (caps lock, num lock) are ignored there and kept in the
 /// raw value of a key event. A cursor move carries no modifiers (Platform gives none).
 /// Errors: `invalid_metrics` (checked for a cursor move), `invalid_cursor`, `invalid_action`,
-/// `invalid_button`.
+/// `invalid_button`, `invalid_scroll`.
 [[nodiscard]] auto toUiInput(const SurfaceMetrics &metrics,
                              const terreate::platform::WindowEventData &event)
     -> terreate::Result<std::optional<terreate::ui::InputEvent>>;

@@ -64,8 +64,10 @@ struct FlowItem {
 
 class Layouter {
 public:
-  Layouter(std::span<const Node> nodes, const LayoutOptions &options, MeasureView measure)
-      : nodes_(nodes), scale_(static_cast<double>(options.content_scale)),
+  Layouter(std::span<const Node> nodes, const LayoutOptions &options,
+           std::span<const ScrollOffset> scroll_offsets, MeasureView measure)
+      : nodes_(nodes), scroll_offsets_(scroll_offsets),
+        scale_(static_cast<double>(options.content_scale)), scale_f_(options.content_scale),
         rtl_(options.direction == Direction::rtl), snap_(options.snap == SnapPolicy::edges),
         measure_(measure), root_size_(options.root_size_px) {}
 
@@ -97,16 +99,22 @@ private:
     return static_cast<double>(n.max_size.height) * scale_;
   }
 
+  // Scrolling (#300 part 2) -----------------------------------------------------------------
+  auto applyScroll(std::uint32_t node) -> Status;
+
   auto finalize() -> terreate::Result<std::vector<NodeLayout>>;
 
   std::span<const Node> nodes_;
+  std::span<const ScrollOffset> scroll_offsets_;
   double scale_;
+  float scale_f_;
   bool rtl_;
   bool snap_;
   MeasureView measure_;
   Size2 root_size_;
 
   std::vector<Box> box_;
+  std::vector<ScrollInfo> scroll_;
   std::vector<Size2> content_;
   std::vector<std::uint8_t> measured_;
   std::vector<std::uint32_t> child_begin_;
@@ -552,6 +560,14 @@ auto Layouter::run() -> terreate::Result<std::vector<NodeLayout>> {
   box_.assign(count, Box{});
   content_.assign(count, Size2{0.0F, 0.0F});
   measured_.assign(count, 0);
+  scroll_.assign(count, ScrollInfo{});
+  for (std::size_t i = 0; i < count; ++i) {
+    if (isScrollContainer(nodes_[i])) {
+      scroll_[i].container = true;
+      scroll_[i].reversed_x = rtl_;
+      scroll_[i].content_scale = scale_f_;
+    }
+  }
 
   // Children lists by counting sort: the children of a node in array order.
   child_begin_.assign(count + 1, 0);
@@ -598,6 +614,9 @@ auto Layouter::run() -> terreate::Result<std::vector<NodeLayout>> {
         }
       }
     }
+    if (scroll_[i].container) {
+      TERREATE_UI_CHECK(applyScroll(index));
+    }
   }
   return finalize();
 }
@@ -609,6 +628,120 @@ auto toFloat(double value) -> std::optional<float> {
     return std::nullopt;
   }
   return static_cast<float>(value);
+}
+
+/// Scrolls the children of the scroll container `index`, which have just been placed (their
+/// descendants are not placed yet, so shifting the children's boxes moves the whole subtrees).
+/// Everything is binary64 until the reported values are rounded to float; the shift that is
+/// applied is the REPORTED (float) physical offset, so the result and the report agree exactly.
+auto Layouter::applyScroll(std::uint32_t index) -> Status {
+  const Node &node = nodes_[index];
+  const Box parent = box_[index];
+  const double viewport_w = parent.x1 - parent.x0;
+  const double viewport_h = parent.y1 - parent.y0;
+
+  // The union of the children's rectangles, before scrolling (root space, binary64).
+  double min_x = infinity;
+  double max_x = -infinity;
+  double min_y = infinity;
+  double max_y = -infinity;
+  for (std::uint32_t c = child_begin_[index]; c < child_begin_[index + 1]; ++c) {
+    const Box &b = box_[child_list_[c]];
+    min_x = std::min(min_x, b.x0);
+    max_x = std::max(max_x, b.x1);
+    min_y = std::min(min_y, b.y0);
+    max_y = std::max(max_y, b.y1);
+  }
+  // A stack keeps its END padding after the last child (the start padding is already in the
+  // children's positions).
+  double pad_end_x = 0.0;
+  double pad_end_y = 0.0;
+  if (node.container == Container::stack) {
+    const bool pad_mirrored = mirrored(node);
+    const double pad_left =
+        static_cast<double>(pad_mirrored ? node.stack.padding.max_x : node.stack.padding.min_x) *
+        scale_;
+    const double pad_right =
+        static_cast<double>(pad_mirrored ? node.stack.padding.min_x : node.stack.padding.max_x) *
+        scale_;
+    pad_end_x = rtl_ ? pad_left : pad_right;
+    pad_end_y = static_cast<double>(node.stack.padding.max_y) * scale_;
+  }
+  const double content_w = std::max(rtl_ ? parent.x1 - min_x : max_x - parent.x0, 0.0) + pad_end_x;
+  const double content_h = std::max(max_y - parent.y0, 0.0) + pad_end_y;
+
+  const bool scroll_x = node.scroll == ScrollAxes::horizontal || node.scroll == ScrollAxes::both;
+  const bool scroll_y = node.scroll == ScrollAxes::vertical || node.scroll == ScrollAxes::both;
+  const double max_x_off = scroll_x ? std::max(content_w - viewport_w, 0.0) : 0.0;
+  const double max_y_off = scroll_y ? std::max(content_h - viewport_h, 0.0) : 0.0;
+
+  const auto content_fw = toFloat(content_w);
+  const auto content_fh = toFloat(content_h);
+  const auto max_fx = toFloat(max_x_off);
+  const auto max_fy = toFloat(max_y_off);
+  if (!content_fw || !content_fh || !max_fx || !max_fy) {
+    return std::unexpected(
+        makeError(UiError::value_overflow, "ui::layout",
+                  "node " + std::to_string(index) + ": the content size does not fit in a float"));
+  }
+
+  // The effective offset: the request (logical) in physical pixels, clamped to [0, max]; the
+  // logical value is what the application stores back, and the physical value is derived from it
+  // (and never above max), so applying the stored value again changes nothing.
+  const ScrollOffset request =
+      scroll_offsets_.empty() ? ScrollOffset{0.0F, 0.0F} : scroll_offsets_[index];
+  struct Axis1 {
+    float logical = 0.0F;
+    float px = 0.0F;
+  };
+  const auto effective = [&](bool enabled, float requested, float max_f) -> std::optional<Axis1> {
+    Axis1 out;
+    if (!enabled || !(max_f > 0.0F)) {
+      return out;
+    }
+    double px = clampTo(static_cast<double>(requested) * scale_, 0.0, static_cast<double>(max_f));
+    if (!(px > 0.0)) {
+      px = 0.0;
+    }
+    const double logical = px / scale_;
+    const auto logical_f = toFloat(logical);
+    if (!logical_f) {
+      return std::nullopt;
+    }
+    out.logical = *logical_f;
+    const auto px_f = toFloat(static_cast<double>(out.logical) * scale_);
+    if (!px_f) {
+      return std::nullopt;
+    }
+    out.px = std::min(*px_f, max_f);
+    return out;
+  };
+  const auto ex = effective(scroll_x, request.x, *max_fx);
+  const auto ey = effective(scroll_y, request.y, *max_fy);
+  if (!ex || !ey) {
+    return std::unexpected(
+        makeError(UiError::value_overflow, "ui::layout",
+                  "node " + std::to_string(index) + ": the scroll offset does not fit in a float"));
+  }
+
+  ScrollInfo &info = scroll_[index];
+  info.content_size = Size2{*content_fw, *content_fh};
+  info.max_offset = Vec2{*max_fx, *max_fy};
+  info.offset_px = Vec2{ex->px, ey->px};
+  info.offset = Vec2{ex->logical, ey->logical};
+
+  const double shift_x = rtl_ ? static_cast<double>(ex->px) : -static_cast<double>(ex->px);
+  const double shift_y = -static_cast<double>(ey->px);
+  if (shift_x != 0.0 || shift_y != 0.0) {
+    for (std::uint32_t c = child_begin_[index]; c < child_begin_[index + 1]; ++c) {
+      Box &b = box_[child_list_[c]];
+      b.x0 += shift_x;
+      b.x1 += shift_x;
+      b.y0 += shift_y;
+      b.y1 += shift_y;
+    }
+  }
+  return {};
 }
 
 auto Layouter::finalize() -> terreate::Result<std::vector<NodeLayout>> {
@@ -655,6 +788,7 @@ auto Layouter::finalize() -> terreate::Result<std::vector<NodeLayout>> {
     r.clip_state = ClipState::unclipped;
     r.measured = measured_[i] != 0;
     r.content_size = content_[i];
+    r.scroll = scroll_[i];
   }
 
   for (std::size_t i = 0; i < count; ++i) {
@@ -697,7 +831,33 @@ auto Layouter::finalize() -> terreate::Result<std::vector<NodeLayout>> {
 
 } // namespace
 
-auto layout(std::span<const Node> nodes, const LayoutOptions &options, MeasureView measure)
+auto validate(std::span<const Node> nodes, std::span<const ScrollOffset> scroll_offsets)
+    -> terreate::Result<void> {
+  constexpr const char *op = "ui::validate(scroll offsets)";
+  bool any = false;
+  for (const Node &node : nodes) {
+    any = any || isScrollContainer(node);
+  }
+  if (scroll_offsets.empty() ? any : scroll_offsets.size() != nodes.size()) {
+    return std::unexpected(makeError(
+        UiError::scroll_offsets_mismatch, op,
+        "scroll offsets " + std::to_string(scroll_offsets.size()) + ", nodes " +
+            std::to_string(nodes.size()) +
+            (scroll_offsets.empty() ? " (a scroll container needs an offset array)" : "")));
+  }
+  for (std::size_t i = 0; i < scroll_offsets.size() && i < nodes.size(); ++i) {
+    if (isScrollContainer(nodes[i]) &&
+        (!std::isfinite(scroll_offsets[i].x) || !std::isfinite(scroll_offsets[i].y))) {
+      return std::unexpected(
+          makeError(UiError::non_finite_scroll, op,
+                    "node " + std::to_string(i) + ": the scroll offset is NaN or infinite"));
+    }
+  }
+  return {};
+}
+
+auto layout(std::span<const Node> nodes, const LayoutOptions &options,
+            std::span<const ScrollOffset> scroll_offsets, MeasureView measure)
     -> terreate::Result<std::vector<NodeLayout>> {
   if (auto status = validate(options); !status) {
     return std::unexpected(std::move(status).error());
@@ -705,8 +865,16 @@ auto layout(std::span<const Node> nodes, const LayoutOptions &options, MeasureVi
   if (auto status = validate(nodes); !status) {
     return std::unexpected(std::move(status).error());
   }
-  Layouter layouter(nodes, options, measure);
+  if (auto status = validate(nodes, scroll_offsets); !status) {
+    return std::unexpected(std::move(status).error());
+  }
+  Layouter layouter(nodes, options, scroll_offsets, measure);
   return layouter.run();
+}
+
+auto layout(std::span<const Node> nodes, const LayoutOptions &options, MeasureView measure)
+    -> terreate::Result<std::vector<NodeLayout>> {
+  return layout(nodes, options, std::span<const ScrollOffset>{}, measure);
 }
 
 } // namespace terreate::ui

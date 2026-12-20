@@ -13,9 +13,11 @@ namespace terreate::ui::detail {
 [[nodiscard]] auto isNamed(Placement value) noexcept -> bool;
 [[nodiscard]] auto isNamed(HorizontalMode value) noexcept -> bool;
 [[nodiscard]] auto isNamed(Container value) noexcept -> bool;
+[[nodiscard]] auto isNamed(ScrollAxes value) noexcept -> bool;
 [[nodiscard]] auto isNamed(PointerButton value) noexcept -> bool;
 [[nodiscard]] auto isNamed(KeyAction value) noexcept -> bool;
 [[nodiscard]] auto isNamed(UiKey value) noexcept -> bool;
+[[nodiscard]] auto isNamed(ScrollUnit value) noexcept -> bool;
 /// `true` when the main axis of the stack runs along x.
 [[nodiscard]] auto isHorizontalMain(StackDirection direction) noexcept -> bool;
 

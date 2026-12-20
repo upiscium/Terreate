@@ -109,6 +109,44 @@ enum class ClipState : std::uint8_t {
   empty,
 };
 
+/// The scroll offset of one scroll container, in LOGICAL units (like every length the application
+/// gives Ui; the layout multiplies by `content_scale`). The application keeps an array of these
+/// PARALLEL to the node array (same indices; only the entries of scroll containers are read, the
+/// others are ignored and may hold anything). `x` is measured from the START edge of the root's
+/// direction (left in `Direction::ltr`, right in `Direction::rtl`) and grows towards the end of
+/// the content; `y` from the top, growing down. `(0, 0)` shows the start of the content. An axis
+/// the container does not scroll (`ScrollAxes`) is ignored. A value outside `[0, max]` is clamped
+/// by the layout (see `ScrollInfo::offset` for the value to store back).
+struct ScrollOffset {
+  float x;
+  float y;
+  [[nodiscard]] constexpr auto operator==(const ScrollOffset &) const noexcept -> bool = default;
+};
+
+/// What the layout reports for a scroll container (#300 part 2); for any other node every member
+/// is zero / false. Lengths are PHYSICAL pixels except `offset`.
+struct ScrollInfo {
+  /// The node is a scroll container (`Node::scroll != none`).
+  bool container;
+  /// The horizontal axis runs right to left (the layout was in `Direction::rtl`): a positive
+  /// horizontal offset moves the content to the right.
+  bool reversed_x;
+  /// The physical pixels per logical unit that this result was computed with.
+  float content_scale;
+  /// The extent of the content before scrolling, per axis, measured from the container's start
+  /// edge (the union of its children's rectangles plus the end padding of a stack; see
+  /// docs/architecture/ui.md, "Scrolling"). Not floored to the viewport: it may be smaller.
+  Size2 content_size;
+  /// `max(content_size - viewport, 0)` per axis; 0 on an axis the container does not scroll.
+  Vec2 max_offset;
+  /// The EFFECTIVE offset that was applied, in physical pixels: the requested offset clamped to
+  /// `[0, max_offset]`.
+  Vec2 offset_px;
+  /// The same effective offset in LOGICAL units: the value the application stores back into its
+  /// offset array. Feeding it to `layout` again gives the same result.
+  Vec2 offset;
+};
+
 /// The result for one node, in physical pixels. `layout` returns one per node, at the node's index.
 struct NodeLayout {
   /// The rectangle in ROOT space: origin at the root's top-left, snapped as the options say.
@@ -126,6 +164,8 @@ struct NodeLayout {
   /// The result of the LAST measure call for this node, in physical pixels; `{0, 0}` when not
   /// `measured`.
   Size2 content_size;
+  /// (#300 part 2) The scroll state of a scroll container; all zero for every other node.
+  ScrollInfo scroll;
 };
 
 /// Checks the options: finite values, `root_size_px` not negative, `content_scale` above 0, named
@@ -135,8 +175,18 @@ struct NodeLayout {
 /// Checks a result array: finite coordinates, `min <= max`, a `clipped` node has a clip with a
 /// positive area, an `unclipped` or `empty` node has the zero clip, `visible` is false when the
 /// rectangle is empty or `clip_state` is `empty`, `content_size` is zero unless `measured`.
-/// Error: `invalid_result` (with the node index), `non_finite_input`.
+/// Error: `invalid_result` (with the node index), `non_finite_input`. (#300 part 2) A node that is
+/// not a scroll container has an all-zero `scroll`; a scroll container has a finite positive
+/// `content_scale`, non-negative finite `content_size` and `max_offset`, and `offset_px` in
+/// `[0, max_offset]` and `offset` not negative.
 [[nodiscard]] auto validate(std::span<const NodeLayout> results) -> terreate::Result<void>;
+
+/// Checks the scroll offsets against the node array: `scroll_offsets` is either empty (valid only
+/// when no node is a scroll container) or has exactly one entry per node, else
+/// `scroll_offsets_mismatch`; the entry of every scroll container is finite, else
+/// `non_finite_scroll` (the entries of the other nodes are not read). O(n).
+[[nodiscard]] auto validate(std::span<const Node> nodes,
+                            std::span<const ScrollOffset> scroll_offsets) -> terreate::Result<void>;
 
 /// The layout: a pure function of the node array, the options and the measure callback.
 ///
@@ -146,8 +196,23 @@ struct NodeLayout {
 /// callback returns a negative or non-finite size. Linear in the number of nodes (plus
 /// `n log n` for the weighted stacks), explicit work stack instead of recursion, no global state,
 /// no thread. The library only reads `nodes`; the application decides when to call it.
+///
+/// This overload has NO scroll offsets: it is exactly the form below with an empty span, so it
+/// fails with `scroll_offsets_mismatch` when a node is a scroll container.
 [[nodiscard]] auto layout(std::span<const Node> nodes, const LayoutOptions &options,
                           MeasureView measure) -> terreate::Result<std::vector<NodeLayout>>;
+
+/// The layout with scroll containers (#300 part 2). `scroll_offsets` is the application's array of
+/// logical scroll offsets PARALLEL to `nodes` (see `ScrollOffset`); a REQUIRED input: it must have
+/// one entry per node, and may be empty only when no node is a scroll container
+/// (`scroll_offsets_mismatch`; a non-finite entry of a container is `non_finite_scroll`). For
+/// every scroll container the layout computes the content size, clamps its offset to
+/// `[0, max_offset]` (per scrolled axis), translates its children and all their descendants by
+/// minus the offset, and reports it in `NodeLayout::scroll`. A tree without scroll containers
+/// gives the same results as before. It reads, never writes, `scroll_offsets`.
+[[nodiscard]] auto layout(std::span<const Node> nodes, const LayoutOptions &options,
+                          std::span<const ScrollOffset> scroll_offsets, MeasureView measure)
+    -> terreate::Result<std::vector<NodeLayout>>;
 
 /// A human-readable, deterministic text of a result array, one line per node, for debugging and
 /// golden comparison (floats are written shortest round-trip, independent of the locale).

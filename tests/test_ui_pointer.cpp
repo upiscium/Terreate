@@ -85,7 +85,7 @@ void testClickNoCapture() {
 
 void testCapture() {
   Rig rig = makeRig(InteractionOptions{CapturePolicy::automatic_while_pressed, FocusOnPress::never,
-                                       TabWrap::wrap});
+                                       TabWrap::wrap, 40.0F, 4.0F});
   rig.send(moveTo(10, 10));
   rig.take();
   check(rig.run1(pressButton()) ==
@@ -150,7 +150,7 @@ void testCancel() {
   for (const bool capture : {false, true}) {
     Rig rig = makeRig(
         InteractionOptions{capture ? CapturePolicy::automatic_while_pressed : CapturePolicy::none,
-                           FocusOnPress::never, TabWrap::wrap});
+                           FocusOnPress::never, TabWrap::wrap, 40.0F, 4.0F});
     rig.send(moveTo(10, 10));
     rig.send(pressButton());
     rig.take();
@@ -310,7 +310,7 @@ std::uint64_t hashEvents(const std::vector<InteractionEvent> &events) {
 
 std::uint64_t runScript() {
   Rig rig = makeRig(InteractionOptions{CapturePolicy::automatic_while_pressed,
-                                       FocusOnPress::primary_press, TabWrap::wrap});
+                                       FocusOnPress::primary_press, TabWrap::wrap, 40.0F, 4.0F});
   rig.flags[1] = focusable_node;
   rig.flags[2] = focusable_node;
   const InputEvent script[] = {PointerEntered{},

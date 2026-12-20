@@ -56,6 +56,14 @@ struct InteractionView {
   std::span<const Node> nodes;
   std::span<const NodeLayout> layout;
   std::span<const NodeInteraction> interaction;
+  /// (#300 part 2) The application's CURRENT scroll offsets (logical units), parallel to the node
+  /// array, as in `layout(nodes, options, scroll_offsets, measure)`. `processEvent` adds a wheel
+  /// or drag movement to the entry of the container it scrolls, so the array must hold the offsets
+  /// the application has applied so far (events applied, relayout not necessarily done). It is
+  /// required (one entry per node) when a node is a scroll container, and may be empty otherwise.
+  /// Last member with an empty default, so existing initializations of the first three keep
+  /// compiling.
+  std::span<const ScrollOffset> scroll_offsets{};
 };
 
 /// The result of a hit test.
@@ -100,6 +108,14 @@ struct InteractionOptions {
   CapturePolicy capture;
   FocusOnPress focus_on_press;
   TabWrap tab_wrap;
+  /// (#300 part 2) PHYSICAL pixels that one line of a `Scrolled` event with `ScrollUnit::lines`
+  /// is worth. Finite and above 0 (`invalid_scroll_option`). The application decides (for example
+  /// three text lines, `3 * line_height_px`); Ui has no notion of a line.
+  float lines_to_pixels;
+  /// (#300 part 2) The distance in PHYSICAL pixels that the pointer must move from the press
+  /// position, strictly more than which, before a press on content inside a scroll container
+  /// becomes a drag. Finite and above 0 (`invalid_scroll_option`).
+  float drag_threshold;
 };
 
 /// Why focus changed. REQUIRED; 0 is invalid.
@@ -121,6 +137,9 @@ enum class CancelReason : std::uint8_t {
   released_elsewhere,
   /// The pressed node was disabled, not hit-testable or removed (`revalidate`).
   invalidated,
+  /// (#300 part 2) The pointer moved past `drag_threshold` and the press became a scroll drag of
+  /// an ancestor scroll container: no `pointer_up` and no `click` will follow.
+  became_drag,
 };
 
 /// The value that Ui keeps for the application: the application owns exactly one per input
@@ -144,6 +163,17 @@ struct InteractionState {
   Vec2 pointer{0.0F, 0.0F};
   /// A `PointerMoved` was seen since the pointer last left the window.
   bool pointer_known = false;
+  /// (#300 part 2) The pointer position of the active press; meaningful when `pressed != no_node`.
+  Vec2 press_position{0.0F, 0.0F};
+  /// (#300 part 2) The scroll container that a drag is scrolling, or none. A drag follows a press
+  /// that became a drag (the press itself is then over: `pressed` is none).
+  std::uint32_t dragged = no_node;
+  /// The button of the drag; meaningful when `dragged != no_node`.
+  Button drag_button{PointerButton::primary, 0};
+  /// The pointer position and the container's offset (logical) when the drag started: the offset
+  /// follows `origin - (pointer - drag_pointer)` (clamped), see "Scrolling".
+  Vec2 drag_pointer{0.0F, 0.0F};
+  Vec2 drag_offset{0.0F, 0.0F};
 };
 
 /// What an interaction event is. Each is delivered to ONE node (no bubbling: a node that wants its
@@ -176,6 +206,17 @@ enum class InteractionEventKind : std::uint8_t {
   text_forwarded,
   /// The press of `button` on `node` ended without `pointer_up` on it (`cancel_reason`).
   cancelled,
+  /// (#300 part 2) The scroll container `node` has a new offset: `scroll_offset` is the EFFECTIVE
+  /// (clamped) offset in logical units, `scroll_delta` what changed (new minus old, per axis). It
+  /// is never emitted with a zero delta. Ui does not write the application's offsets: the
+  /// application stores `scroll_offset` and lays out again.
+  scroll_changed,
+  /// (#300 part 2) A press became a drag of the scroll container `node`.
+  drag_started,
+  /// (#300 part 2) The drag of `node` ended (release, pointer left the window, window focus lost,
+  /// or the container stopped being one in `revalidate`). Every `drag_started` is paired with one
+  /// (the one exception: `revalidate` drops, silently, a drag whose container no longer exists).
+  drag_ended,
 };
 
 /// One interaction event: a plain value with a kind and the members that kind reads; the others
@@ -184,10 +225,12 @@ struct InteractionEvent {
   InteractionEventKind kind{};
   /// The target node.
   std::uint32_t node = no_node;
-  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`.
+  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`, `drag_started`,
+  /// `drag_ended`.
   Button button{};
-  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`: the pointer, in physical
-  /// pixels (`dump` prints it for the first four only, and never the modifiers).
+  /// `pointer_down`, `pointer_up`, `click`, `pointer_moved`, `cancelled`, `drag_started`,
+  /// `drag_ended`: the pointer, in physical pixels (`dump` prints it for the first four only, and
+  /// never the modifiers).
   Vec2 position{};
   /// `pointer_down`, `pointer_up`, `click`: the modifiers of the input that caused it.
   Modifiers modifiers{};
@@ -202,20 +245,30 @@ struct InteractionEvent {
   std::int32_t raw_modifiers = 0;
   /// `text_forwarded`.
   char32_t code_point = 0;
+  /// `scroll_changed`: the new effective offset and the applied delta, logical units.
+  Vec2 scroll_offset{};
+  Vec2 scroll_delta{};
 };
 
-/// Checks the options: named enumerations. Error: `invalid_event`.
+/// Checks the options: named enumerations (`invalid_event`), and `lines_to_pixels` and
+/// `drag_threshold` finite and above 0 (`invalid_scroll_option`).
 [[nodiscard]] auto validate(const InteractionOptions &options) -> terreate::Result<void>;
 
 /// Checks a view: the three arrays have the same length (`interaction_size_mismatch`), the array is
 /// not empty (`empty_tree`) and the parent rule of `validate(nodes)` holds (`invalid_parent`,
 /// checked here, in O(n), without the other checks of the node array). The layout results are
-/// NOT revalidated (`validate(results)` is the application's to call after `layout`).
+/// NOT revalidated (`validate(results)` is the application's to call after `layout`), except for
+/// scrolling (#300 part 2): the scroll offsets are one per node when a node is a scroll container
+/// (`scroll_offsets_mismatch`, `non_finite_scroll`), and a layout result agrees with its node
+/// about being a scroll container and has a usable `content_scale` and `max_offset`
+/// (`invalid_result`).
 [[nodiscard]] auto validate(const InteractionView &view) -> terreate::Result<void>;
 
 /// Checks a state against a node count: every index is `no_node` or below `node_count`
 /// (`node_out_of_range`); a pressed node has a valid button, a captured node is the pressed one, a
-/// known pointer is finite (`invalid_state`).
+/// known pointer is finite (`invalid_state`); (#300 part 2) a dragged node is `no_node` or below
+/// `node_count`, and a drag has a valid button, a known pointer, finite origins and no press at the
+/// same time (`invalid_state`).
 [[nodiscard]] auto validate(const InteractionState &state, std::size_t node_count)
     -> terreate::Result<void>;
 
@@ -279,6 +332,8 @@ struct InteractionEvent {
 ///    no event);
 ///  - cancels the press (`cancelled`, `invalidated`, then `capture_ended`) when the pressed node
 ///    is not `hit_testable` and `enabled` any more;
+///  - (#300 part 2) drops a drag whose container no longer exists without an event, and ends it
+///    (`drag_ended`) when the node is no longer a scroll container;
 ///  - re-evaluates hover at the last pointer position against the new layout
 ///    (`hover_leave` / `hover_enter`), so a node that moved under a still pointer is noticed;
 ///  - drops the focus (`focus_lost`, `invalidated`) when the focused node is not focusable and
@@ -287,6 +342,56 @@ struct InteractionEvent {
 /// the middle it must remap or reset the state itself. Strong guarantee.
 [[nodiscard]] auto revalidate(InteractionState &state, const InteractionView &view,
                               std::vector<InteractionEvent> &out_events) -> terreate::Result<void>;
+
+/// The options of `scrollIntoView`. Every member is required.
+struct ScrollIntoViewOptions {
+  /// A margin in LOGICAL units kept between the target and the viewport edge when the target has
+  /// to move into view (not negative, finite: `invalid_scroll_option`; 0 is valid). A margin that
+  /// leaves no room (twice the margin at or above the viewport size) is treated as 0 on that axis.
+  float margin;
+};
+
+/// One container's new offset, as returned by `scrollIntoViewChain`.
+struct ScrollChange {
+  std::uint32_t node;
+  ScrollOffset offset;
+};
+
+/// The offset of the scroll container `container` that brings `target`, a strict descendant of
+/// it, into the container's viewport (#300 part 2). A pure function of the layout results and the
+/// application's current offsets; Ui never calls it by itself, and does not call it when focus
+/// moves: an application that wants the focused node visible calls it after `focus_gained` (and
+/// then relays out).
+///
+/// Per axis, minimal movement: a target already inside the viewport (less `margin`) leaves the
+/// offset alone; one that is above / left of (before) it moves to the viewport's start edge, one
+/// after it to the end edge; a target LARGER than the viewport aligns whichever of its edges is
+/// nearest to the matching viewport edge (the start edge on a tie). The result is clamped to
+/// `[0, max_offset]`, in logical units, and is the new value for `offsets[container]` (the
+/// other axis, and an axis the container does not scroll, are returned as the clamped current
+/// value). `target` is positioned with the CURRENT offsets, not necessarily those of the last
+/// layout, so offsets applied since then are accounted for. It uses the target's `rect` (not
+/// its clip). Errors: `interaction_size_mismatch` (nodes and results differ in length),
+/// `invalid_parent`, `empty_tree`, `node_out_of_range`, `not_scroll_container`,
+/// `invalid_scroll_target`, `scroll_offsets_mismatch`, `non_finite_scroll`,
+/// `invalid_scroll_option`.
+[[nodiscard]] auto scrollIntoView(std::span<const Node> nodes, std::span<const NodeLayout> results,
+                                  std::span<const ScrollOffset> offsets, std::uint32_t container,
+                                  std::uint32_t target, const ScrollIntoViewOptions &options)
+    -> terreate::Result<ScrollOffset>;
+
+/// `scrollIntoView` for every scroll container that is an ancestor of `target`, returned from the
+/// OUTERMOST to the INNERMOST, only those whose offset changes. The containers are handled from
+/// the innermost out, each seeing the target at the position the inner ones have already moved it
+/// to, so after the application stores all returned offsets and lays out, the target is inside
+/// every viewport it can be (a larger-than-viewport target aligns as above). Errors as
+/// `scrollIntoView` (no `not_scroll_container`; a target without scroll ancestors returns an
+/// empty list).
+[[nodiscard]] auto scrollIntoViewChain(std::span<const Node> nodes,
+                                       std::span<const NodeLayout> results,
+                                       std::span<const ScrollOffset> offsets, std::uint32_t target,
+                                       const ScrollIntoViewOptions &options)
+    -> terreate::Result<std::vector<ScrollChange>>;
 
 /// A deterministic text of events, one line each (`hover_enter node=3`, ...), floats written
 /// shortest round-trip, for debugging and golden comparison.

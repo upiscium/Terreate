@@ -35,7 +35,7 @@ struct Ui {
         inert_node,   focusable_node, focusable_node, pointer_node,
         pointer_node, pointer_node,   pointer_node,   NodeInteraction{true, false, true, false}};
     rig.opts = InteractionOptions{CapturePolicy::automatic_while_pressed,
-                                  FocusOnPress::primary_press, TabWrap::wrap};
+                                  FocusOnPress::primary_press, TabWrap::wrap, 40.0F, 4.0F};
   }
 };
 

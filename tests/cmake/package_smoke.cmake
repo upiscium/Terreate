@@ -3007,7 +3007,7 @@ int main() {
     ui::InteractionState state;
     std::vector<ui::InteractionEvent> events;
     const ui::InteractionOptions options{ui::CapturePolicy::automatic_while_pressed,
-                                         ui::FocusOnPress::primary_press, ui::TabWrap::wrap};
+                                         ui::FocusOnPress::primary_press, ui::TabWrap::wrap, 40.0F, 4.0F};
     const ui::InputEvent script[] = {
         ui::PointerMoved{{20.5F, 15.5F}},
         ui::ButtonPressed{ui::primary_button, {false, false, false, false}},
@@ -3022,6 +3022,34 @@ int main() {
     if (refused || events.size() != 8) return 11;
     if (!ui::revalidate(state, view, events) || events.size() != 8) return 12;
     if (ui::dump(events).empty()) return 13;
+  }
+  // Scrolling (#300 part 2): a scroll container, the offset array, the wheel and scrollIntoView
+  // through the installed headers.
+  {
+    ui::Node plain_root = ui::makeAnchored(ui::no_parent, ui::HorizontalMode::physical, {{0, 0}, {1, 1}}, {0, 0, 0, 0});
+    const std::vector<ui::Node> list = {
+        plain_root,
+        ui::makeScrollContainer(ui::makeAbsolute(0, ui::HorizontalMode::physical, {0, 0}, {100, 50}),
+                                ui::ScrollAxes::vertical),
+        ui::makeAbsolute(1, ui::HorizontalMode::physical, {0, 0}, {100, 200})};
+    std::vector<ui::ScrollOffset> offsets(list.size(), ui::ScrollOffset{0.0F, 0.0F});
+    const ui::LayoutOptions list_options{{200.0F, 100.0F}, ui::Direction::ltr, 1.0F, ui::SnapPolicy::none};
+    if (ui::layout(list, list_options, {})) return 14;  // no offset array: refused
+    const auto scrolled = ui::layout(list, list_options, offsets, {});
+    if (!scrolled || (*scrolled)[1].scroll.max_offset.y != 150.0F) return 15;
+    const std::vector<ui::NodeInteraction> list_flags(list.size(), ui::inert_node);
+    const ui::InteractionOptions list_interaction{ui::CapturePolicy::none, ui::FocusOnPress::never,
+                                                  ui::TabWrap::wrap, 20.0F, 4.0F};
+    ui::InteractionState list_state;
+    std::vector<ui::InteractionEvent> list_events;
+    const ui::InteractionView list_view{list, *scrolled, list_flags, offsets};
+    if (!ui::processEvent(list_state, list_view, list_interaction, ui::PointerMoved{{10.5F, 10.5F}}, list_events)) return 16;
+    if (!ui::processEvent(list_state, list_view, list_interaction,
+                          ui::Scrolled{{0.0F, 2.0F}, ui::ScrollUnit::lines}, list_events)) return 17;
+    if (list_events.size() != 1 || list_events[0].kind != ui::InteractionEventKind::scroll_changed ||
+        list_events[0].scroll_offset.y != 40.0F) return 18;
+    const auto into = ui::scrollIntoView(list, *scrolled, offsets, 1, 2, ui::ScrollIntoViewOptions{0.0F});
+    if (!into || into->y != 0.0F) return 19;
   }
   std::puts("package.ui: layout=PASS");
   return 0;
