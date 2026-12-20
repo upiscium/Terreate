@@ -93,6 +93,66 @@ for (const auto &raw : batch.events) {                         // runtime.pollEv
 }
 ```
 
+## Checked against a real window (manual procedure)
+
+The CTest only uses hand-built events. The conversion was also run against REAL GLFW events: a real X11 window through the
+Platform Runtime on an Xvfb display, real pointer and key events from an XTEST client, the converted events fed to a Ui
+layout and `processEvent`. It is a manual check, not a CTest: the XTEST client needs libXtst, which the dev shell does not
+provide (and the flake is not changed for it), so it cannot be a test that is allowed to pass without the tool.
+
+1. Start a server that survives its clients: `Xvfb :88 -noreset -screen 0 2048x1536x24` (without `-noreset` the server resets,
+   and forgets root properties, when the last client exits).
+2. Optional, to see a content scale above 1 on X11: set the root property `RESOURCE_MANAGER` to `Xft.dpi:	192` (GLFW reads
+   `Xft.dpi`; 192 dpi is a content scale of 2).
+3. An injector built against libX11 and libXtst, run as `inj move X Y`, `inj click X Y`, `inj key Tab`, `inj key a`,
+   `inj resize W H` (the last resizes the viewable top-level windows with `XResizeWindow`, as a window manager would):
+
+```c
+// inj.c: gcc inj.c -o inj -lX11 -lXtst
+#include <X11/Xlib.h>
+#include <X11/extensions/XTest.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(int c, char **v) {
+  Display *d = XOpenDisplay(0);
+  if (!strcmp(v[1], "move") || !strcmp(v[1], "click")) {
+    XTestFakeMotionEvent(d, -1, atoi(v[2]), atoi(v[3]), 0); XFlush(d); usleep(150000);
+    if (!strcmp(v[1], "click")) {
+      XTestFakeButtonEvent(d, 1, True, 0); XFlush(d); usleep(60000);
+      XTestFakeButtonEvent(d, 1, False, 0); XFlush(d); usleep(120000);
+    }
+  } else if (!strcmp(v[1], "key")) {
+    unsigned kc = XKeysymToKeycode(d, XStringToKeysym(v[2]));
+    XTestFakeKeyEvent(d, kc, True, 0); XFlush(d); usleep(60000);
+    XTestFakeKeyEvent(d, kc, False, 0); XFlush(d); usleep(120000);
+  }
+  XCloseDisplay(d);
+}
+```
+
+4. A small program (about 150 lines, linked against Platform, Ui and this Integration) that creates a 400 x 300 window,
+   seeds `SurfaceMetrics` from `Window::size()` and `framebufferSize()`, lays out a root with two buttons, a text field and a
+   corner button anchored to the bottom right (`layout` with the real framebuffer size and `contentScale()`), then for each
+   step runs the injector, polls `waitEvents(50 ms)` for about 250 ms and passes every event through `updateMetrics`,
+   `toUiInput` and `processEvent` (re-running `layout` and `revalidate` after a resize event), and compares `dump(events)`
+   with the expected log.
+
+What was observed on Xvfb (X11 backend, GLFW 3.4): the window is 400 x 300 in screen coordinates and the framebuffer is
+400 x 300 pixels (ratio 1), the window sits at (0, 0), and Platform reports content scale (1, 1), or (2, 2) with
+`Xft.dpi` 192. In both runs the expected log held: a move onto button A gives `hover_enter` of A, a move to button B gives
+`hover_leave` and `hover_enter`, a click on B gives `pointer_down`, `capture_began`, `focus_gained` (pointer), `pointer_up`,
+`click`, `capture_ended` for B, Tab moves the focus from B to the text field (`focus_lost`, `focus_gained`, reason `next`),
+the key `a` gives `key_forwarded` (press, key 65), `text_forwarded` (97) and `key_forwarded` (release), all for the focused
+field only, a click on empty space gives `focus_lost`, and the key `a` afterwards gives nothing. After an external resize to
+twice the size the metrics follow (`WindowResized` and `FramebufferResized`), the corner button exists only at the new size,
+and a click on it, then on button B, lands on the right nodes. With content scale 2 the layout is twice the logical size and
+the clicks land at twice the coordinates, with the cursor converted by the ratio 1 and NOT by the content scale; multiplying
+by the content scale would have missed every node. This is the reason the Integration uses the size ratio.
+
+Not covered by this check, because the environment has only X11: macOS and Wayland, where screen coordinates are points
+and the framebuffer is larger than the window (ratio above 1), and a real HiDPI display.
+
 ## Tests
 
 `integration.platform_ui` builds Platform events by hand and checks the conversion table, the coordinate conversion at the
