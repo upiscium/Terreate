@@ -3,6 +3,12 @@ name: check
 # The merge gate (`just project::check`, docs/development/release.md) on every pull request and on main.
 # It runs in the pinned Nix devShell; Vulkan uses Mesa's software rasterizer, so no GPU is needed.
 # Real-GPU and real-window verification stays with the owner (docs/development/release-verification.md).
+#
+# The gate is split into parallel jobs that together run what `project::check-in-dev-shell` runs:
+#   lint (2 shards)  doctor and format-check (shard 0), clang-tidy on half of the C++ sources each
+#   build-test       the build and every test except the two `heavy` ones
+#   heavy            cmake.component_matrix and cmake.package_smoke, one job each
+# The two heavy tests configure and build their own projects, so they need only a configured tree.
 on:
   pull_request:
   push:
@@ -16,12 +22,70 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  lint:
+    name: lint (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
       - uses: DeterminateSystems/magic-nix-cache-action@v8
-      - name: project::check
-        run: nix develop --command just project::check-in-dev-shell
+      - name: doctor and format-check
+        if: matrix.shard == 0
+        run: nix develop --command sh -c 'just project::doctor && just project::format-check'
+      - name: clang-tidy on this shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          git ls-files --cached --others --exclude-standard -- '*.cc' '*.cpp' '*.cxx' \
+            | awk -v s="$SHARD" '(NR - 1) % 2 == s' > "$RUNNER_TEMP/lint-list"
+          wc -l "$RUNNER_TEMP/lint-list"
+          LINT_LIST="$RUNNER_TEMP/lint-list" nix develop --command just project::lint
+
+  build-test:
+    name: build and tests (without heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: build and tests
+        run: nix develop --command sh -c 'just project::build && ctest --preset default -LE heavy --output-on-failure'
+
+  heavy:
+    name: heavy test (${{ matrix.test }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [cmake.component_matrix, cmake.package_smoke]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: ${{ matrix.test }}
+        env:
+          TEST: ${{ matrix.test }}
+        run: |
+          pattern="^$(printf '%s' "$TEST" | sed 's/\./\\./g')\$"
+          nix develop --command sh -c "just project::configure && ctest --preset default -R '$pattern' --output-on-failure"
+          # Fail if the filter matched no test (a renamed test must not pass silently).
+          nix develop --command sh -c "ctest --preset default -R '$pattern' -N" | grep -q 'Total Tests: 1'
+
+  check:
+    name: check
+    if: always()
+    needs: [lint, build-test, heavy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: all parts of the gate passed
+        run: |
+          test "${{ needs.lint.result }}" = success
+          test "${{ needs.build-test.result }}" = success
+          test "${{ needs.heavy.result }}" = success
