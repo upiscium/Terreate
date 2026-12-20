@@ -255,11 +255,61 @@ void testCursorErrorsAndIgnored() {
   const plat::WindowEventData ignored[] = {
       plat::CloseRequested{},          plat::WindowResized{1, 1},    plat::FramebufferResized{1, 1},
       plat::ContentScaleChanged{2, 2}, plat::IconifiedChanged{true}, plat::MaximizedChanged{true},
-      plat::WindowMoved{1, 2},         plat::RefreshRequested{},     plat::Scrolled{0.0, 3.0}};
+      plat::WindowMoved{1, 2},         plat::RefreshRequested{}};
   for (const plat::WindowEventData &event : ignored) {
     const auto result = pu::toUiInput(unit, event);
     check(result.has_value() && !result->has_value(), "an event with no Ui meaning gives nothing");
   }
+}
+
+/// The conversion table of `Scrolled` (#300 part 2): lines, unscaled, y negated (GLFW positive y
+/// is scroll UP, Ui positive y moves the view DOWN), x kept, zero stays +0; the window /
+/// framebuffer ratio does not matter (no coordinate); non-finite offsets are `invalid_scroll`.
+void testScrolled() {
+  struct Row {
+    double x;
+    double y;
+    float expect_x;
+    float expect_y;
+  };
+  constexpr Row rows[] = {{0.0, 1.0, 0.0F, -1.0F},   {0.0, -1.0, 0.0F, 1.0F},
+                          {1.0, 0.0, 1.0F, 0.0F},    {-2.0, 3.0, -2.0F, -3.0F},
+                          {0.5, -0.25, 0.5F, 0.25F}, {0.0, 0.0, 0.0F, 0.0F},
+                          {-0.0, -0.0, 0.0F, 0.0F},  {1e-3, 120.0, 1e-3F, -120.0F}};
+  const pu::SurfaceMetrics ratios[] = {
+      {800, 600, 800, 600}, {400, 300, 600, 450}, {400, 300, 800, 600}, {800, 600, 1200, 600}};
+  for (const pu::SurfaceMetrics &metrics : ratios) {
+    for (const Row &row : rows) {
+      const auto event = convert(metrics, plat::Scrolled{row.x, row.y});
+      const auto *scrolled = as<ui::Scrolled>(event);
+      if (!check(scrolled != nullptr, "a Scrolled converts")) {
+        continue;
+      }
+      check(scrolled->unit == ui::ScrollUnit::lines, "the unit is lines");
+      check(scrolled->delta.x == row.expect_x && scrolled->delta.y == row.expect_y,
+            "delta (" + std::to_string(row.expect_x) + ", " + std::to_string(row.expect_y) +
+                ") for platform (" + std::to_string(row.x) + ", " + std::to_string(row.y) + ")");
+      check((row.expect_x != 0.0F || !std::signbit(scrolled->delta.x)) &&
+                (row.expect_y != 0.0F || !std::signbit(scrolled->delta.y)),
+            "a zero stays +0");
+      check(ui::validate(ui::InputEvent{*scrolled}).has_value(),
+            "the converted event validates in Ui");
+    }
+  }
+  // Metrics are not even needed (a zero metrics value does not matter for a scroll).
+  check(convert(pu::SurfaceMetrics{0, 0, 0, 0}, plat::Scrolled{0.0, 1.0}).has_value(),
+        "a scroll converts without valid metrics");
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  check(
+      hasError(pu::toUiInput(unit, plat::Scrolled{nan, 1.0}), pu::PlatformUiError::invalid_scroll),
+      "NaN x");
+  check(
+      hasError(pu::toUiInput(unit, plat::Scrolled{1.0, inf}), pu::PlatformUiError::invalid_scroll),
+      "infinite y");
+  check(hasError(pu::toUiInput(unit, plat::Scrolled{1e300, 1.0}),
+                 pu::PlatformUiError::invalid_scroll),
+        "an offset that overflows a float");
 }
 
 void testEndToEnd() {
@@ -279,7 +329,8 @@ void testEndToEnd() {
   const std::vector<ui::NodeInteraction> flags = {ui::inert_node, ui::focusable_node};
   const ui::InteractionView view{nodes, *laid, flags};
   const ui::InteractionOptions options{ui::CapturePolicy::automatic_while_pressed,
-                                       ui::FocusOnPress::primary_press, ui::TabWrap::wrap};
+                                       ui::FocusOnPress::primary_press, ui::TabWrap::wrap, 40.0F,
+                                       4.0F};
   ui::InteractionState state;
   std::vector<ui::InteractionEvent> events;
   const plat::WindowEventData script[] = {
@@ -319,6 +370,62 @@ void testEndToEnd() {
   }
 }
 
+/// A scrollable list fed with Platform wheel events: GLFW y -1 (the wheel toward the user) scrolls
+/// down by `lines_to_pixels`, y +2 (away) scrolls up, clamped at the start; the pointer is
+/// converted through the 2x window metrics, the wheel is not.
+void testScrolledEndToEnd() {
+  pu::SurfaceMetrics metrics{400, 300, 800, 600};
+  std::vector<ui::Node> nodes;
+  nodes.push_back(ui::makeAnchored(ui::no_parent, ui::HorizontalMode::physical, {{0, 0}, {1, 1}},
+                                   {0, 0, 0, 0}));
+  nodes.push_back(
+      ui::makeScrollContainer(ui::makeAbsolute(0, ui::HorizontalMode::physical, {0, 0}, {200, 100}),
+                              ui::ScrollAxes::vertical));
+  for (int row = 0; row < 10; ++row) {
+    nodes.push_back(ui::makeAbsolute(1, ui::HorizontalMode::physical,
+                                     {0, static_cast<float>(30 * row)}, {200, 30}));
+  }
+  std::vector<ui::ScrollOffset> offsets(nodes.size(), ui::ScrollOffset{0, 0});
+  const ui::LayoutOptions layout_options{
+      {800.0F, 600.0F}, ui::Direction::ltr, 1.0F, ui::SnapPolicy::edges};
+  std::vector<ui::NodeInteraction> flags(nodes.size(), ui::inert_node);
+  const ui::InteractionOptions options{ui::CapturePolicy::none, ui::FocusOnPress::never,
+                                       ui::TabWrap::wrap, 40.0F, 4.0F};
+  ui::InteractionState state;
+  std::vector<ui::InteractionEvent> events;
+  const plat::WindowEventData script[] = {
+      plat::CursorMoved{50.0, 25.0}, // pixel (100, 50): inside the list
+      plat::Scrolled{0.0, -1.0},     // one line down: +40
+      plat::Scrolled{0.0, -1.0},     // +40
+      plat::Scrolled{0.0, 5.0},      // up five lines: clamped at 0 (delta -80)
+      plat::Scrolled{0.0, 1.0},      // up at the start: nothing
+  };
+  for (const plat::WindowEventData &raw : script) {
+    const auto converted = pu::toUiInput(metrics, raw);
+    if (!converted.has_value() || !converted->has_value()) {
+      check(false, "convert");
+      return;
+    }
+    const auto laid = ui::layout(nodes, layout_options, offsets, {});
+    if (!check(laid.has_value(), "the layout succeeds")) {
+      return;
+    }
+    const ui::InteractionView view{nodes, *laid, flags, offsets};
+    const std::size_t before = events.size();
+    check(ui::processEvent(state, view, options, **converted, events).has_value(), "process");
+    for (std::size_t i = before; i < events.size(); ++i) {
+      if (events[i].kind == ui::InteractionEventKind::scroll_changed) {
+        offsets[events[i].node] =
+            ui::ScrollOffset{events[i].scroll_offset.x, events[i].scroll_offset.y};
+      }
+    }
+  }
+  check(ui::dump(events) == "scroll_changed node=1 offset=(0,40) delta=(0,40)\n"
+                            "scroll_changed node=1 offset=(0,80) delta=(0,40)\n"
+                            "scroll_changed node=1 offset=(0,0) delta=(0,-80)\n",
+        "the wheel scrolls down twice, then up to the start, then nothing");
+}
+
 } // namespace
 
 int main() {
@@ -328,7 +435,9 @@ int main() {
   testButtons();
   testKeys();
   testCursorErrorsAndIgnored();
+  testScrolled();
   testEndToEnd();
+  testScrolledEndToEnd();
   const std::error_code code = pu::make_error_code(pu::PlatformUiError::invalid_button);
   check(std::string(code.category().name()) == "terreate.integration.platform_ui",
         "the error category name");

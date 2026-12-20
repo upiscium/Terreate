@@ -18,6 +18,8 @@ public:
       return "an input action is not release, press or repeat (or a button repeats)";
     case PlatformUiError::invalid_button:
       return "a mouse button number is negative or above 255";
+    case PlatformUiError::invalid_scroll:
+      return "a scroll offset is NaN, infinite or too large for a float";
     }
     return "unknown platform-ui error";
   }

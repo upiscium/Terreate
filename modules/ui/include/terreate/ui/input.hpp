@@ -119,16 +119,38 @@ struct WindowFocusChanged {
   bool focused;
 };
 
-/// An input event. A wheel/scroll event will be APPENDED to this list by the scrolling part of
-/// #300 (additive: existing alternatives keep their meaning and their order).
+/// The unit of a `Scrolled` delta. REQUIRED; 0 is invalid.
+enum class ScrollUnit : std::uint8_t {
+  /// PHYSICAL pixels (a precise device such as a trackpad, or an application that scrolls by an
+  /// exact amount).
+  pixels = 1,
+  /// Lines (wheel notches). Converted to pixels with `InteractionOptions::lines_to_pixels`.
+  lines,
+};
+
+/// A wheel / scroll gesture (#300 part 2). `delta` is how far the VIEW moves, in the units of
+/// `unit`, in SCREEN directions: `delta.x > 0` moves the view to the RIGHT (the content moves
+/// left), `delta.y > 0` moves the view DOWN (the content moves up; "scroll down"). The signs are
+/// those of the y-down screen of `docs/architecture/ui.md` and do not depend on `Direction`.
+/// Both components are routed independently (see "Scrolling"). Finite (`non_finite_scroll`).
+/// The scroll position at the pointer is the last known pointer position; without one the event
+/// does nothing.
+struct Scrolled {
+  Vec2 delta;
+  ScrollUnit unit;
+};
+
+/// An input event. (#300 part 2) `Scrolled` was APPENDED at the end: the existing alternatives
+/// keep their meaning and their order.
 using InputEvent = std::variant<PointerMoved, PointerEntered, PointerLeft, ButtonPressed,
-                                ButtonReleased, KeyEvent, TextInput, WindowFocusChanged>;
+                                ButtonReleased, KeyEvent, TextInput, WindowFocusChanged, Scrolled>;
 
 /// Checks a `Button`: a named kind, and `index == 0` unless `other`. Error: `invalid_event`.
 [[nodiscard]] auto validate(const Button &button) -> terreate::Result<void>;
 
 /// Checks an event: named enumerations, a finite pointer position, a valid button, a Unicode
-/// scalar value. Errors: `invalid_event`, `non_finite_point`.
+/// scalar value, a finite scroll delta and a named unit. Errors: `invalid_event`,
+/// `non_finite_point`, `non_finite_scroll`.
 [[nodiscard]] auto validate(const InputEvent &event) -> terreate::Result<void>;
 
 } // namespace terreate::ui

@@ -29,13 +29,32 @@ GLFW, as Platform does, and never Vulkan).
 | `KeyInput` | `KeyEvent`: key 258 (GLFW_KEY_TAB) is `UiKey::tab`; every other key, including GLFW_KEY_UNKNOWN (-1), is `UiKey::other`. `key`, `scancode` and `mods` are copied UNCHANGED as the raw integers the focused node's owner receives; `press`, `repeat` and `release` are kept. |
 | `CharacterInput` | `TextInput` (Ui validates the code point when it processes it) |
 | `FocusChanged` | `WindowFocusChanged` |
-| everything else | nothing (`std::nullopt`): `CloseRequested`, `WindowResized`, `FramebufferResized`, `ContentScaleChanged`, `IconifiedChanged`, `MaximizedChanged`, `WindowMoved`, `RefreshRequested`, and `Scrolled` (scrolling is part 2 of #300; the Integration will map it then) |
+| `Scrolled{x, y}` | `Scrolled{{x, -y}, ScrollUnit::lines}` (see "Scrolling" below) |
+| everything else | nothing (`std::nullopt`): `CloseRequested`, `WindowResized`, `FramebufferResized`, `ContentScaleChanged`, `IconifiedChanged`, `MaximizedChanged`, `WindowMoved`, `RefreshRequested` |
 
 Modifier bits `GLFW_MOD_SHIFT` (1), `CONTROL` (2), `ALT` (4) and `SUPER` (8) become the four `ui::Modifiers`; other bits
 (caps lock, num lock) are ignored there and stay in a key event's raw value. A cursor move has no modifiers (Platform gives
 none). The numbers are GLFW's stable 3.x values, written as constants in `convert.hpp` (`glfw_key_tab`, ...) because the
 header does not include GLFW. The `WindowId` of an event is not used: the application routes each window's events to that
 window's `SurfaceMetrics` and `InteractionState`.
+
+## Scrolling (#300 part 2)
+
+`Scrolled{x, y}` is GLFW's scroll callback: two `double` offsets with NO unit. A wheel notch is about 1.0 (a high-resolution
+or smooth wheel sends fractions), a trackpad sends fractions of that, and GLFW does not say which device it was. The
+Integration therefore treats them as LINES (ticks) and never as pixels: the result is a Ui `Scrolled{{x, -y}, ScrollUnit::lines}`,
+and the application decides what a line is, in physical pixels, with `InteractionOptions::lines_to_pixels` (see [Ui](ui.md),
+"Scrolling"). An application that has a precise pixel delta from some other source builds `ui::Scrolled{delta, ScrollUnit::pixels}` itself.
+
+- Sign. GLFW's positive `y` is the wheel turned away from the user (scroll UP: the content moves down) and positive `x` is
+  scroll RIGHT. Ui's `delta` is the movement of the VIEW in screen directions (right and down are positive): so `y` is negated
+  and `x` kept. A zero stays `+0` (no negative zero). In a right-to-left tree Ui flips the horizontal axis itself; the Integration does not
+  know the direction.
+- No coordinate conversion. The offsets are not positions, so the window / framebuffer ratio of the next section does not apply
+  and `SurfaceMetrics` is not read (a scroll converts even with invalid metrics). The test converts the same offsets at the
+  ratios 1, 1.5 and 2 (and a non-uniform one) and asserts the same result.
+- Errors. A non-finite offset, or one that does not fit a `float`, is `PlatformUiError::invalid_scroll` (value 5, appended).
+
 
 ## Coordinates: window coordinates to physical pixels
 
@@ -72,7 +91,7 @@ application lays out into a sub-rectangle) is the application's to offset.
 `PlatformUiError : std::uint8_t`, category `terreate.integration.platform_ui`, values appended only: `invalid_metrics` (1: a
 size is 0; checked when a cursor position is converted), `invalid_cursor` (2: NaN, infinite or too large for a `float`
 after the conversion), `invalid_action` (3: an `InputAction` that is not release, press or repeat, or a button that
-repeats), `invalid_button` (4: a number below 0 or above 255). A failed call returns the error and nothing else. An unknown
+repeats), `invalid_button` (4: a number below 0 or above 255), `invalid_scroll` (5: a scroll offset that is NaN, infinite or too large for a `float`). A failed call returns the error and nothing else. An unknown
 key is NOT an error; it is forwarded as `UiKey::other` with its raw values.
 
 ## Execution
@@ -156,7 +175,8 @@ and the framebuffer is larger than the window (ratio above 1), and a real HiDPI 
 ## Tests
 
 `integration.platform_ui` builds Platform events by hand and checks the conversion table, the coordinate conversion at the
-scales above, resize tracking, the buttons (0 to 255), Tab and Shift+Tab, repeats, unknown and extreme raw keys, every
-error, the ignored events, and an end-to-end run (Platform events, the Ui layout at content scale 2, `processEvent`, the
-asserted event log). `cmake.component_matrix`, `cmake.package_smoke` (an installed consumer, the exact dependency set) and
+scales above, resize tracking, the buttons (0 to 255), Tab and Shift+Tab, repeats, unknown and extreme raw keys, the
+`Scrolled` conversion table (sign, unit, zeros, four metric ratios, errors), every error, the ignored events, and two
+end-to-end runs (Platform events, the Ui layout at content scale 2, `processEvent`, the asserted event log; and a wheel over
+a scrollable list through the layout with offsets). `cmake.component_matrix`, `cmake.package_smoke` (an installed consumer, the exact dependency set) and
 `cmake.include_boundary` cover the build, the package and the include rules.

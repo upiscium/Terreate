@@ -7,7 +7,7 @@ namespace {
 using namespace ui_test;
 
 InteractionOptions policy(CapturePolicy c, FocusOnPress f, TabWrap w) {
-  return InteractionOptions{c, f, w};
+  return InteractionOptions{c, f, w, 40.0F, 4.0F};
 }
 
 // 0 root; 1 panel (focusable); 2 label in the panel (not focusable); 3 field in the panel

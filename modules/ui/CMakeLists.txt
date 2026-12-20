@@ -11,6 +11,7 @@ add_library(terreate_ui STATIC
   src/input.cpp
   src/interaction.cpp
   src/layout.cpp
+  src/scroll.cpp
   src/node.cpp
   src/snapshot.cpp
   src/ui_error.cpp

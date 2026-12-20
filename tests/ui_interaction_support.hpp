@@ -16,7 +16,7 @@ inline constexpr Modifiers no_mods{false, false, false, false};
 inline constexpr Modifiers shift_mods{true, false, false, false};
 
 inline constexpr InteractionOptions plain_options{CapturePolicy::none, FocusOnPress::never,
-                                                  TabWrap::wrap};
+                                                  TabWrap::wrap, 40.0F, 4.0F};
 
 inline InputEvent moveTo(float x, float y) { return PointerMoved{{x, y}}; }
 inline InputEvent pressButton(Button b = primary_button, Modifiers m = no_mods) {

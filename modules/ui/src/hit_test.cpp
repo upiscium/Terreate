@@ -64,6 +64,12 @@ auto validate(const InteractionOptions &options) -> terreate::Result<void> {
     return std::unexpected(
         makeError(UiError::invalid_event, op, "an interaction option is not a named value"));
   }
+  if (!std::isfinite(options.lines_to_pixels) || !(options.lines_to_pixels > 0.0F) ||
+      !std::isfinite(options.drag_threshold) || !(options.drag_threshold > 0.0F)) {
+    return std::unexpected(
+        makeError(UiError::invalid_scroll_option, op,
+                  "lines_to_pixels and drag_threshold must be finite and above 0"));
+  }
   return {};
 }
 
@@ -91,6 +97,25 @@ auto validate(const InteractionView &view) -> terreate::Result<void> {
                     "node " + std::to_string(i) + ": the parent does not precede the node"));
     }
   }
+  if (auto scroll = validate(view.nodes, view.scroll_offsets); !scroll) {
+    return scroll;
+  }
+  for (std::size_t i = 0; i < view.nodes.size(); ++i) {
+    if (view.layout[i].scroll.container != isScrollContainer(view.nodes[i])) {
+      return std::unexpected(
+          makeError(UiError::invalid_result, op,
+                    "node " + std::to_string(i) +
+                        ": the layout result disagrees with the node about scrolling"));
+    }
+    const ScrollInfo &info = view.layout[i].scroll;
+    if (info.container && (!std::isfinite(info.content_scale) || !(info.content_scale > 0.0F) ||
+                           !std::isfinite(info.max_offset.x) || !std::isfinite(info.max_offset.y) ||
+                           info.max_offset.x < 0.0F || info.max_offset.y < 0.0F)) {
+      return std::unexpected(makeError(
+          UiError::invalid_result, op,
+          "node " + std::to_string(i) + ": the scroll state of the layout result is not usable"));
+    }
+  }
   return {};
 }
 
@@ -99,7 +124,8 @@ auto validate(const InteractionState &state, std::size_t node_count) -> terreate
     return shape;
   }
   constexpr const char *op = "ui::validate(state)";
-  for (const std::uint32_t index : {state.hovered, state.pressed, state.captured, state.focused}) {
+  for (const std::uint32_t index :
+       {state.hovered, state.pressed, state.captured, state.focused, state.dragged}) {
     if (index != no_node && index >= node_count) {
       return std::unexpected(
           makeError(UiError::node_out_of_range, op,
@@ -133,6 +159,26 @@ auto validateStateShape(const InteractionState &state) -> terreate::Result<void>
   }
   if (state.pointer_known && (!std::isfinite(state.pointer.x) || !std::isfinite(state.pointer.y))) {
     return std::unexpected(makeError(UiError::invalid_state, op, "the pointer is not finite"));
+  }
+  if (state.dragged != no_node) {
+    if (!validate(state.drag_button)) {
+      return std::unexpected(makeError(UiError::invalid_state, op, "the drag button is not valid"));
+    }
+    if (!state.pointer_known || state.pressed != no_node) {
+      return std::unexpected(
+          makeError(UiError::invalid_state, op,
+                    "a drag is active but the pointer is unknown or a press is active"));
+    }
+    if (!std::isfinite(state.drag_pointer.x) || !std::isfinite(state.drag_pointer.y) ||
+        !std::isfinite(state.drag_offset.x) || !std::isfinite(state.drag_offset.y)) {
+      return std::unexpected(
+          makeError(UiError::invalid_state, op, "the drag origin is not finite"));
+    }
+  }
+  if (state.pressed != no_node &&
+      (!std::isfinite(state.press_position.x) || !std::isfinite(state.press_position.y))) {
+    return std::unexpected(
+        makeError(UiError::invalid_state, op, "the press position is not finite"));
   }
   return {};
 }

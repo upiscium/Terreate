@@ -59,6 +59,26 @@ enum class UiError : std::uint8_t {
   non_finite_point,
   /// (#300) `setFocus` named a node that is not focusable and enabled.
   not_focusable,
+  /// (#300 part 2) The scroll offsets passed with a layout or an interaction view are not one per
+  /// node (the array is non-empty and not the node count, or it is empty / missing while a node is
+  /// a scroll container).
+  scroll_offsets_mismatch,
+  /// (#300 part 2) A scroll offset of a scroll container, a scroll delta or a margin is NaN or
+  /// infinite.
+  non_finite_scroll,
+  /// (#300 part 2) A scroll container does not set `clip_children` (a scroll container must clip
+  /// its children: content scrolled out of the viewport must not be seen or hit).
+  scroll_without_clip,
+  /// (#300 part 2) `Node::scroll` is 0 or not a named value. (A scroll unit that is not named is
+  /// `invalid_event`.)
+  invalid_scroll_axes,
+  /// (#300 part 2) `lines_to_pixels`, `drag_threshold` or a scroll-into-view margin is not finite
+  /// and above 0 (a margin: not negative).
+  invalid_scroll_option,
+  /// (#300 part 2) The node named as scroll container is not one.
+  not_scroll_container,
+  /// (#300 part 2) The node to scroll into view is not a strict descendant of the container.
+  invalid_scroll_target,
 };
 
 /// The category of UiError codes (name "terreate.ui").

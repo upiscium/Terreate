@@ -83,6 +83,11 @@ auto isNamed(Container value) noexcept -> bool {
   return raw >= 1 && raw <= 2;
 }
 
+auto isNamed(ScrollAxes value) noexcept -> bool {
+  const auto raw = static_cast<unsigned>(value);
+  return raw >= 1 && raw <= 4;
+}
+
 auto isHorizontalMain(StackDirection direction) noexcept -> bool {
   return direction != StackDirection::top_to_bottom && direction != StackDirection::bottom_to_top;
 }
@@ -112,6 +117,14 @@ auto validate(std::span<const Node> nodes) -> terreate::Result<void> {
     }
     TERREATE_UI_TRY(namedOption(detail::isNamed(node.horizontal), i, "horizontal"));
     TERREATE_UI_TRY(namedOption(detail::isNamed(node.container), i, "container"));
+    if (!detail::isNamed(node.scroll)) {
+      return std::unexpected(makeError(UiError::invalid_scroll_axes, op,
+                                       nodeText(i, "scroll is 0 or not a named value")));
+    }
+    if (isScrollContainer(node) && !node.clip_children) {
+      return std::unexpected(makeError(UiError::scroll_without_clip, op,
+                                       nodeText(i, "a scroll container must set clip_children")));
+    }
     if (node.container == Container::stack) {
       const StackOptions &stack = node.stack;
       TERREATE_UI_TRY(namedOption(detail::isNamed(stack.direction), i, "stack.direction"));

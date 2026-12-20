@@ -151,6 +151,23 @@ auto toUiInput(const SurfaceMetrics &metrics, const plat::WindowEventData &event
                                   value.mods}};
         } else if constexpr (std::is_same_v<T, plat::CharacterInput>) {
           return Out{ui::TextInput{value.codepoint}};
+        } else if constexpr (std::is_same_v<T, plat::Scrolled>) {
+          // GLFW: positive y is the wheel turned away from the user (scroll UP, the content moves
+          // down) and positive x is scroll RIGHT. Ui's delta is the movement of the VIEW in screen
+          // directions (positive: right / down), so y changes sign and x does not. The unit is
+          // lines: see `toUiInput`.
+          if (!std::isfinite(value.x) || !std::isfinite(value.y)) {
+            return std::unexpected(
+                makeError(PlatformUiError::invalid_scroll, op, "the scroll offset is not finite"));
+          }
+          const auto fx = static_cast<float>(value.x);
+          const auto fy = static_cast<float>(value.y);
+          if (!std::isfinite(fx) || !std::isfinite(fy)) {
+            return std::unexpected(makeError(PlatformUiError::invalid_scroll, op,
+                                             "the scroll offset overflows a float"));
+          }
+          return Out{ui::Scrolled{ui::Vec2{fx == 0.0F ? 0.0F : fx, fy == 0.0F ? 0.0F : -fy},
+                                  ui::ScrollUnit::lines}};
         } else if constexpr (std::is_same_v<T, plat::FocusChanged>) {
           return Out{ui::WindowFocusChanged{value.focused}};
         } else {

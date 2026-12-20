@@ -2301,7 +2301,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
   # -ffp-contract=off like the library, so the golden hash does not depend on the contraction
   # default of the compiler.
   if(TERREATE_BUILD_UI)
-    foreach(_terreate_ui_test IN ITEMS nodes anchors stack measure scale hit pointer focus session)
+    foreach(_terreate_ui_test IN ITEMS nodes anchors stack measure scale hit pointer focus session scroll scroll_input scroll_property)
       add_executable(terreate_ui_${_terreate_ui_test}_tests tests/test_ui_${_terreate_ui_test}.cpp)
       target_link_libraries(terreate_ui_${_terreate_ui_test}_tests PRIVATE Terreate::Ui)
       target_compile_options(terreate_ui_${_terreate_ui_test}_tests PRIVATE

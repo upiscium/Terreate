@@ -87,6 +87,19 @@ enum class CrossAlign : std::uint8_t {
   bottom,
 };
 
+/// Whether a node is a SCROLL CONTAINER and on which axes its children can be scrolled (#300 part
+/// 2). REQUIRED; 0 is invalid. `none` is the neutral value that the `make*` helpers set. A scroll
+/// container must have `clip_children` (`scroll_without_clip` otherwise); its children and all
+/// their descendants are translated by the container's scroll offset (see docs/architecture/ui.md,
+/// "Scrolling"). The horizontal axis starts at the START edge (left in `Direction::ltr`, right in
+/// `Direction::rtl`).
+enum class ScrollAxes : std::uint8_t {
+  none = 1,
+  horizontal,
+  vertical,
+  both,
+};
+
 /// The options of `Container::stack`. Every field is required.
 struct StackOptions {
   StackDirection direction;
@@ -138,7 +151,25 @@ struct Node {
   Size2 max_size;
   /// `Container::stack`.
   StackOptions stack;
+  /// (#300 part 2) Read for every node, the root included; appended last so that existing
+  /// aggregate initializations keep their meaning, but a hand-built node must now set it (0 is
+  /// invalid). The `make*` helpers set `ScrollAxes::none`.
+  ScrollAxes scroll;
 };
+
+/// `node` as a scroll container on `axes`: sets `scroll` and `clip_children` (a scroll container
+/// must clip). Everything else is the node's.
+[[nodiscard]] constexpr auto makeScrollContainer(Node node, ScrollAxes axes) -> Node {
+  node.scroll = axes;
+  node.clip_children = true;
+  return node;
+}
+
+/// Whether `node` is a scroll container (`scroll` is `horizontal`, `vertical` or `both`).
+[[nodiscard]] constexpr auto isScrollContainer(const Node &node) noexcept -> bool {
+  return node.scroll == ScrollAxes::horizontal || node.scroll == ScrollAxes::vertical ||
+         node.scroll == ScrollAxes::both;
+}
 
 /// An anchored node with the neutral values for everything else: no container, no clipping, not
 /// content-sized, `min_size` 0 and `max_size` unbounded.
@@ -152,6 +183,7 @@ struct Node {
   node.anchors = anchors;
   node.offsets = offsets;
   node.cross_align = CrossAlign::stretch;
+  node.scroll = ScrollAxes::none;
   node.max_size = unbounded_size;
   node.stack = {StackDirection::top_to_bottom, MainAlign::start, 0.0F, {0.0F, 0.0F, 0.0F, 0.0F}};
   return node;
@@ -186,7 +218,9 @@ struct Node {
 /// not negative where required, `min_size <= max_size`, every enumeration is a named value, a flow
 /// child has a stack parent and a cross alignment that names the right axis. The first failure
 /// is returned, with the node index in the detail text. Errors: `empty_tree`, `too_many_nodes`,
-/// `invalid_parent`, `non_finite_input`, `invalid_size`, `invalid_range`, `invalid_option`.
+/// `invalid_parent`, `non_finite_input`, `invalid_size`, `invalid_range`, `invalid_option`, and
+/// (#300 part 2) `invalid_scroll_axes` (`scroll` is 0 or not named) and `scroll_without_clip` (a
+/// scroll container without `clip_children`).
 /// O(n); no allocation beyond the error text.
 [[nodiscard]] auto validate(std::span<const Node> nodes) -> terreate::Result<void>;
 

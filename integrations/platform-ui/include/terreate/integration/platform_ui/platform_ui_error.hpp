@@ -17,6 +17,8 @@ enum class PlatformUiError : std::uint8_t {
   invalid_action,
   /// A mouse button number is negative or above 255.
   invalid_button,
+  /// A `Scrolled` offset is NaN or infinite, or does not fit a `float`.
+  invalid_scroll,
 };
 
 /// The category of PlatformUiError codes (name "terreate.integration.platform_ui").

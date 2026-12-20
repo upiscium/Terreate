@@ -60,6 +60,7 @@ void emitCancelled(Work &w, CancelReason reason) {
   w.state.pressed = no_node;
   w.state.captured = no_node;
   w.state.pressed_button = primary_button;
+  w.state.press_position = Vec2{0.0F, 0.0F};
 }
 
 void setHover(Work &w, std::uint32_t target) {
@@ -185,11 +186,133 @@ void moveFocus(Work &w, bool forward, TabWrap wrap) {
               forward ? FocusReason::navigation_next : FocusReason::navigation_previous);
 }
 
-void onMoved(Work &w, const PointerMoved &event, const InteractionOptions &) {
+void endDrag(Work &w) {
+  InteractionEvent event = makeEvent(Kind::drag_ended, w.state.dragged);
+  event.button = w.state.drag_button;
+  event.position = w.state.pointer;
+  w.events.push_back(event);
+  w.state.dragged = no_node;
+  w.state.drag_button = primary_button;
+  w.state.drag_pointer = Vec2{0.0F, 0.0F};
+  w.state.drag_offset = Vec2{0.0F, 0.0F};
+}
+
+/// A pair of doubles (physical pixels in offset space: positive towards the end of the content).
+struct Delta {
+  double x;
+  double y;
+};
+
+/// The two axes of a scroll movement.
+struct Move2 {
+  detail::AxisMove x;
+  detail::AxisMove y;
+};
+
+/// The movement of container `c` for a change of `delta` physical pixels in offset space, from
+/// the offsets the application holds.
+auto moveContainer(const Work &w, std::uint32_t c, const Delta &delta) -> Move2 {
+  const Node &node = w.view.nodes[c];
+  const ScrollInfo &info = w.view.layout[c].scroll;
+  const ScrollOffset stored = w.view.scroll_offsets[c];
+  Move2 move{{0.0F, 0.0F}, {0.0F, 0.0F}};
+  if (detail::scrollsX(node)) {
+    move.x = detail::moveAxis({stored.x, info.max_offset.x, info.content_scale}, delta.x);
+  }
+  if (detail::scrollsY(node)) {
+    move.y = detail::moveAxis({stored.y, info.max_offset.y, info.content_scale}, delta.y);
+  }
+  return move;
+}
+
+void emitScroll(Work &w, std::uint32_t container, const Move2 &move) {
+  if (move.x.next == move.x.current && move.y.next == move.y.current) {
+    return;
+  }
+  InteractionEvent event = makeEvent(Kind::scroll_changed, container);
+  event.scroll_offset = Vec2{move.x.next, move.y.next};
+  event.scroll_delta = Vec2{move.x.next - move.x.current, move.y.next - move.y.current};
+  w.events.push_back(event);
+}
+
+/// The pointer is held on `pressed` and moved past the threshold: the press becomes a drag of the
+/// innermost ancestor-or-self scroll container that can move in the dragged direction.
+auto tryStartDrag(Work &w, const InteractionOptions &options) -> bool {
+  const double dx =
+      static_cast<double>(w.state.pointer.x) - static_cast<double>(w.state.press_position.x);
+  const double dy =
+      static_cast<double>(w.state.pointer.y) - static_cast<double>(w.state.press_position.y);
+  const double threshold = static_cast<double>(options.drag_threshold);
+  if (!(dx * dx + dy * dy > threshold * threshold)) {
+    return false;
+  }
+  for (std::uint32_t v = w.state.pressed; v != no_node; v = w.view.nodes[v].parent) {
+    if (!isScrollContainer(w.view.nodes[v])) {
+      continue;
+    }
+    // The content follows the pointer, so the offset moves against it.
+    const bool reversed = w.view.layout[v].scroll.reversed_x;
+    const Move2 move = moveContainer(w, v, {reversed ? dx : -dx, -dy});
+    if (move.x.next == move.x.current && move.y.next == move.y.current) {
+      continue;
+    }
+    const Button button = w.state.pressed_button;
+    emitCancelled(w, CancelReason::became_drag);
+    InteractionEvent started = makeEvent(Kind::drag_started, v);
+    started.button = button;
+    started.position = w.state.pointer;
+    w.events.push_back(started);
+    w.state.dragged = v;
+    w.state.drag_button = button;
+    w.state.drag_pointer = w.state.pointer;
+    // The drag starts here, so the content does not jump by the threshold.
+    const Move2 origin = moveContainer(w, v, {0.0, 0.0});
+    w.state.drag_offset = Vec2{origin.x.current, origin.y.current};
+    return true;
+  }
+  return false;
+}
+
+/// The pointer moved during a drag: the offset follows the pointer from where the drag started.
+void dragMove(Work &w) {
+  const std::uint32_t c = w.state.dragged;
+  const ScrollInfo &info = w.view.layout[c].scroll;
+  const Node &node = w.view.nodes[c];
+  const double dx =
+      static_cast<double>(w.state.pointer.x) - static_cast<double>(w.state.drag_pointer.x);
+  const double dy =
+      static_cast<double>(w.state.pointer.y) - static_cast<double>(w.state.drag_pointer.y);
+  const double scale = static_cast<double>(info.content_scale);
+  const ScrollOffset stored = w.view.scroll_offsets[c];
+  const double target_x =
+      static_cast<double>(w.state.drag_offset.x) * scale + (info.reversed_x ? dx : -dx);
+  const double target_y = static_cast<double>(w.state.drag_offset.y) * scale - dy;
+  Move2 move{{0.0F, 0.0F}, {0.0F, 0.0F}};
+  if (detail::scrollsX(node)) {
+    move.x = detail::moveAxisTo({stored.x, info.max_offset.x, info.content_scale}, target_x);
+  }
+  if (detail::scrollsY(node)) {
+    move.y = detail::moveAxisTo({stored.y, info.max_offset.y, info.content_scale}, target_y);
+  }
+  emitScroll(w, c, move);
+}
+
+void onMoved(Work &w, const PointerMoved &event, const InteractionOptions &options) {
   w.state.pointer = event.position;
   w.state.pointer_known = true;
   syncHover(w);
+  if (w.state.dragged != no_node) {
+    if (!isScrollContainer(w.view.nodes[w.state.dragged])) {
+      endDrag(w);
+    } else {
+      dragMove(w);
+    }
+    return;
+  }
   if (w.state.pressed != no_node) {
+    if (w.state.pressed_button == primary_button && tryStartDrag(w, options)) {
+      return;
+    }
     InteractionEvent moved = makeEvent(Kind::pointer_moved, w.state.pressed);
     moved.button = w.state.pressed_button;
     moved.position = event.position;
@@ -205,11 +328,14 @@ void onLeft(Work &w) {
   if (w.state.pressed != no_node) {
     emitCancelled(w, CancelReason::pointer_left);
   }
+  if (w.state.dragged != no_node) {
+    endDrag(w);
+  }
   w.state.pointer_known = false;
 }
 
 void onPressed(Work &w, const ButtonPressed &event, const InteractionOptions &options) {
-  if (!w.state.pointer_known || w.state.pressed != no_node) {
+  if (!w.state.pointer_known || w.state.pressed != no_node || w.state.dragged != no_node) {
     return;
   }
   syncHover(w);
@@ -219,6 +345,7 @@ void onPressed(Work &w, const ButtonPressed &event, const InteractionOptions &op
     emitPointer(w, Kind::pointer_down, target, event.button, event.modifiers);
     w.state.pressed = target;
     w.state.pressed_button = event.button;
+    w.state.press_position = w.state.pointer;
     if (options.capture == CapturePolicy::automatic_while_pressed) {
       w.state.captured = target;
       w.events.push_back(makeEvent(Kind::capture_began, target));
@@ -233,6 +360,13 @@ void onPressed(Work &w, const ButtonPressed &event, const InteractionOptions &op
 }
 
 void onReleased(Work &w, const ButtonReleased &event) {
+  if (w.state.dragged != no_node) {
+    if (event.button == w.state.drag_button) {
+      syncHover(w);
+      endDrag(w);
+    }
+    return;
+  }
   if (w.state.pressed == no_node || !(event.button == w.state.pressed_button)) {
     return;
   }
@@ -263,6 +397,79 @@ void onReleased(Work &w, const ButtonReleased &event) {
   w.state.pressed = no_node;
   w.state.captured = no_node;
   w.state.pressed_button = primary_button;
+}
+
+struct Ancestry {
+  std::uint32_t ancestor;
+  std::uint32_t node;
+};
+
+/// Whether `pair.ancestor` is `pair.node` or one of its ancestors.
+auto isAncestorOrSelf(const InteractionView &view, const Ancestry &pair) -> bool {
+  for (std::uint32_t v = pair.node; v != no_node && v >= pair.ancestor; v = view.nodes[v].parent) {
+    if (v == pair.ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// A wheel gesture goes to the INNERMOST scroll container under the pointer that can scroll in
+/// the direction of each axis, else to the next outer one; the axes are routed independently.
+void onScrolled(Work &w, const Scrolled &event, const InteractionOptions &options) {
+  if (!w.state.pointer_known || w.state.dragged != no_node) {
+    return;
+  }
+  const double factor =
+      event.unit == ScrollUnit::lines ? static_cast<double>(options.lines_to_pixels) : 1.0;
+  const double dx = static_cast<double>(event.delta.x) * factor;
+  const double dy = static_cast<double>(event.delta.y) * factor;
+  if (dx == 0.0 && dy == 0.0) {
+    return;
+  }
+  const InteractionView &view = w.view;
+  // The nodes the pointer cannot reach lie below a node that swallows the hit.
+  const std::uint32_t swallower =
+      detail::hitUnchecked(view.layout, view.interaction, w.state.pointer).node;
+  std::uint32_t innermost = no_node;
+  for (std::size_t i = view.nodes.size(); i-- > 0;) {
+    const auto index = static_cast<std::uint32_t>(i);
+    if (!isScrollContainer(view.nodes[i]) || !detail::contains(view.layout[i], w.state.pointer)) {
+      continue;
+    }
+    if (swallower == no_node || index > swallower || isAncestorOrSelf(view, {index, swallower})) {
+      innermost = index;
+      break;
+    }
+  }
+  if (innermost == no_node) {
+    return;
+  }
+  const double ox = view.layout[innermost].scroll.reversed_x ? -dx : dx;
+  const double oy = dy;
+  // The container of the chain (innermost first) that takes each axis.
+  std::uint32_t take_x = no_node;
+  std::uint32_t take_y = no_node;
+  for (std::uint32_t c = innermost; c != no_node; c = view.nodes[c].parent) {
+    if (!isScrollContainer(view.nodes[c])) {
+      continue;
+    }
+    const Move2 move = moveContainer(w, c, {ox, oy});
+    if (take_x == no_node && ox != 0.0 && move.x.next != move.x.current) {
+      take_x = c;
+    }
+    if (take_y == no_node && oy != 0.0 && move.y.next != move.y.current) {
+      take_y = c;
+    }
+  }
+  // One event per container, in the order of the chain.
+  for (std::uint32_t c = innermost; c != no_node; c = view.nodes[c].parent) {
+    if (c != take_x && c != take_y) {
+      continue;
+    }
+    const Move2 move = moveContainer(w, c, {c == take_x ? ox : 0.0, c == take_y ? oy : 0.0});
+    emitScroll(w, c, move);
+  }
 }
 
 void onKey(Work &w, const KeyEvent &event, const InteractionOptions &options) {
@@ -315,6 +522,11 @@ void apply(Work &w, const InteractionOptions &options, const InputEvent &event) 
           if (!value.focused && w.state.pressed != no_node) {
             emitCancelled(w, CancelReason::window_focus_lost);
           }
+          if (!value.focused && w.state.dragged != no_node) {
+            endDrag(w);
+          }
+        } else if constexpr (std::is_same_v<T, Scrolled>) {
+          onScrolled(w, value, options);
         }
         // PointerEntered: nothing to do (hover starts with the next PointerMoved).
       },
@@ -464,6 +676,16 @@ auto revalidate(InteractionState &state, const InteractionView &view,
       emitCancelled(work, CancelReason::invalidated);
     }
   }
+  // 1b. A drag whose container no longer exists is dropped without an event; one that is no
+  // longer a scroll container ends.
+  if (s.dragged != no_node) {
+    if (s.dragged >= count) {
+      s.dragged = no_node;
+      s.drag_button = primary_button;
+    } else if (!isScrollContainer(view.nodes[s.dragged])) {
+      endDrag(work);
+    }
+  }
   // 2. The hover, against the new layout at the last pointer position.
   if (s.hovered != no_node && s.hovered >= count) {
     s.hovered = no_node;
@@ -509,6 +731,12 @@ constexpr auto kindName(InteractionEventKind kind) noexcept -> const char * {
     return "text_forwarded";
   case Kind::cancelled:
     return "cancelled";
+  case Kind::scroll_changed:
+    return "scroll_changed";
+  case Kind::drag_started:
+    return "drag_started";
+  case Kind::drag_ended:
+    return "drag_ended";
   }
   return "unknown";
 }
@@ -578,6 +806,8 @@ constexpr auto cancelReasonName(CancelReason reason) noexcept -> const char * {
     return "released_elsewhere";
   case CancelReason::invalidated:
     return "invalidated";
+  case CancelReason::became_drag:
+    return "became_drag";
   }
   return "?";
 }
@@ -606,6 +836,8 @@ auto dump(std::span<const InteractionEvent> events) -> std::string {
     case Kind::pointer_down:
     case Kind::pointer_up:
     case Kind::click:
+    case Kind::drag_started:
+    case Kind::drag_ended:
     case Kind::pointer_moved:
       out += " button=";
       appendButton(out, event.button);
@@ -635,6 +867,17 @@ auto dump(std::span<const InteractionEvent> events) -> std::string {
     case Kind::text_forwarded:
       out += " cp=";
       appendInt(out, static_cast<std::int64_t>(event.code_point));
+      break;
+    case Kind::scroll_changed:
+      out += " offset=(";
+      appendFloat(out, event.scroll_offset.x);
+      out += ',';
+      appendFloat(out, event.scroll_offset.y);
+      out += ") delta=(";
+      appendFloat(out, event.scroll_delta.x);
+      out += ',';
+      appendFloat(out, event.scroll_delta.y);
+      out += ')';
       break;
     case Kind::hover_enter:
     case Kind::hover_leave:

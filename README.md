@@ -353,7 +353,7 @@ array of nodes (the id of a node is its index, parents come before children, so 
 array, a root size, a direction, a content scale and an optional measure callback to one result per node: its rectangle in root space and in its
 parent's space (physical pixels, optionally snapped edge by edge to whole pixels), its effective clip rectangle and a visible flag. Placement is
 anchors plus offsets (relative), an absolute offset from the parent's origin, or a minimal stack (spacing, minimum and maximum, weights, alignment);
-every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing. Scrolling is separate later work (#300 part 2), and
+every horizontal value can be written as left/right or as start/end. It draws nothing and keeps nothing. Scrolling is part 2 of #300 (below), and
 the bridge from shaped Asset text to its measure callback is the Asset-Ui Integration below (see [Ui](docs/architecture/ui.md)).
 
 Ui also holds the interaction contract (#300 part 1), still Core only and testable with no window: Ui defines its own small input events (pointer move,
@@ -363,6 +363,15 @@ state and appends hover, pointer-down/up, click, capture, focus and forwarded ke
 points and orders by array order (a later node is above an earlier one) over `rect` intersected with `clip`; Tab and Shift+Tab walk the focusable
 nodes in depth-first pre-order; `revalidate` brings the state in line after a relayout. Calls have the strong guarantee, no callback and no thread.
 The conversion from raw Platform events is the Platform-Ui Integration below.
+
+Scrolling (#300 part 2) keeps the same shape: a node is a scroll container through a required `Node::scroll` (`none`, `horizontal`, `vertical`, `both`;
+the `make*` helpers set `none`, and a container must clip), the APPLICATION owns the offsets in an array parallel to the nodes (logical units) and passes
+it to `layout(nodes, options, scroll_offsets, measure)`, which clamps each to `[0, max]`, translates the container's children and descendants, and reports
+the content size, the maximum and the effective offset to store back in `NodeLayout::scroll`. A `Scrolled` wheel event (pixels or lines, routed to the
+innermost container that can move and chained outwards, each axis on its own) and drag scrolling (a press that moves past a threshold becomes a drag and
+cancels the click) make `processEvent` append `scroll_changed` events; Ui writes no offset, the application stores it and lays out again. `scrollIntoView`
+returns the offset that brings a node into a container's viewport. Hit testing and clipping read the scrolled results unchanged. Scrollbars, keyboard
+scrolling, inertia and animation are the application's (see [Ui](docs/architecture/ui.md), "Scrolling").
 
 The Asset-Ui Integration (#590), `Terreate::IntegrationAssetUi`, makes Asset's text layout (`layoutLines`, `layoutBidiLines`) the measure
 callback of the Ui layout, so a wrapped text gets from Ui exactly the box it is drawn in (see
@@ -375,7 +384,7 @@ when both `TERREATE_BUILD_ASSET` and `TERREATE_BUILD_UI` are (a configure error 
 
 The Platform-Ui Integration (#300 part 1b), `Terreate::IntegrationPlatformUi`, converts raw Platform events into Ui input events (see
 [Platform-Ui Integration](docs/architecture/platform_ui.md)): `toUiInput(metrics, event)` maps cursor, buttons, keys (Tab is the one key Ui interprets; every
-other key is forwarded with its raw GLFW values), characters and window focus, and converts a cursor position from window (screen) coordinates to Ui's
+other key is forwarded with its raw GLFW values), characters, window focus and the wheel (GLFW's unit-less scroll offsets become `lines`, y sign flipped to Ui's convention), and converts a cursor position from window (screen) coordinates to Ui's
 physical pixels by the ratio of the framebuffer size to the window size (not by the content scale, which does not relate screen coordinates to pixels on
 Windows and X11). It links exactly Platform and Ui, needs no window to test, and its option, `TERREATE_BUILD_INTEGRATION_PLATFORM_UI`, is on by default only
 when both are built; `find_package(Terreate REQUIRED COMPONENTS IntegrationPlatformUi)`.

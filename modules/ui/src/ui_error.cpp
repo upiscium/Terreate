@@ -46,6 +46,20 @@ public:
       return "a point is NaN or infinite";
     case UiError::not_focusable:
       return "the node is not focusable and enabled";
+    case UiError::scroll_offsets_mismatch:
+      return "the scroll offsets are not one per node";
+    case UiError::non_finite_scroll:
+      return "a scroll offset, delta or margin is NaN or infinite";
+    case UiError::scroll_without_clip:
+      return "a scroll container does not clip its children";
+    case UiError::invalid_scroll_axes:
+      return "the scroll axes are 0 or not a named value";
+    case UiError::invalid_scroll_option:
+      return "a scroll option is not finite and above 0 (a margin: not negative)";
+    case UiError::not_scroll_container:
+      return "the node is not a scroll container";
+    case UiError::invalid_scroll_target:
+      return "the node is not a descendant of the scroll container";
     }
     return "unknown ui error";
   }
