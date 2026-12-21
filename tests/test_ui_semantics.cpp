@@ -8,6 +8,7 @@
 namespace {
 using namespace ui_test;
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 SemanticNode element(std::uint32_t parent, std::uint32_t ui_node, SemanticRole role,
                      const char *name) {
   SemanticNode node;
@@ -39,7 +40,9 @@ struct Scene {
       flags[i] = focusable_node;
     }
   }
-  [[nodiscard]] InteractionView view() const { return InteractionView{nodes, results, flags, offsets}; }
+  [[nodiscard]] InteractionView view() const {
+    return InteractionView{nodes, results, flags, offsets};
+  }
 };
 
 SemanticNode validNode() { return element(no_parent, no_node, SemanticRole::group, "g"); }
@@ -66,8 +69,7 @@ void testRoles() {
 }
 
 void testValidate() {
-  std::vector<SemanticNode> tree = {validNode(),
-                                    element(0, no_node, SemanticRole::button, "b")};
+  std::vector<SemanticNode> tree = {validNode(), element(0, no_node, SemanticRole::button, "b")};
   check(validate(tree, 0).has_value(), "a parent before its child validates");
 
   tree[1].parent = 2;
@@ -137,8 +139,9 @@ void testShape() {
   check(nodes[0].bounds == std::nullopt && !nodes[0].focusable && nodes[0].enabled &&
             !nodes[0].focused,
         "a group without node or bounds has none and the defaults");
-  if (check(nodes[4].bounds.has_value(), "bounds of a node-less element")) {
-    checkRect("application bounds", *nodes[4].bounds, rect(150, 60, 190, 90), 0.0F);
+  if (const auto &bounds = nodes[4].bounds;
+      check(bounds.has_value(), "bounds of a node-less element") && bounds.has_value()) {
+    checkRect("application bounds", *bounds, rect(150, 60, 190, 90), 0.0F);
   }
   check(!nodes[4].focusable && nodes[4].enabled, "a node-less element is not focusable, enabled");
   // With a node: the flags come from NodeInteraction.
@@ -199,17 +202,22 @@ void testBounds() {
     return;
   }
   const auto &nodes = snapshot->nodes;
-  if (check(nodes[0].bounds.has_value(), "the container is visible")) {
-    checkRect("container", *nodes[0].bounds, rect(0, 0, 100, 100), 0.0F);
+  if (const auto &bounds = nodes[0].bounds;
+      check(bounds.has_value(), "the container is visible") && bounds.has_value()) {
+    checkRect("container", *bounds, rect(0, 0, 100, 100), 0.0F);
   }
-  if (check(nodes[1].bounds.has_value(), "a row scrolled partly out above is visible")) {
-    checkRect("row above", *nodes[1].bounds, rect(0, 0, 100, 15), 0.0F);
+  if (const auto &bounds = nodes[1].bounds;
+      check(bounds.has_value(), "a row scrolled partly out above is visible") &&
+      bounds.has_value()) {
+    checkRect("row above", *bounds, rect(0, 0, 100, 15), 0.0F);
   }
-  if (check(nodes[2].bounds.has_value(), "a row inside is visible")) {
-    checkRect("row inside", *nodes[2].bounds, rect(0, 15, 100, 45), 0.0F);
+  if (const auto &bounds = nodes[2].bounds;
+      check(bounds.has_value(), "a row inside is visible") && bounds.has_value()) {
+    checkRect("row inside", *bounds, rect(0, 15, 100, 45), 0.0F);
   }
-  if (check(nodes[3].bounds.has_value(), "a row cut by the clip below is visible")) {
-    checkRect("row below", *nodes[3].bounds, rect(0, 75, 100, 100), 0.0F);
+  if (const auto &bounds = nodes[3].bounds;
+      check(bounds.has_value(), "a row cut by the clip below is visible") && bounds.has_value()) {
+    checkRect("row below", *bounds, rect(0, 75, 100, 100), 0.0F);
   }
   check(!nodes[4].bounds.has_value(), "a row clipped away completely has no visible bounds");
   check(!scene.results[6].visible, "(the layout agrees that the row is not visible)");
