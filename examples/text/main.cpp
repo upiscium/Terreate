@@ -917,15 +917,15 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
 
 #if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
     // The picture of the interactive UI changed (focus, hover, press, scroll): build the scene
-    // again. The previous frame is done (step 3); the Queue is idled for the buffers it still holds.
+    // again. The previous frame is done (step 3); the Queue is idled for the buffers it still
+    // holds.
     if (live && live->takeChanged()) {
       auto next_content = live->content();
       if (!next_content)
         return fail("build the interactive scene", next_content);
       vkQueueWaitIdle(native_queue);
-      auto next_scene = text_example::Scene::create(*device, *allocator, queue,
-                                                    std::move(*next_content), pipeline_format,
-                                                    scene_options);
+      auto next_scene = text_example::Scene::create(
+          *device, *allocator, queue, std::move(*next_content), pipeline_format, scene_options);
       if (!next_scene)
         return fail("rebuild the text scene", next_scene);
       scene = std::move(next_scene);

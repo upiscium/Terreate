@@ -197,8 +197,8 @@ inline constexpr float input_lines_to_pixels = 40.0F;
                      yes_no(capabilities.candidate_window_position));
 }
 
-/// The interactive UI: the tree, the application-owned interaction state and scroll offsets, and the
-/// conversion of Platform events to lines.
+/// The interactive UI: the tree, the application-owned interaction state and scroll offsets, and
+/// the conversion of Platform events to lines.
 class UiInput {
 public:
   /// `metrics` relates window and framebuffer sizes (see `SurfaceMetrics`); the UI is laid out for
@@ -327,14 +327,14 @@ private:
     const auto absolute = [](std::uint32_t parent, float x, float y, float w, float h) {
       return ui::makeAbsolute(parent, ui::HorizontalMode::physical, {x, y}, {w, h});
     };
-    nodes_.push_back(ui::makeAnchored(ui::no_parent, ui::HorizontalMode::physical,
-                                      {{0, 0}, {1, 1}}, {0, 0, 0, 0}));
+    nodes_.push_back(ui::makeAnchored(ui::no_parent, ui::HorizontalMode::physical, {{0, 0}, {1, 1}},
+                                      {0, 0, 0, 0}));
     for (std::uint32_t i = 0; i < input_button_count; ++i)
-      nodes_.push_back(absolute(input_root, 20.0F + 160.0F * static_cast<float>(i), 20.0F, 140.0F,
-                                40.0F));
-    nodes_.push_back(ui::makeScrollContainer(
-        absolute(input_root, 20.0F, 100.0F, 400.0F, input_viewport_height),
-        ui::ScrollAxes::vertical));
+      nodes_.push_back(
+          absolute(input_root, 20.0F + 160.0F * static_cast<float>(i), 20.0F, 140.0F, 40.0F));
+    nodes_.push_back(
+        ui::makeScrollContainer(absolute(input_root, 20.0F, 100.0F, 400.0F, input_viewport_height),
+                                ui::ScrollAxes::vertical));
     for (std::uint32_t i = 0; i < input_item_count; ++i)
       nodes_.push_back(
           absolute(input_scroll, 0.0F, input_item_height * static_cast<float>(i), 400.0F, 36.0F));

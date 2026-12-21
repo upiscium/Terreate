@@ -69,9 +69,10 @@ bool rowColor(const te::SceneContent &content, std::size_t row, std::array<std::
 }
 
 std::size_t placements(const te::SceneContent &content, std::size_t row) {
-  if (row >= content.rows.size() || !content.rows[row].placed.has_value())
+  if (row >= content.rows.size())
     return 0;
-  return content.rows[row].placed->size();
+  const auto &placed = content.rows[row].placed;
+  return placed.has_value() ? placed->size() : 0;
 }
 
 void testInput() {
