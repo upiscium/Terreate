@@ -38,6 +38,7 @@ add_library(terreate_asset STATIC
   src/text_layout_core.cpp
   src/text_layout_core.hpp
   src/text_bidi_layout.cpp
+  src/text_caret.cpp
   src/text_shape.cpp
   src/text_shape_pieces.hpp
   src/text_shaper.cpp
@@ -68,6 +69,7 @@ add_library(terreate_asset STATIC
   include/terreate/asset/resource_resolver.hpp
   include/terreate/asset/text_bidi.hpp
   include/terreate/asset/text_bidi_layout.hpp
+  include/terreate/asset/text_caret.hpp
   include/terreate/asset/text_itemize.hpp
   include/terreate/asset/text_layout.hpp
   include/terreate/asset/text_shape.hpp
