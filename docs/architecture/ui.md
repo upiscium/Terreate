@@ -807,10 +807,32 @@ Ui never derives a role, a name or a state from the looks of a node (a button is
 focusable), never forces the semantic tree onto the visual tree, never reads text out of a node, and links no Platform or
 operating system code: an application that does not use accessibility gets no dependency from it.
 
+### The adapter boundary (#359 part 2)
+
+Part 2 fixes, as types and pure functions in `semantics.hpp`, where a future operating system adapter (AT-SPI, UI Automation,
+NSAccessibility) connects. It adds no OS API, no virtual adapter interface and no callback registration; Ui has no event loop.
+
+- Changes, Terreate to OS: `diffAccessibilitySnapshots(before, after)` returns `AccessibilityChange{kind, index}` values
+  (`structure_changed`, `focus_changed`, `name_changed`, `value_changed`, `state_changed` for checked, expanded, selected,
+  read_only or enabled, `bounds_changed`, `text_selection_changed`). Order: if the element count or any `parent` differs, ONE
+  `structure_changed` (index of the first differing element, or the shorter length) and nothing else, as indices no longer
+  correspond. Otherwise ascending element index and, within an element, focus, name, value, state, bounds, text selection.
+  `bounds` is compared exactly (no tolerance). Equal snapshots give an empty list.
+- Requests, OS to application: `AccessibilityAction{kind, element, value, selection}` with kinds `focus`, `activate`,
+  `set_value`, `increment`, `decrement`, `scroll_into_view`, `set_text_selection`; `element` is an index of the semantic tree.
+- `applyAccessibilityAction(action, semantics, state, view, options, out_events)` runs only what Ui can: `focus` calls
+  `setFocus` on the element's `ui_node` with `FocusReason::programmatic` (the existing reason for a `setFocus` by the
+  application; no enumerator was added), `scroll_into_view` returns `scrollIntoViewChain` of the `ui_node` in
+  `AccessibilityActionResult::scroll` (the application stores the offsets and relayouts). Everything else, and any element
+  without a `ui_node`, changes nothing and returns `application_must_handle`: Ui never silently runs or drops a request.
+
+The application creates the adapter, gives it each snapshot and the diff, receives its requests, and handles them with
+`applyAccessibilityAction` or its own code. An OS adapter is a future separate component (Adapter); its dependencies are
+decided then. Ui stays free of Platform and OS code.
+
 ### Future work
 
-Part 2 defines the connection to the operating systems' accessibility APIs (adapters that read the snapshot), change
-notifications, actions (press, set value) and the text caret and selection mapping of #298. None of it is in part 1.
+The operating systems' adapters themselves and the text caret and selection mapping of #298 are not part of #359.
 
 ## Errors and diagnostics
 

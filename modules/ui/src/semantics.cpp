@@ -173,4 +173,90 @@ auto buildAccessibilitySnapshot(std::span<const SemanticNode> semantics,
   return snapshot;
 }
 
+auto diffAccessibilitySnapshots(const AccessibilitySnapshot &before,
+                                const AccessibilitySnapshot &after)
+    -> std::vector<AccessibilityChange> {
+  std::vector<AccessibilityChange> out;
+  const std::size_t common = std::min(before.nodes.size(), after.nodes.size());
+  for (std::size_t i = 0; i < common; ++i) {
+    if (before.nodes[i].parent != after.nodes[i].parent) {
+      out.push_back({AccessibilityChangeKind::structure_changed, i});
+      return out;
+    }
+  }
+  if (before.nodes.size() != after.nodes.size()) {
+    out.push_back({AccessibilityChangeKind::structure_changed, common});
+    return out;
+  }
+  for (std::size_t i = 0; i < common; ++i) {
+    const AccessibilityNode &a = before.nodes[i];
+    const AccessibilityNode &b = after.nodes[i];
+    if (a.focused != b.focused) {
+      out.push_back({AccessibilityChangeKind::focus_changed, i});
+    }
+    if (a.name != b.name) {
+      out.push_back({AccessibilityChangeKind::name_changed, i});
+    }
+    if (a.value != b.value) {
+      out.push_back({AccessibilityChangeKind::value_changed, i});
+    }
+    if (a.checked != b.checked || a.expanded != b.expanded || a.selected != b.selected ||
+        a.read_only != b.read_only || a.enabled != b.enabled) {
+      out.push_back({AccessibilityChangeKind::state_changed, i});
+    }
+    if (!sameRect(a.bounds, b.bounds)) {
+      out.push_back({AccessibilityChangeKind::bounds_changed, i});
+    }
+    if (a.text_selection != b.text_selection) {
+      out.push_back({AccessibilityChangeKind::text_selection_changed, i});
+    }
+  }
+  return out;
+}
+
+auto applyAccessibilityAction(const AccessibilityAction &action,
+                              std::span<const SemanticNode> semantics, InteractionState &state,
+                              const InteractionView &view, const ScrollIntoViewOptions &options,
+                              std::vector<InteractionEvent> &out_events)
+    -> terreate::Result<AccessibilityActionResult> {
+  if (action.element >= semantics.size()) {
+    return std::unexpected(detail::makeError(UiError::invalid_semantics, "applyAccessibilityAction",
+                                             "element index out of range"));
+  }
+  const std::uint32_t ui_node = semantics[action.element].ui_node;
+  AccessibilityActionResult result;
+  switch (action.kind) {
+  case AccessibilityActionKind::focus:
+    if (ui_node == no_node) {
+      return result;
+    }
+    if (auto ok = setFocus(state, view, ui_node, FocusReason::programmatic, out_events); !ok) {
+      return std::unexpected(ok.error());
+    }
+    result.outcome = AccessibilityActionOutcome::handled_by_ui;
+    return result;
+  case AccessibilityActionKind::scroll_into_view: {
+    if (ui_node == no_node) {
+      return result;
+    }
+    auto chain =
+        scrollIntoViewChain(view.nodes, view.layout, view.scroll_offsets, ui_node, options);
+    if (!chain) {
+      return std::unexpected(chain.error());
+    }
+    result.outcome = AccessibilityActionOutcome::handled_by_ui;
+    result.scroll = std::move(*chain);
+    return result;
+  }
+  case AccessibilityActionKind::activate:
+  case AccessibilityActionKind::set_value:
+  case AccessibilityActionKind::increment:
+  case AccessibilityActionKind::decrement:
+  case AccessibilityActionKind::set_text_selection:
+    return result;
+  }
+  return std::unexpected(detail::makeError(UiError::invalid_semantics, "applyAccessibilityAction",
+                                           "invalid action kind"));
+}
+
 } // namespace terreate::ui

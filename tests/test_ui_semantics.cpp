@@ -267,6 +267,162 @@ void testErrors() {
         "an empty semantic tree gives an empty snapshot");
 }
 
+std::vector<SemanticNode> sampleTree() {
+  return {element(no_parent, no_node, SemanticRole::group, "root"),
+          element(0, 2, SemanticRole::button, "a"), element(0, 3, SemanticRole::button, "b"),
+          element(0, no_node, SemanticRole::text_field, "t")};
+}
+
+AccessibilitySnapshot snapshotOf(const Scene &scene, const std::vector<SemanticNode> &tree) {
+  auto built = buildAccessibilitySnapshot(tree, scene.view(), scene.state);
+  check(built.has_value(), "the sample snapshot builds");
+  return built.value_or(AccessibilitySnapshot{});
+}
+
+bool onlyChange(const std::vector<AccessibilityChange> &changes, AccessibilityChangeKind kind,
+                std::size_t index) {
+  return changes.size() == 1 && changes[0].kind == kind && changes[0].index == index;
+}
+
+void testDiff() {
+  Scene scene;
+  auto tree = sampleTree();
+  const auto base = snapshotOf(scene, tree);
+  check(diffAccessibilitySnapshots(base, base).empty(), "equal snapshots have no difference");
+
+  auto changed = base;
+  changed.nodes[2].name = "other";
+  check(onlyChange(diffAccessibilitySnapshots(base, changed), AccessibilityChangeKind::name_changed,
+                   2),
+        "a name change is reported at its element");
+  changed = base;
+  changed.nodes[3].value = "x";
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::value_changed, 3),
+        "a value change is reported");
+  changed = base;
+  changed.nodes[1].checked = CheckedState::checked;
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::state_changed, 1),
+        "a checked change is a state change");
+  changed = base;
+  changed.nodes[1].enabled = false;
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::state_changed, 1),
+        "an enabled change is a state change");
+  changed = base;
+  changed.nodes[3].bounds = Rect{{0.0F, 0.0F}, {1.0F, 1.0F}};
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::bounds_changed, 3),
+        "a bounds change is reported");
+  changed = base;
+  changed.nodes[3].text_selection = SemanticTextSelection{0, 0};
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::text_selection_changed, 3),
+        "a text selection change is reported");
+
+  InteractionState moved = scene.state;
+  std::vector<InteractionEvent> events;
+  check(setFocus(moved, scene.view(), 3, FocusReason::programmatic, events).has_value(),
+        "focus moves");
+  const auto focused = buildAccessibilitySnapshot(tree, scene.view(), moved);
+  check(focused.has_value(), "the focused snapshot builds");
+  if (focused) {
+    const auto diff = diffAccessibilitySnapshots(base, *focused);
+    check(onlyChange(diff, AccessibilityChangeKind::focus_changed, 2),
+          "a focus move is reported at the element of the focused node");
+  }
+
+  changed = base;
+  changed.nodes[1].name = "z";
+  changed.nodes[2].parent = 1;
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::structure_changed, 2),
+        "a parent change is the only change reported");
+  changed = base;
+  changed.nodes.pop_back();
+  changed.nodes[0].name = "z";
+  check(onlyChange(diffAccessibilitySnapshots(base, changed),
+                   AccessibilityChangeKind::structure_changed, 3),
+        "a count change is the only change reported");
+}
+
+bool sameState(const InteractionState &a, const InteractionState &b) {
+  return a.hovered == b.hovered && a.pressed == b.pressed && a.captured == b.captured &&
+         a.focused == b.focused && a.dragged == b.dragged;
+}
+
+AccessibilityAction actionOf(AccessibilityActionKind kind, std::size_t element) {
+  AccessibilityAction action;
+  action.kind = kind;
+  action.element = element;
+  action.value = "v";
+  return action;
+}
+
+void testActions() {
+  Scene scene;
+  const auto tree = sampleTree();
+  const ScrollIntoViewOptions options{0.0F};
+  std::vector<InteractionEvent> events;
+
+  InteractionState state = scene.state;
+  auto focus = applyAccessibilityAction(actionOf(AccessibilityActionKind::focus, 2), tree, state,
+                                        scene.view(), options, events);
+  check(focus && focus->outcome == AccessibilityActionOutcome::handled_by_ui, "focus is Ui's");
+  check(state.focused == 3, "focus sets the focused node to the ui_node");
+  check(!events.empty() && events.back().kind == InteractionEventKind::focus_gained &&
+            events.back().focus_reason == FocusReason::programmatic,
+        "focus appends a focus_gained event");
+
+  state = scene.state;
+  events.clear();
+  auto scroll = applyAccessibilityAction(actionOf(AccessibilityActionKind::scroll_into_view, 1),
+                                         tree, state, scene.view(), options, events);
+  auto expected = scrollIntoViewChain(scene.nodes, scene.results, scene.offsets, 2, options);
+  check(scroll.has_value() && expected.has_value(), "scroll_into_view succeeds");
+  if (scroll && expected) {
+    check(scroll->outcome == AccessibilityActionOutcome::handled_by_ui, "scroll is Ui's");
+    check(scroll->scroll.size() == expected->size(), "scroll equals scrollIntoViewChain in size");
+    for (std::size_t i = 0; i < expected->size() && i < scroll->scroll.size(); ++i) {
+      check(scroll->scroll[i].node == (*expected)[i].node &&
+                scroll->scroll[i].offset.x == (*expected)[i].offset.x &&
+                scroll->scroll[i].offset.y == (*expected)[i].offset.y,
+            "scroll equals scrollIntoViewChain");
+    }
+  }
+  check(sameState(state, scene.state) && events.empty(),
+        "scroll_into_view leaves state and events alone");
+
+  const AccessibilityActionKind app_kinds[] = {
+      AccessibilityActionKind::activate, AccessibilityActionKind::set_value,
+      AccessibilityActionKind::increment, AccessibilityActionKind::decrement,
+      AccessibilityActionKind::set_text_selection};
+  for (const auto kind : app_kinds) {
+    state = scene.state;
+    auto result =
+        applyAccessibilityAction(actionOf(kind, 1), tree, state, scene.view(), options, events);
+    check(result && result->outcome == AccessibilityActionOutcome::application_must_handle &&
+              result->scroll.empty(),
+          "an application action is left to the application");
+    check(sameState(state, scene.state) && events.empty(), "an application action changes nothing");
+  }
+  for (const auto kind : {AccessibilityActionKind::focus, AccessibilityActionKind::scroll_into_view,
+                          AccessibilityActionKind::activate}) {
+    state = scene.state;
+    auto result =
+        applyAccessibilityAction(actionOf(kind, 3), tree, state, scene.view(), options, events);
+    check(result && result->outcome == AccessibilityActionOutcome::application_must_handle,
+          "an element without a ui_node is left to the application");
+    check(sameState(state, scene.state) && events.empty(),
+          "an element without a ui_node changes nothing");
+  }
+  check(hasError(applyAccessibilityAction(actionOf(AccessibilityActionKind::focus, 9), tree, state,
+                                          scene.view(), options, events),
+                 UiError::invalid_semantics),
+        "an element index out of range is refused");
+}
+
 } // namespace
 
 int main() {
@@ -278,5 +434,7 @@ int main() {
   testBounds();
   testFocusOrder();
   testErrors();
+  testDiff();
+  testActions();
   return finish("semantics");
 }
