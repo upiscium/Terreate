@@ -3977,6 +3977,23 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       set_tests_properties(example.text_ui PROPERTIES
         PASS_REGULAR_EXPRESSION "example\\.text_ui: text_ui=PASS"
         FAIL_REGULAR_EXPRESSION "example\\.text_ui: assertion=FAIL")
+
+      # #618: the live input of `examples/text --ui` (text_ui_input.hpp) on the CPU: hand-made
+      # Platform events through the Platform-Ui Integration and Ui's interaction to the output
+      # lines. No device and no window: it always runs.
+      if(TERREATE_BUILD_INTEGRATION_PLATFORM_UI)
+        add_executable(terreate_example_text_ui_input_tests tests/test_example_text_ui_input.cpp)
+        target_link_libraries(terreate_example_text_ui_input_tests PRIVATE
+          Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetUi
+          Terreate::IntegrationPlatformUi)
+        target_include_directories(terreate_example_text_ui_input_tests PRIVATE
+          "${PROJECT_SOURCE_DIR}/examples/text")
+        terreate_configure_target(terreate_example_text_ui_input_tests)
+        add_test(NAME example.text_ui_input COMMAND terreate_example_text_ui_input_tests)
+        set_tests_properties(example.text_ui_input PROPERTIES
+          PASS_REGULAR_EXPRESSION "example\\.text_ui_input: text_ui_input=PASS"
+          FAIL_REGULAR_EXPRESSION "example\\.text_ui_input: assertion=FAIL")
+      endif()
     endif()
 
     add_executable(terreate_integration_asset_graphics_glyph_render_tests

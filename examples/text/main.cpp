@@ -56,7 +56,11 @@
 //   --ui                  (needs the Asset-Ui Integration; no --font) lay a small UI out with
 //                         Terreate::Ui, measure its text through the Asset-Ui bridge (#590) and
 //                         draw the text inside the rectangles Ui assigned; the rectangles are
-//                         printed. Hand-built shapes only; text_ui.hpp
+//                         printed. Hand-built shapes only; text_ui.hpp. Without --frames (and with
+//                         the Platform-Ui Integration) it also takes live input (#618): Platform
+//                         events go through the Integration to Ui's interaction, and every
+//                         interaction event, committed character and the text input capabilities
+//                         are printed as lines (text_ui_input.hpp)
 #include <terreate/graphics/allocator.hpp>
 #include <terreate/graphics/barriers.hpp>
 #include <terreate/graphics/command_buffer.hpp>
@@ -90,6 +94,9 @@
 #endif
 #if defined(TERREATE_EXAMPLE_TEXT_UI)
 #include "text_ui.hpp"
+#endif
+#if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
+#include "text_ui_input.hpp"
 #endif
 
 #define GLFW_INCLUDE_NONE
@@ -453,7 +460,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   auto content = loadContent(options);
   if (!content)
     return fail("build the glyph atlases", content);
-  const std::string source = content->source;
+  std::string source = content->source;
 
   // ---- Platform: a Runtime and a Window ----
   auto runtime = platform::createRuntime();
@@ -465,6 +472,34 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                  .title = "terreate text: distance field (warm) against coverage (blue)"});
   if (!window)
     return fail("create the Window", window);
+#if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
+  // `--ui` without `--frames` (#618): the window's raw events go through the Platform-Ui
+  // Integration to Ui's interaction, and every result is a line of standard output. The scripted
+  // run (`--frames`) keeps the static scene and its output unchanged.
+  std::optional<text_example::UiInput> live;
+  if (options.ui && !options.frames) {
+    const auto window_size = window->size();
+    const auto framebuffer_size = window->framebufferSize();
+    if (!window_size || !framebuffer_size || window_size->width == 0 || window_size->height == 0 ||
+        framebuffer_size->width == 0 || framebuffer_size->height == 0)
+      return fail("the window has no size to relate its coordinates to pixels");
+    auto made = text_example::UiInput::create({window_size->width, window_size->height,
+                                               framebuffer_size->width, framebuffer_size->height});
+    if (!made)
+      return fail("build the interactive UI", made);
+    live.emplace(std::move(*made));
+    const auto capabilities = runtime->textInputCapabilities();
+    if (!capabilities)
+      return fail("ask the Runtime for the text input capabilities", capabilities);
+    std::puts(text_example::textInputLine(*capabilities).c_str());
+    auto live_content = live->content();
+    if (!live_content)
+      return fail("build the interactive scene", live_content);
+    content = std::move(live_content);
+    source = content->source;
+    static_cast<void>(live->takeChanged());
+  }
+#endif
   const auto surface_extensions = runtime->requiredInstanceExtensions();
   if (!surface_extensions)
     return fail("ask GLFW for its Vulkan Instance extensions", surface_extensions);
@@ -774,6 +809,11 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
 
   // Events, from poll or wait alike: nothing the window reports is dropped.
   const auto handle_events = [&](const platform::EventBatch &batch) {
+#if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
+    if (live)
+      for (const std::string &line : live->handle(batch.events))
+        std::puts(line.c_str());
+#endif
     for (const auto &event : batch.events) {
       if (std::holds_alternative<platform::CloseRequested>(event.data))
         close_requested = true;
@@ -874,6 +914,24 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       if (collected->still_parked == 0)
         spent_fences.clear();
     }
+
+#if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
+    // The picture of the interactive UI changed (focus, hover, press, scroll): build the scene
+    // again. The previous frame is done (step 3); the Queue is idled for the buffers it still holds.
+    if (live && live->takeChanged()) {
+      auto next_content = live->content();
+      if (!next_content)
+        return fail("build the interactive scene", next_content);
+      vkQueueWaitIdle(native_queue);
+      auto next_scene = text_example::Scene::create(*device, *allocator, queue,
+                                                    std::move(*next_content), pipeline_format,
+                                                    scene_options);
+      if (!next_scene)
+        return fail("rebuild the text scene", next_scene);
+      scene = std::move(next_scene);
+      spent_fences.clear();
+    }
+#endif
 
     // 4. Acquire. out_of_date acquired nothing: recreate and try again. The
     // timeout is explicit: a compositor that stops presenting must not hang the

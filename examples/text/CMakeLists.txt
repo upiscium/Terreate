@@ -5,7 +5,7 @@
 # installed. The scene (text_content.hpp, text_scene.hpp) is also drawn offscreen by the CTest
 # example.text_scene (tests/test_example_text_scene.cpp).
 add_executable(terreate_example_text main.cpp text_content.hpp text_scene.hpp text_font.hpp
-  text_shaped.hpp text_bidi.hpp text_ui.hpp)
+  text_shaped.hpp text_bidi.hpp text_ui.hpp text_ui_input.hpp)
 target_link_libraries(terreate_example_text PRIVATE
   Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics)
 target_include_directories(terreate_example_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -27,6 +27,13 @@ endif()
 if(TARGET Terreate::IntegrationAssetUi)
   target_link_libraries(terreate_example_text PRIVATE Terreate::IntegrationAssetUi)
   target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_UI=1)
+endif()
+# `--ui` without `--frames` also takes live input (#618, text_ui_input.hpp): Platform events go
+# through the Platform-Ui Integration to Ui's interaction. Without that Integration `--ui` is the
+# static scene as before.
+if(TARGET Terreate::IntegrationAssetUi AND TARGET Terreate::IntegrationPlatformUi)
+  target_link_libraries(terreate_example_text PRIVATE Terreate::IntegrationPlatformUi)
+  target_compile_definitions(terreate_example_text PRIVATE TERREATE_EXAMPLE_TEXT_UI_INPUT=1)
 endif()
 terreate_configure_target(terreate_example_text)
 
