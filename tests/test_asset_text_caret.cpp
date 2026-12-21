@@ -46,6 +46,7 @@ struct Laid {
 };
 
 // Returns false (and records a failure) when the layout fails.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 bool lay(Laid &out, const std::vector<Piece> &pieces, std::uint8_t paragraph_level, float width) {
   out.built = build(pieces);
   const BidiLayoutOptions options(width, BidiAlignment::left, 10.0F, LineHeight::fromFonts(),

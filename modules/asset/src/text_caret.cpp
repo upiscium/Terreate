@@ -8,10 +8,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <string>
-#include <expected>
 #include <vector>
 
 namespace terreate::asset {
@@ -173,8 +173,8 @@ auto caretRect(const ShapeResult &shaped, const BidiTextLayout &layout, std::uin
       if (box.begin == offset && !after)
         after = Found{l, &box};
     }
-  const bool use_before = affinity == CaretAffinity::upstream ? before.has_value()
-                                                              : !after.has_value();
+  const bool use_before =
+      affinity == CaretAffinity::upstream ? before.has_value() : !after.has_value();
   const std::optional<Found> &chosen = use_before ? before : after;
   if (!chosen.has_value())
     return badLayout("no line shows offset " + detail::str(offset));
