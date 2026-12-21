@@ -571,6 +571,8 @@ written. There is no callback, no global state and no thread: the application de
 what to do with the events. Two states never interact; calls on different states and the same read-only arrays may run on
 different threads, and the arrays must not be modified by another thread meanwhile.
 
+Text input path and its limits (no preedit): see [Text input](platform_runtime.md#text-input) in Platform Runtime.
+
 ## Scrolling (#300 part 2)
 
 Scrolling is a layout feature and an interaction feature, and Ui owns no scroll state in either. A node becomes a SCROLL

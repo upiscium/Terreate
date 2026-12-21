@@ -38,6 +38,8 @@ none). The numbers are GLFW's stable 3.x values, written as constants in `conver
 header does not include GLFW. The `WindowId` of an event is not used: the application routes each window's events to that
 window's `SurfaceMetrics` and `InteractionState`.
 
+Text input path and its limits (no preedit): see [Text input](platform_runtime.md#text-input) in Platform Runtime.
+
 ## Scrolling (#300 part 2)
 
 `Scrolled{x, y}` is GLFW's scroll callback: two `double` offsets with NO unit. A wheel notch is about 1.0 (a high-resolution

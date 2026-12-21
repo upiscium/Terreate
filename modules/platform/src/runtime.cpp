@@ -372,6 +372,26 @@ std::size_t Runtime::liveWindowCount() const noexcept {
   return implementation_ == nullptr ? 0 : implementation_->live_windows;
 }
 
+auto textInputCapabilities(PlatformBackend backend) noexcept
+    -> terreate::Result<TextInputCapabilities> {
+  switch (backend) {
+  case PlatformBackend::x11:
+  case PlatformBackend::wayland:
+  case PlatformBackend::win32:
+  case PlatformBackend::cocoa:
+    return TextInputCapabilities{true, false, false};
+  case PlatformBackend::null:
+    return TextInputCapabilities{false, false, false};
+  case PlatformBackend::automatic:
+    break;
+  }
+  return std::unexpected(terreate::Error{make_error_code(PlatformError::invalid_argument)});
+}
+
+auto Runtime::textInputCapabilities() const noexcept -> terreate::Result<TextInputCapabilities> {
+  return terreate::platform::textInputCapabilities(backend());
+}
+
 auto Runtime::vulkanSupported() const -> terreate::Result<bool> {
   if (auto checked = detail::checkThread(implementation_.get(), "vulkanSupported"); !checked)
     return std::unexpected(std::move(checked.error()));

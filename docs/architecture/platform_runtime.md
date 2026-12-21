@@ -225,6 +225,21 @@ Terreate reserves the user pointer and the callbacks it registers on each
 window. Replacing them through native GLFW calls stops Terreate's events for
 that window. This is documented, not detected.
 
+## Text input
+
+`textInputCapabilities(PlatformBackend)` (and `Runtime::textInputCapabilities()`, which calls it with `backend()`) returns a
+`TextInputCapabilities` value. It needs no Runtime or window. `x11`, `wayland`, `win32` and `cocoa` give
+`{committed_text = true, preedit = false, candidate_window_position = false}`; `null` gives all three `false`;
+`automatic` names no backend and fails with `invalid_argument`. An application reads this at startup to decide whether to
+show a preedit display.
+
+Path of a typed character: `CharacterInput` (Platform) -> `toUiInput` -> `ui::TextInput` -> a `text_input` event for the
+focused node. The text field's state (string, caret, selection) belongs to the application.
+
+Preedit does not arrive. GLFW 3.4 has no API for the in-progress string. Whether the OS IME shows it in its own window is
+up to the OS and the IME; Terreate does not guarantee it. The application cannot position the IME candidate window.
+In-app preedit is future work: #600.
+
 ## Tests
 
 `platform.runtime` runs on the null backend, so it needs no display. It checks:
