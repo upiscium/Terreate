@@ -60,6 +60,8 @@ public:
       return "the node is not a scroll container";
     case UiError::invalid_scroll_target:
       return "the node is not a descendant of the scroll container";
+    case UiError::invalid_semantics:
+      return "the semantic tree is not valid";
     }
     return "unknown ui error";
   }

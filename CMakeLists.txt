@@ -2311,7 +2311,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
   # -ffp-contract=off like the library, so the golden hash does not depend on the contraction
   # default of the compiler.
   if(TERREATE_BUILD_UI)
-    foreach(_terreate_ui_test IN ITEMS nodes anchors stack measure scale hit pointer focus session scroll scroll_input scroll_property)
+    foreach(_terreate_ui_test IN ITEMS nodes anchors stack measure scale hit pointer focus session scroll scroll_input scroll_property semantics)
       add_executable(terreate_ui_${_terreate_ui_test}_tests tests/test_ui_${_terreate_ui_test}.cpp)
       target_link_libraries(terreate_ui_${_terreate_ui_test}_tests PRIVATE Terreate::Ui)
       target_compile_options(terreate_ui_${_terreate_ui_test}_tests PRIVATE
@@ -2325,7 +2325,7 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
 
     # Header self-containment: every public header compiles alone as the first and only include.
     set(_terreate_ui_header_sources "")
-    foreach(_terreate_ui_header IN ITEMS ui_error types node layout input interaction)
+    foreach(_terreate_ui_header IN ITEMS ui_error types node layout input interaction semantics)
       set(_terreate_ui_header_source
         "${CMAKE_CURRENT_BINARY_DIR}/ui_header_check/${_terreate_ui_header}.cpp")
       file(GENERATE OUTPUT "${_terreate_ui_header_source}"
@@ -3273,6 +3273,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "platform\\.native_events: native-events=PASS"
       SKIP_REGULAR_EXPRESSION "platform\\.native_events: native-events=SKIP"
       FAIL_REGULAR_EXPRESSION "platform\\.native_events: (assertion=FAIL|.*BLOCKED)")
+    # #601: text input capabilities per backend; no window or display.
+    add_executable(terreate_platform_text_input_tests tests/test_platform_text_input.cpp)
+    target_link_libraries(terreate_platform_text_input_tests PRIVATE Terreate::Platform)
+    terreate_configure_target(terreate_platform_text_input_tests)
+    add_test(NAME platform.text_input COMMAND terreate_platform_text_input_tests)
+    set_tests_properties(platform.text_input PROPERTIES
+      PASS_REGULAR_EXPRESSION "platform\\.text_input: PASS"
+      FAIL_REGULAR_EXPRESSION "platform\\.text_input: FAIL")
     add_test(NAME platform.native_window COMMAND terreate_platform_runtime_tests native)
     set_tests_properties(platform.native_window PROPERTIES
       PASS_REGULAR_EXPRESSION "platform\\.native_window: native-window=PASS"
