@@ -381,9 +381,9 @@ auto textInputCapabilities(PlatformBackend backend) noexcept
   case PlatformBackend::automatic:
     break;
   }
-  return std::unexpected(detail::platformError(
-      PlatformError::invalid_argument, "textInputCapabilities",
-      "automatic names no backend; use the backend of a Runtime"));
+  return std::unexpected(
+      detail::platformError(PlatformError::invalid_argument, "textInputCapabilities",
+                            "automatic names no backend; use the backend of a Runtime"));
 }
 
 auto Runtime::textInputCapabilities() const -> terreate::Result<TextInputCapabilities> {
