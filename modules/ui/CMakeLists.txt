@@ -13,12 +13,14 @@ add_library(terreate_ui STATIC
   src/layout.cpp
   src/scroll.cpp
   src/node.cpp
+  src/semantics.cpp
   src/snapshot.cpp
   src/ui_error.cpp
   include/terreate/ui/input.hpp
   include/terreate/ui/interaction.hpp
   include/terreate/ui/layout.hpp
   include/terreate/ui/node.hpp
+  include/terreate/ui/semantics.hpp
   include/terreate/ui/types.hpp
   include/terreate/ui/ui_error.hpp)
 target_include_directories(terreate_ui
