@@ -79,6 +79,10 @@ enum class UiError : std::uint8_t {
   not_scroll_container,
   /// (#300 part 2) The node to scroll into view is not a strict descendant of the container.
   invalid_scroll_target,
+  /// (#359) A semantic tree is not valid: a parent that does not precede its child, an index out
+  /// of range, an enumeration value that is 0 or not named, a `range` that is not
+  /// `min <= current <= max`, a `text_selection` outside `value`, or a non-finite number.
+  invalid_semantics,
 };
 
 /// The category of UiError codes (name "terreate.ui").
