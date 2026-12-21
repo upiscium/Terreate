@@ -3263,6 +3263,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "platform\\.native_events: native-events=PASS"
       SKIP_REGULAR_EXPRESSION "platform\\.native_events: native-events=SKIP"
       FAIL_REGULAR_EXPRESSION "platform\\.native_events: (assertion=FAIL|.*BLOCKED)")
+    # #601: text input capabilities per backend; no window or display.
+    add_executable(terreate_platform_text_input_tests tests/test_platform_text_input.cpp)
+    target_link_libraries(terreate_platform_text_input_tests PRIVATE Terreate::Platform)
+    terreate_configure_target(terreate_platform_text_input_tests)
+    add_test(NAME platform.text_input COMMAND terreate_platform_text_input_tests)
+    set_tests_properties(platform.text_input PROPERTIES
+      PASS_REGULAR_EXPRESSION "platform\\.text_input: PASS"
+      FAIL_REGULAR_EXPRESSION "platform\\.text_input: FAIL")
     add_test(NAME platform.native_window COMMAND terreate_platform_runtime_tests native)
     set_tests_properties(platform.native_window PROPERTIES
       PASS_REGULAR_EXPRESSION "platform\\.native_window: native-window=PASS"

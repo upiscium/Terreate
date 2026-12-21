@@ -102,7 +102,9 @@ struct Scrolled {
   double y = 0.0;
   bool operator==(const Scrolled &) const = default;
 };
-/// One Unicode code point of text input. IME composition is #298.
+/// One Unicode code point of text input. Committed text only: preedit
+/// does not arrive (see "Text input" in docs/architecture/platform_runtime.md;
+/// in-app preedit is future work #600).
 struct CharacterInput {
   char32_t codepoint = 0;
   bool operator==(const CharacterInput &) const = default;

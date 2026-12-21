@@ -409,7 +409,7 @@ conversion from raw Platform events is the [Platform-Ui Integration](platform_ui
 | `PointerLeft` | The pointer left the window: the hover ends, a pressed button is cancelled, the pointer becomes unknown. |
 | `ButtonPressed{button, modifiers}`, `ButtonReleased{...}` | A button changed at the LAST KNOWN pointer position. `Button` is `{primary, secondary, tertiary, other + index}`; the index is 0 unless `other`, so two buttons are equal exactly when `==`. |
 | `KeyEvent{key, action, modifiers, key_code, scancode, raw_modifiers}` | `key` is the one thing Ui interprets: `UiKey::tab` (navigation). Everything else is `UiKey::other`; `key_code`, `scancode` and `raw_modifiers` are opaque plain integers that go to the focused node's owner unchanged (they are NOT a copy of GLFW's key enumeration). |
-| `TextInput{code_point}` | One Unicode scalar value, to the focused node. |
+| `TextInput{code_point}` | One Unicode scalar value, to the focused node. Committed text only; no preedit (see "Text input" in [Platform Runtime](platform_runtime.md#text-input-601-298)). |
 | `WindowFocusChanged{focused}` | Losing the window focus cancels a pressed button and ends a drag. |
 | `Scrolled{delta, unit}` | (part 2, appended to the variant) A wheel or scroll gesture at the last known pointer position: `delta` is the movement of the view in screen directions in `pixels` or `lines`. See "Scrolling". |
 
