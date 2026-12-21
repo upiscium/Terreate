@@ -158,6 +158,12 @@ int nullTest() {
             runtime->requested().backend == PlatformBackend::null &&
             runtime->liveWindowCount() == 0,
         "the Runtime reports the requested and effective null backend");
+  {
+    const auto caps = runtime->textInputCapabilities();
+    check(caps && *caps == textInputCapabilities(PlatformBackend::null).value() &&
+              !caps->committed_text && !caps->preedit && !caps->candidate_window_position,
+          "Runtime::textInputCapabilities follows backend()");
+  }
   check(hasError(createRuntime({.backend = PlatformBackend::null}), Error::already_initialized),
         "a second live Runtime is refused");
 

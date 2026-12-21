@@ -56,6 +56,25 @@ enum class PlatformBackend : std::uint8_t {
   null,
 };
 
+/// What a backend can do for text input (#298, #601). GLFW 3.4 has no IME
+/// preedit API, so only committed text reaches the application, as
+/// `CharacterInput`. See "Text input" in docs/architecture/platform_runtime.md.
+struct TextInputCapabilities {
+  /// Committed characters arrive as `CharacterInput`.
+  bool committed_text = false;
+  /// The string being composed by an IME arrives as an event.
+  bool preedit = false;
+  /// The application can place the IME candidate window.
+  bool candidate_window_position = false;
+  bool operator==(const TextInputCapabilities &) const = default;
+};
+
+/// The text input capabilities of `backend`; needs no Runtime, window or
+/// display. `automatic` names no backend, so it is an `invalid_argument`
+/// error, never a guess.
+[[nodiscard]] auto textInputCapabilities(PlatformBackend backend) noexcept
+    -> terreate::Result<TextInputCapabilities>;
+
 struct RuntimeDescription {
   PlatformBackend backend = PlatformBackend::automatic;
 };
@@ -99,6 +118,10 @@ public:
   /// The backend GLFW initialized, never `automatic` for a valid Runtime.
   [[nodiscard]] PlatformBackend backend() const noexcept;
   [[nodiscard]] std::size_t liveWindowCount() const noexcept;
+
+  /// textInputCapabilities(backend()). Calls no GLFW function.
+  [[nodiscard]] auto textInputCapabilities() const noexcept
+      -> terreate::Result<TextInputCapabilities>;
 
   /// glfwVulkanSupported: whether GLFW found a Vulkan loader. Surface
   /// extensions may still be unavailable: GLFW 3.4's null backend, for

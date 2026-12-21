@@ -202,7 +202,7 @@ Each `WindowEvent` carries a `WindowId` and one value:
   `IconifiedChanged`, `MaximizedChanged`, `WindowMoved`, `RefreshRequested`;
 - raw input for #296: `KeyInput`, `MouseButtonInput`, `CursorMoved`,
   `CursorEntered`, `Scrolled`;
-- text: `CharacterInput`, one Unicode code point. IME composition is #298.
+- text: `CharacterInput`, one Unicode code point. Only committed text arrives; see [Text input](#text-input).
 
 Key, button and modifier values are GLFW's, passed through unchanged
 (`GLFW_KEY_*`, `GLFW_MOUSE_BUTTON_*`, `GLFW_MOD_*`); there is no large common
@@ -219,11 +219,33 @@ allocation failure or an action value GLFW does not define. None is lost
 silently.
 
 Not handled here: gamepads and joysticks (global, not per window; #296),
-monitors, drag and drop, clipboard, cursor modes and IME (#298).
+monitors, drag and drop, clipboard, cursor modes and in-app IME preedit (#600; see [Text input](#text-input)).
 
 Terreate reserves the user pointer and the callbacks it registers on each
 window. Replacing them through native GLFW calls stops Terreate's events for
 that window. This is documented, not detected.
+
+## Text input
+
+`textInputCapabilities(PlatformBackend)` and `Runtime::textInputCapabilities()` (#601, part of #298) return what a
+backend does for text input, as values, so an application does not assume support that is not there. The function needs
+no Runtime, window or display.
+
+| Backend | `committed_text` | `preedit` | `candidate_window_position` |
+| --- | --- | --- | --- |
+| `x11`, `wayland`, `win32`, `cocoa` | true | false | false |
+| `null` | false | false | false |
+| `automatic` | error (`invalid_argument`): no backend is chosen yet, Terreate does not guess | | |
+
+Path of a typed character: `CharacterInput` (Platform) -> `toUiInput` (Platform-Ui Integration) -> `ui::TextInput` ->
+a `text_input` event for the focused node (`text_forwarded`, see [Ui](ui.md)).
+
+The application owns the state of a text field: the string, the caret and the selection. Platform and Ui keep none.
+
+Preedit (the string an IME is composing) never reaches the application: GLFW 3.4 has no API for it. Whether the OS IME
+shows the composing string in its own window, and where, depends on the OS and the IME; Terreate does not guarantee
+it and cannot position the candidate window. In-app preedit is future work, #600. No preedit, commit or cancel event
+type exists.
 
 ## Tests
 

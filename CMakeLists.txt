@@ -3249,6 +3249,14 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(platform.runtime PROPERTIES
       PASS_REGULAR_EXPRESSION "platform\\.runtime: null-backend=PASS"
       FAIL_REGULAR_EXPRESSION "platform\\.runtime: (assertion=FAIL|.*BLOCKED)")
+    # #601: text input capabilities; no Runtime, window or display.
+    add_executable(terreate_platform_text_input_tests tests/test_platform_text_input.cpp)
+    target_link_libraries(terreate_platform_text_input_tests PRIVATE Terreate::Platform)
+    terreate_configure_target(terreate_platform_text_input_tests)
+    add_test(NAME platform.text_input COMMAND terreate_platform_text_input_tests)
+    set_tests_properties(platform.text_input PROPERTIES
+      PASS_REGULAR_EXPRESSION "platform\\.text_input: capabilities=PASS"
+      FAIL_REGULAR_EXPRESSION "platform\\.text_input: assertion=FAIL")
     # #348: event processing. Window events come from native calls the null
     # backend reports; input runs Terreate's own callbacks read back from GLFW.
     add_executable(terreate_platform_events_tests tests/test_platform_events.cpp)

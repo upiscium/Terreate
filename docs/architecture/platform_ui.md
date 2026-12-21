@@ -27,7 +27,7 @@ GLFW, as Platform does, and never Vulkan).
 | `CursorEntered{true}` / `{false}` | `PointerEntered` / `PointerLeft` |
 | `MouseButtonInput` | `ButtonPressed` / `ButtonReleased`. GLFW buttons 0, 1, 2 are primary, secondary, tertiary; 3 to 255 are `other` with that number as the index; a number outside 0..255 is `invalid_button`. A `repeat` action is `invalid_action`. |
 | `KeyInput` | `KeyEvent`: key 258 (GLFW_KEY_TAB) is `UiKey::tab`; every other key, including GLFW_KEY_UNKNOWN (-1), is `UiKey::other`. `key`, `scancode` and `mods` are copied UNCHANGED as the raw integers the focused node's owner receives; `press`, `repeat` and `release` are kept. |
-| `CharacterInput` | `TextInput` (Ui validates the code point when it processes it) |
+| `CharacterInput` | `TextInput` (Ui validates the code point when it processes it; only committed text, no preedit: see [Text input](platform_runtime.md#text-input)) |
 | `FocusChanged` | `WindowFocusChanged` |
 | `Scrolled{x, y}` | `Scrolled{{x, -y}, ScrollUnit::lines}` (see "Scrolling" below) |
 | everything else | nothing (`std::nullopt`): `CloseRequested`, `WindowResized`, `FramebufferResized`, `ContentScaleChanged`, `IconifiedChanged`, `MaximizedChanged`, `WindowMoved`, `RefreshRequested` |

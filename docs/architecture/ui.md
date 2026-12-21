@@ -503,7 +503,7 @@ is a flat value with a `kind`, the target `node` and the members that kind reads
 | `capture_ended` | the captured node | After `pointer_up`/`click` or `cancelled`. |
 | `focus_lost`, `focus_gained` | the nodes | Focus changed, with a `FocusReason`: `pointer`, `navigation_next`, `navigation_previous`, `programmatic`, `invalidated`. `focus_lost` comes first. |
 | `key_forwarded` | the focused node | Any key other than Tab, with its opaque values; also release and repeat. Only when a node is focused and enabled. |
-| `text_forwarded` | the focused node | A code point, under the same rule. |
+| `text_forwarded` | the focused node | A code point, under the same rule. Only committed text arrives; the text field state is the application's and there is no preedit: see [Text input](platform_runtime.md#text-input). |
 | `scroll_changed` | the scroll container | (part 2) The effective offset changed by a wheel or a drag: `scroll_offset` (logical, both axes), `scroll_delta`. |
 | `drag_started`, `drag_ended` | the scroll container | (part 2) A press became a drag; the drag ended. |
 
