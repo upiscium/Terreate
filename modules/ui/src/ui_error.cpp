@@ -60,6 +60,12 @@ public:
       return "the node is not a scroll container";
     case UiError::invalid_scroll_target:
       return "the node is not a descendant of the scroll container";
+    case UiError::invalid_semantic_range:
+      return "a semantic range is not finite, or min <= current <= max does not hold";
+    case UiError::invalid_text_selection:
+      return "a semantic text selection is beyond the value";
+    case UiError::invalid_semantic_bounds:
+      return "semantic bounds are not finite or min is above max";
     }
     return "unknown ui error";
   }

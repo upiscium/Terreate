@@ -79,6 +79,13 @@ enum class UiError : std::uint8_t {
   not_scroll_container,
   /// (#300 part 2) The node to scroll into view is not a strict descendant of the container.
   invalid_scroll_target,
+  /// (#359) A semantic range is not finite, has `min > max`, `current` outside `[min, max]` or a
+  /// negative step.
+  invalid_semantic_range,
+  /// (#359) A semantic text selection is beyond the length of the value.
+  invalid_text_selection,
+  /// (#359) The bounds of a semantic node are not finite or have `min` above `max`.
+  invalid_semantic_bounds,
 };
 
 /// The category of UiError codes (name "terreate.ui").

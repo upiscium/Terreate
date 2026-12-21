@@ -19,7 +19,7 @@ the measure callback is the separate Asset-Ui Integration (#590, see "The Asset 
 | Scroll STATE, scrollbars, keyboard scrolling, kinetic inertia, overscroll bounce, scroll animation | The application. Ui translates the content by offsets it is given and turns wheel and drag input into offset events ("Scrolling", #300 part 2); it keeps no offset. |
 | Reading raw Platform events | The [Platform-Ui Integration](platform_ui.md). Ui defines its own input events and includes no Platform header. |
 | What a focused node or a clicked node DOES | The application. Ui delivers events to node indices and infers no widget meaning. |
-| Accessibility | #359. |
+| Accessibility: OS accessibility APIs, event loop for assistive technology | #359 part 2 (adapter). Part 1 (see "Accessibility (#359)") only builds a plain-data snapshot from a semantic tree the application gives. |
 | A widget set, themes, events, an application state machine, navigation | The application. A node is a rectangle with placement rules, not a widget. |
 | Flexbox (wrap, shrink, basis), grid, a constraint solver | Not provided. The model is anchors plus offsets and a minimal stack with growth by weight. |
 | Rotation, per-node scale, rounded or arbitrary clip shapes | Not in this part. Clip is axis-aligned rectangles; a node transform is a translation. |
@@ -763,6 +763,46 @@ bounce, smooth-scroll animation, and a modifier that swaps the wheel axes: none 
 application owns time and input policy. A wheel event of the application's own (pixels from a precise device) is the same
 `Scrolled` event with `ScrollUnit::pixels`.
 
+## Accessibility (#359)
+
+Part 1 lets the application tell Ui what its elements MEAN and joins that with the layout and the focus into one
+OS-independent snapshot. Header `<terreate/ui/semantics.hpp>`; Ui still depends on Core only and calls no OS API.
+
+**The semantic tree.** The application passes a `std::span<const SemanticNode>`, a SEPARATE array from the node array. Each
+`SemanticNode` has a `parent` (`no_parent` for a root; a parent comes before its children), an optional `ui_node` (the index of
+the Ui node that draws it, or `no_node`), a required `SemanticRole` (0 is invalid; `group`, `text`, `button`, `check_box`,
+`radio_button`, `text_field`, `slider`, `scroll_area`, `list`, `list_item`, `tab_list`, `tab`, `image`, `link`), UTF-8 `name`,
+`description` and `value`, `checked`, `expanded`, `selected`, `read_only`, an optional `range` (`min`, `max`, `current`,
+`step`), an optional `text_selection` (byte offsets `[anchor, focus]` into `value`) and, for an element without a `ui_node`,
+optional `bounds`. The two trees are tied only through `ui_node`: a Ui node may have no element (a decoration), an element
+may have no Ui node (a virtual group), and the shapes may differ.
+
+**Validation.** `validate(semantics, ui_node_count)` checks the parent order (`invalid_parent`), `ui_node` range
+(`node_out_of_range`), enumerations (`invalid_option`), `min <= current <= max` with finite values and a non-negative step
+(`invalid_semantic_range`), the text selection against `value.size()` (`invalid_text_selection`) and the bounds
+(`invalid_semantic_bounds`). The three new `UiError` values are appended at the end.
+
+**The snapshot.** `buildAccessibilitySnapshot(semantics, view, state)` validates its inputs and returns an owned
+`AccessibilitySnapshot` (`std::vector`, `std::string`, `operator==`): one `AccessibilityNode` per element, at the same index,
+holding the element as given and
+- `bounds`: with a `ui_node`, the node's `rect` intersected with its clip (the layout already includes scroll), or
+  `std::nullopt` when it is not visible (`NodeLayout::visible` false, an `empty` clip, nothing left after the
+  intersection); without one, the application's `bounds`;
+- `focused`: true only for elements whose `ui_node` is `state.focused`;
+- `focusable` and `enabled` from `NodeInteraction`; without a `ui_node`, `focusable = false` and `enabled = true`.
+
+`focus_order` is `focusOrder(view)` mapped to semantic indices (a Ui node without an element is skipped; a Ui node named by
+several elements yields each in ascending index). The function is pure and the application calls it whenever it wants; there
+is no event loop and no state.
+
+**What Ui does not guess.** Ui never infers a role or a name from a node's size, position, text or flags, never requires the
+semantic tree to mirror the node tree, and never fills a missing `name`. Nodes without an element are absent from the
+snapshot's tree.
+
+**Not included (part 2 and Future work).** The connection to an OS accessibility API (UI Automation, NSAccessibility, AT-SPI),
+change notifications, actions (press, set value), live regions, text range queries beyond the selection, and relations (labelled
+by, controls). Part 2 defines the adapter that reads the snapshot; Platform and the OS are not dependencies of Ui.
+
 ## Errors and diagnostics
 
 `UiError : std::uint8_t`, category name `terreate.ui` (`ui_error_category()`, `make_error_code(UiError)`; `UiError`
@@ -830,7 +870,7 @@ result is exactly what they say.
 - #300: part 1 (hit testing, hover, press, click, capture, focus, Tab, key and text forwarding; see "Interaction") reads `rect`,
   `clip` and `clip_state` and nothing else from the layout. Part 2 (see "Scrolling") adds the scroll container property, the
   offset array, the wheel and drag input and `scrollIntoView`; hit testing is unchanged and reads the scrolled results.
-- #359: accessibility will need the same tree and rectangles; it adds no layout input. It will also need the scroll container
+- #359: accessibility (see "Accessibility (#359)") reads the same rectangles and focus state and adds no layout input. It will also need the scroll container
   facts that part 2 puts in the results (`NodeLayout::scroll`: content size, maximum offset, effective offset) and
   `scrollIntoView` for moving the focus into view; neither needs a change for it.
 - #301 and #560: Asset's text shaping and bidi layout are the measure callback, through the [Asset-Ui Integration](asset_ui.md) (#590).
@@ -842,7 +882,14 @@ result is exactly what they say.
 | --- | --- | --- |
 | 1 | The Ui module: node array, anchors, absolute and stack placement, minimum and maximum, direction, content scale and edge snapping, clip metadata, measure callback, result snapshot, validation, dump, tests, docs (this page) | merged (#589) |
 | 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | merged (#591) |
-| Later | Accessibility (#359), per-node direction, per-node transform | not planned here |
+| Later | per-node direction, per-node transform | not planned here |
+
+## Plan of #359
+
+| Part | Content | Status |
+| --- | --- | --- |
+| 1 | Application-provided semantic tree, `validate`, `buildAccessibilitySnapshot` (see "Accessibility (#359)") | this change |
+| 2 | The connection to OS accessibility APIs | not started |
 
 ## Plan of #300
 
