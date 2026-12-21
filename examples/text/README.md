@@ -51,6 +51,24 @@ checks on the CPU, without a device, that every placement lies inside its rectan
 `layoutLines` gives at the column width. Boxes (backgrounds, borders) are not drawn: the glyph renderer draws glyphs only, so the
 rectangles are printed, not painted.
 
+### Live input (#618)
+
+Without `--frames`, `--ui` also takes input (it needs the Platform-Ui Integration as well; without it `--ui` is the static scene above). Every
+frame the example collects the window's Platform events, converts them with `Terreate::IntegrationPlatformUi` (`toUiInput`, with the window and
+framebuffer sizes as `SurfaceMetrics`, so a cursor position is in physical pixels) and passes them to `ui::processEvent` (`text_ui_input.hpp`).
+The scene is three focusable buttons (Tab and Shift+Tab move the focus) and a scroll container with ten rows (the wheel scrolls it, one notch
+is one row; a bar at its right shows the position). The focused button is drawn yellow, a hovered one blue, a pressed one red; only rows that lie
+whole in the container are drawn. Standard output gets one line each:
+
+- at start, `example.text: ui text_input committed=yes preedit=no candidate_window_position=no` (`Runtime::textInputCapabilities()`);
+- per interaction event, `example.text: ui <kind> node=<index> ...` (`hover_enter`, `pointer_down`, `click`, `focus_gained reason=next`,
+  `scroll_changed offset=[x,y] delta=[x,y]`, ...);
+- per committed character (`CharacterInput`), `example.text: ui text "あ"` (UTF-8).
+
+With `--frames` (the scripted run, `example.text_ui_window`) nothing of this is active and the output is unchanged. The conversion of events to
+lines has no window: `example.text_ui_input` feeds hand-made events (a click, Tab, Shift+Tab, the wheel, characters) to `UiInput` and checks the lines.
+The steps to check it by hand are in `docs/development/release-verification.md`, section 4.
+
 ## `--bidi`: a bidirectional paragraph
 
 `--bidi --font <file> [--width <px>] [--rtl]` (only with the FreeType, HarfBuzz and ICU Adapters; `text_bidi.hpp`) draws a paragraph of
@@ -105,6 +123,7 @@ glyph placements.
 | `text_shaped.hpp` | the optional `--text` path (FreeType Adapter only): `FreetypeGlyphSource` (the FreeType `GlyphSourceView`), `shapeWith`, `shapedContent` |
 | `text_bidi.hpp` | the optional `--bidi` path (FreeType, HarfBuzz and ICU Adapters): `BidiShaping`, `shapeBidiParagraphs`, `bidiContent` |
 | `text_ui.hpp` | the `--ui` path (Asset-Ui Integration only): `uiShape` (hand-shaped text), `uiContent` (the Ui layout, the bridge, `placeLayout`) |
+| `text_ui_input.hpp` | the live input of `--ui` (also the Platform-Ui Integration): `UiInput` (Platform events to Ui interaction to output lines, and the scene of the current state) |
 
 The examples are not installed. Output lines follow the other examples: `example.text: device=...`,
 `glyphs=<count> atlases=<n> kinds=<list>`, the `paths` line, and `example.text: frames=PASS presented=N`.
