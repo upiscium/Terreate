@@ -54,6 +54,10 @@ public:
       return "a line cannot be broken and is wider than the maximum width";
     case TextShapeError::invalid_text_layout:
       return "the text layout does not fit the shape result";
+    case TextShapeError::invalid_caret_offset:
+      return "a caret offset is not a cluster boundary or is past the end of the text";
+    case TextShapeError::invalid_selection_range:
+      return "a selection range begins after it ends";
     }
     return "unknown text_shape error";
   }
