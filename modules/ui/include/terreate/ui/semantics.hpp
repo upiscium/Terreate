@@ -151,6 +151,87 @@ struct AccessibilitySnapshot {
                                               const InteractionState &state)
     -> terreate::Result<AccessibilitySnapshot>;
 
+// Accessibility (#359 part 2): the boundary to a future operating system adapter, as DATA and
+// pure functions only (no virtual interface, no callback). See docs/architecture/ui.md.
+
+/// What changed in one element between two snapshots. 0 is invalid.
+enum class AccessibilityChangeKind : std::uint8_t {
+  /// The number of elements or a parent changed. When reported, it is the ONLY change.
+  structure_changed = 1,
+  focus_changed,
+  name_changed,
+  value_changed,
+  /// `checked`, `expanded`, `selected`, `read_only` or `enabled` changed.
+  state_changed,
+  /// `bounds` changed (exact comparison, no tolerance).
+  bounds_changed,
+  text_selection_changed,
+};
+
+/// One change: its kind and the element index (in `after`). For `structure_changed` the index of
+/// the first element that differs (the shorter length when only the count changed).
+struct AccessibilityChange {
+  AccessibilityChangeKind kind{};
+  std::size_t index = 0;
+  [[nodiscard]] constexpr auto operator==(const AccessibilityChange &) const noexcept
+      -> bool = default;
+};
+
+/// The changes from `before` to `after`. Order: if the element count or any `parent` differs, a
+/// single `structure_changed`. Otherwise by ascending element index and, within one element, in
+/// the order focus, name, value, state, bounds, text selection. Equal snapshots give an empty list.
+[[nodiscard]] auto diffAccessibilitySnapshots(const AccessibilitySnapshot &before,
+                                              const AccessibilitySnapshot &after)
+    -> std::vector<AccessibilityChange>;
+
+/// What an assistive technology asks for. 0 is invalid.
+enum class AccessibilityActionKind : std::uint8_t {
+  focus = 1,
+  activate,
+  set_value,
+  increment,
+  decrement,
+  scroll_into_view,
+  set_text_selection,
+};
+
+/// A request for one element (an index of the semantic tree). `value` is read by `set_value` and
+/// `selection` by `set_text_selection`.
+struct AccessibilityAction {
+  AccessibilityActionKind kind{};
+  std::size_t element = 0;
+  std::string value;
+  SemanticTextSelection selection;
+};
+
+/// Who handles the request.
+enum class AccessibilityActionOutcome : std::uint8_t {
+  /// Ui did it (`focus`, `scroll_into_view`).
+  handled_by_ui = 1,
+  /// Ui did nothing: the application handles it.
+  application_must_handle,
+};
+
+/// The result of `applyAccessibilityAction`. `scroll` is what `scrollIntoViewChain` returned (the
+/// application stores the offsets and relayouts); empty for every other action.
+struct AccessibilityActionResult {
+  AccessibilityActionOutcome outcome = AccessibilityActionOutcome::application_must_handle;
+  std::vector<ScrollChange> scroll;
+};
+
+/// Runs only what Ui can: `focus` calls `setFocus(state, view, ui_node, FocusReason::programmatic,
+/// out_events)`; `scroll_into_view` returns `scrollIntoViewChain(view.nodes, view.layout,
+/// view.scroll_offsets, ui_node, options)`. Everything else, and any element without a `ui_node`,
+/// changes nothing and returns `application_must_handle`. Errors: `invalid_semantics` for an
+/// element index out of range or an invalid kind, otherwise those of `setFocus` and
+/// `scrollIntoViewChain`. Strong guarantee.
+[[nodiscard]] auto applyAccessibilityAction(const AccessibilityAction &action,
+                                            std::span<const SemanticNode> semantics,
+                                            InteractionState &state, const InteractionView &view,
+                                            const ScrollIntoViewOptions &options,
+                                            std::vector<InteractionEvent> &out_events)
+    -> terreate::Result<AccessibilityActionResult>;
+
 } // namespace terreate::ui
 
 #endif // TERREATE_UI_SEMANTICS_HPP
