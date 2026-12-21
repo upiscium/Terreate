@@ -1638,6 +1638,18 @@ auto layout = asset::layoutBidiLines(*shaped, text, asset::Utf8Policy::error, pa
 
 **Not covered.** Caret and selection mapping (a visual position to a text offset and back), justification, vertical text, UAX #9 rules L3, mirroring by a shaper other than HarfBuzz, line breaking by anything but the supplied list, and a bidi-aware `layoutLines` (it is unchanged).
 
+### Caret and selection mapping
+
+`<terreate/asset/text_caret.hpp>` (#298 part 2, CPU only, no state) answers three questions of a text field without the application solving bidi: where to draw the caret for a text offset, which offset a clicked point is, and which rectangles paint a selection. The inputs are the `ShapeResult`, the `BidiTextLayout` made from it by `layoutBidiLines` (a one-direction `shapeText` result works too) and the offsets; the application owns the text, the caret and the selection. `TextLayout` (`layoutLines`) is not supported.
+
+- **One table.** Each cluster of each line gets its visual x range (the segment's `x_px` plus the line's `x_offset_px`, then the cluster's advances in pixels) and the direction of its segment (the level after rule L1). `caretRect`, `hitTestText` and `selectionRects` read that table.
+- **`caretRect(shaped, layout, offset, affinity)`** gives `{line, x_px, top_px, bottom_px}`, origin at the top left of the layout box, y down. A caret at the boundary between cluster A (ends at `offset`) and cluster B (starts there) is at the logical END of A (`upstream`) or the logical START of B (`downstream`): the right edge of an ltr cluster, the left edge of an rtl one for the end, and the reverse for the start. Inside one direction both give the same x; at a direction boundary they differ; at a line wrap `upstream` is the end of the previous line and `downstream` the start of the next. At the start (end) of the text only B (A) exists and both affinities use it. The caret spans `baseline - ascent` to `baseline + descent` of the line, the line gap is not included. An empty text (no lines) gives line 0, x 0, top 0, bottom 0 for offset 0.
+- **`hitTestText(shaped, layout, x_px, y_px)`** picks the line whose band contains `y_px` (from its top to the top of the next line; above the first and below the last clamp) and then the position of that line nearest in x (the start and end edges of every cluster). Ties go to the smaller offset, then `downstream`. At a direction boundary two different positions can lie at the same x, so a point there gives only one of them: round trips are exact for every position whose x is unique in its line, and otherwise land on the same point.
+- **`selectionRects(shaped, layout, begin, end)`** returns, per line top to bottom, the maximal runs of selected clusters that are next to each other on screen, left to right: a mixed-direction line can give several rectangles for one logical range. An empty range gives none.
+- **`nextCaretOffset` / `previousCaretOffset(shaped, offset)`** move in LOGICAL order to the neighbouring cluster boundary and stop at the ends. There is no visual (arrow key) movement.
+- **Errors.** A caret offset is a cluster boundary (a `text_begin` of `buildClusters`, or the end of the text, the largest run `text_end`). An offset that is not one, an offset past the end and `begin > end` are `TextShapeError::invalid_caret_offset` (appended at the end of the enum); nothing is rounded to a nearby boundary. A layout that does not fit the shape result is `invalid_text_layout`.
+- **Limit: cluster granularity.** The unit is the shaper's cluster. When a cluster holds several graphemes (a ligature such as "fi", or a base with its marks) there is no caret inside it. Splitting clusters into graphemes needs ICU (UAX #29), which Asset does not depend on; an application that needs it can split with the ICU Adapter and a shaper that emits one cluster per grapheme.
+
 ### How other work plugs in
 
 - **#527 (font parsing and rasterization)** takes a `FontSource` (borrowed bytes) and returns a `FontFace` and
@@ -2362,6 +2374,7 @@ parts. The error category is `TextShapeError` (`terreate.asset.text_shape`, valu
 | 4 (implemented) | `simpleBreakOpportunities`, `layoutLines`: a minimal line wrap and alignment helper, and `placeLayout` in the Asset-Graphics integration | Asset ([below](#line-wrapping-and-alignment-part-4)), Asset-Graphics ([Placing laid-out text](asset_graphics_glyph.md#placing-laid-out-text-301-part-4)) |
 | 5 (implemented) | `AdapterAssetHarfbuzz`: a `ShaperView` over HarfBuzz (kerning, ligatures, complex scripts, rtl in visual order) | a new third-party dependency (approved), the optional component [HarfBuzz Adapter](asset_harfbuzz.md) |
 | 6 (implemented: line break, bidi levels and visual layout) | UAX #14 line break opportunities with kinsoku: `AdapterAssetIcu` (ICU, [ICU Adapter](asset_icu.md), #561). The bidi stage (UAX #9, #560) in two parts: **part 1 (implemented)**, the paragraph direction and embedding levels in the same Adapter (`resolveBidi`) and their use for shaping in Asset (`<terreate/asset/text_bidi.hpp>`: `BidiLevelRun`, `itemizeBidiRuns`, `shapeBidiText`, [below](#bidi-levels-560-part-1)); **part 2 (implemented)**, `<terreate/asset/text_bidi_layout.hpp>` ([below](#bidirectional-lines-560-part-2)): `layoutBidiLines` breaks the lines in logical order (also inside right-to-left runs) and orders each line visually (rules L1 and L2), `placeBidiLayout` places it in the Asset-Graphics integration; `layoutLines` is unchanged; mirroring (L4) is the shaper's job (HarfBuzz does it) | the optional component [ICU Adapter](asset_icu.md) (already approved); part 2: none new |
+| 7 (implemented, #298 part 2) | `<terreate/asset/text_caret.hpp>`: `caretRect`, `hitTestText`, `selectionRects`, `nextCaretOffset` / `previousCaretOffset` over a `ShapeResult` and its `BidiTextLayout` ([below](#caret-and-selection-mapping)) | Asset only; no new dependency |
 
 ### Identity and units
 
@@ -2511,7 +2524,7 @@ auto shaped = asset::shapeBidiText(request, levels, fontSet, selector, shaper, c
 
 - Part 2 (above) produces `ShapeResult` values that pass `validate`; the simple shaper and the later HarfBuzz adapter are interchangeable behind the same view.
 - #299 (layout): Ui's measure callback is `layoutLines` / `layoutBidiLines`, through the [Asset-Ui Integration](asset_ui.md) (#590), which returns the widest line and the sum of the line heights; `measureShaped` stays the measure of a single line. Asset and Ui do not include each other.
-- #298 (text input, IME, caret) uses the cluster ranges; Asset owns no text field state.
+- #298 (text input, IME, caret) uses the cluster ranges ([Caret and selection mapping](#caret-and-selection-mapping)); Asset owns no text field state.
 
 ### Not covered
 
