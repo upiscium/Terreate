@@ -92,7 +92,7 @@ renamed or reordered in them. Their changes:
   `swapchain_retirement.hpp`, `synchronization.hpp`, `platform/events.hpp`, `platform_graphics/surface.hpp`, the glTF and
   stb_image decoder headers.
 - `graphics/descriptor_set_layout.hpp`: `createDescriptorSetLayout` takes `const Device &` instead of `Device &` (it accepts
-  everything it accepted before).
+  everything it accepted before; a function pointer that spells out the old type no longer matches).
 - `integration/asset_graphics`: `uploadMeshBlocking`, `uploadImageBlocking` and `uploadCompressedImageBlocking` take a new,
   defaulted last parameter `UploadSubmitHookView submit_hook = {}` (the default keeps the behavior). Every call compiles
   unchanged; a function pointer or wrapper that spells out the exact signature needs the extra parameter. `meshDrawInfo(const
@@ -524,6 +524,7 @@ for a user of `0.2.0`. They are kept because `0.3.0` is the first release that c
 
 ### Fixed
 
+- **Asset-Graphics mesh upload of a mesh with an odd number of `uint16` indices** (for example `asset::triangle`, 3 indices = 6 bytes) failed with "Buffer copy offsets and sizes must be 4-byte aligned" from Graphics' upload batch, which accepts only multiples of 4 bytes (a documented Graphics rule). `planMeshUpload` now zero-pads `index_bytes` up to a multiple of 4 and `index_buffer->size` includes the pad, so the index buffer may be up to 2 bytes larger than `index_count * sizeof(index)`; `index_count` stays the true count and the pad is never drawn. `uint32` and even-count `uint16` plans are unchanged, and vertex bytes need no padding (float32 formats only, so the stride is a multiple of 4). Graphics is unchanged. Tests: `integration.asset_graphics.plan`, and the GPU round trip of `integration.asset_graphics` reads the padded buffer back.
 - **PBR preset: a normal map on a mirrored node (a model matrix with a NEGATIVE determinant) is shaded right** (found
   while merging the glTF viewer): `pbr.vert` (the `PBR_TANGENT` blobs) transformed the vertex tangent with the model
   matrix and passed its sign `w` on unchanged, so under a mirror (a negative scale) the bitangent `cross(N, T) * w` of
@@ -729,38 +730,6 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
   on Wayland, native Vulkan calls in the examples).
 
 ### Added
-
-- **Behaviour change of the #564 light builders (refs #286)**: the `Transform` overloads of `makeDirectionalLight`, `makePointLight` and `makeSpotLight` now validate only the parts the kind uses, like the `Mat4` overloads (before, `validate(Transform)` checked the whole transform): a NaN translation is accepted for a directional light, a NaN rotation for a point light, and the x and y scale are never read; what a kind uses is validated with the same errors. For equivalent inputs both forms now give the same result or error (`rendering.light` pins it for every kind). The one remaining difference is the quaternion length, which only a `Transform` can show: a directional or spot light reports `invalid_rotation` for a quaternion outside `quaternion_length_tolerance` of unit length (the zero one included), where the `Mat4` of the same transform succeeds or gives `non_finite_input`.
-- **Asset-Rendering Integration, part 3 of #286 (refs #286)**: the new CPU-only optional component `IntegrationAssetRendering` (`Terreate::IntegrationAssetRendering`, namespace `terreate::integration::asset_rendering`, headers `<terreate/integration/asset_rendering/transform.hpp>` and `light.hpp`, option `TERREATE_BUILD_INTEGRATION_ASSET_RENDERING`, on by default only when Asset and Rendering are, a configure error when asked for without one of them) converts Asset values into Rendering values; Asset and Rendering stay independent of each other and of it (the include-boundary rules allow it exactly `asset`, `rendering`, `geometry` and `core`). `toTransform(TrsTransform)` is a member-by-member copy, `toMat4` gives the matrix of a `TrsTransform` (Rendering's `toMatrix`), a `MatrixTransform` (the same 16 floats) or a `NodeTransform`, and `exactTransform(NodeTransform)` gives a `Transform` only for a TRS node (a matrix is not decomposed). `toLight(LightData, world)` takes the world matrix or world `Transform` of the node that carries the light and returns a `rendering::Light` through Rendering's builders, so glTF's -Z rule applies; colour, intensity, range and cone angles are copied unchanged (lux and candela, linear RGB, cone limits as in Asset's validation). Errors are `RenderingError` unchanged: a NaN or infinite light value is `non_finite_input` here though `asset::validate(ModelData)` calls it `invalid_light_value`; an unnamed `LightType` is `invalid_option`; placement errors (`non_finite_input`, `invalid_matrix`, `invalid_rotation`, `invalid_light_direction`) come before the light's own values; a directional light's range is checked as Asset does and then dropped. Not included: walking a `ModelData` hierarchy to world matrices (the application owns the hierarchy), materials (#289), meshes (#287), any GPU object. Completes the plan of #286. Tests: `integration.asset_rendering`, the include-boundary self-test, the component matrix (`integration_asset_rendering`, its OFF case and the two configure errors) and the installed headers and a runtime consumer in `cmake.package_smoke`. Docs: `docs/architecture/asset_rendering.md`, `docs/api/asset_rendering.md`.
-- **Rendering module, common data and coordinate contracts, part 1 of #286 (refs #286)**: the new CPU-only component `Rendering` (`Terreate::Rendering`, namespace `terreate::rendering`, option `TERREATE_BUILD_RENDERING`, default follows `TERREATE_BUILD_GEOMETRY`, requires Core and Geometry and enables neither implicitly) depends on Core and Geometry only: no Vulkan, Asset, Platform, Graphics or third-party include (`tests/cmake/include_boundary_rules.cmake` enforces it); the Asset bridge is a later, separate Integration. `<terreate/rendering/transform.hpp>` adds `Transform` (translation, quaternion `x, y, z, w`, scale; `T * R * S` like glTF and Asset's `TrsTransform`), `validate` (finite; quaternion length within Asset's 1e-3), `toMatrix` (arithmetic only: divides by `|q|^2`, so an in-tolerance quaternion still gives an orthonormal matrix), `compose` (a `Mat4`, since a TRS product can shear), `normalMatrix` (inverse transpose of the upper 3x3, `singular_matrix` by Geometry's `invertAffine` rule) and `Mat3`/`transformVector`. `<terreate/rendering/view.hpp>` adds `lookAt`/`lookTo` (right-handed, looking down -z; `degenerate_view` for a zero direction or an up vector parallel to it), `perspectiveFov` (vertical field of view in radians; uses `std::tan`, so the last bit depends on the libm) and `perspectiveTan` (takes `tan(fov_y / 2)`; `+ - * /` only, bit-reproducible), `orthographic` (off-centre boxes), all producing Vulkan clip space (`y` down) with a REQUIRED `ProjectionOptions { depth, reversed_z, infinite_far }` (no defaults; a zero `depth` is `invalid_option`; an orthographic infinite far is `invalid_option`), and `View { view, projection, options }` with `makeView`, `viewProjection`, `inverseViewProjection`, `frustumOptions` and `unprojectOptions`, so the same options reach `geometry::extractFrustum` and `geometry::screenToRay`. `RenderingError` (category `terreate.rendering`). Results are binary64 internally and rounded once, and the library is compiled with `-ffp-contract=off`. Tests pin hand-computed matrices, golden hashes and, for every depth range x reversed Z x (finite, infinite far), frustum classification and picking rays through Geometry. Not covered: lights (part 2), the Asset bridge (part 3), GPU uploads, camera controllers, a scene graph. See [Rendering](docs/architecture/rendering.md).
-- **New CPU-only Module `Terreate::Geometry`, part 1 of #326/#327/#328 (refs #326, #327)**: the skeleton of the bounds, culling and picking
-  math. Option `TERREATE_BUILD_GEOMETRY` (default ON, requires Core), target `Terreate::Geometry` (`terreate::geometry`,
-  `modules/geometry/`), `find_package` component `Geometry`; the only dependency is Core (never Asset or Graphics, no Vulkan, no GLFW).
-  Headers: `geometry_error.hpp` (`GeometryError`, category `terreate.geometry`: `non_finite_input`, `invalid_extent`, `invalid_radius`,
-  `invalid_axes`, `invalid_plane`, `zero_length_vector`; later parts append), `vector.hpp` (`Vec3 = std::array<float, 3>`, `isFinite`,
-  `dot`, `cross`, `add`, `sub`, `scale`, `length`, `normalize`), `matrix.hpp` (`Mat4 = std::array<float, 16>`, column-major like glTF and
-  Vulkan, column vectors, `clip = P * V * M * p`; `identity`, `multiply`, `transformPoint` (affine, bottom row ignored)), `shapes.hpp`
-  (`Aabb`, `Sphere`, `Obb`, `Plane` with `validate` and `makeAabb` / `makeSphere` / `makeObb` / `makePlane`, `orthonormal_tolerance` and
-  `unit_normal_tolerance` of 1e-4) and `intersection.hpp` (`Intersection { outside, intersecting, inside }`). Numerics: binary32 values,
-  binary64 accumulation in a fixed order and one rounding, only `+ - * /` and `sqrt`, `-ffp-contract=off` as Asset. Hot-path functions of
-  the later parts will not validate. The conventions (right-handed, +Y up, CCW front faces, Vulkan clip space with y down and z in
-  `[0, w]`, conservative culling semantics, non-goals) are in `docs/architecture/geometry.md`. Not included: bounds computation, matrix
-  inverse, frustum culling, ray picking (later parts). Test: `geometry.types`; the include-boundary rules, the component matrix and the
-  package smoke cover the new component.
-
-- **CPU glyph bitmap and atlas contracts (#342, part 2 of 2)**: `<terreate/asset/glyph_atlas.hpp>` adds `GlyphRasterKind`
-  (`coverage`, `sdf`, `psdf`, `msdf`, `mtsdf`, `color_bgra`; separate from `PixelFormat`, with `rasterKindAllows` listing the
-  legal kind x format x interpretation x alpha combinations), the explicit `DistanceFieldInfo` (no defaults; unset is invalid),
-  `GlyphBitmap` (reuses `ImageData`), integer `AtlasRect` / `AtlasExtent` as the source of truth with the pure
-  `uvFromRect(rect, page, inset_texels)` (pixel edges, binary64, one rounding to float), `RasterKey` with a 26.6 `em_q6`
-  (`quantizeEmPixels`, `dequantizeEmPixels`, `makeRasterKey`, integer `==`, `<=>` and `std::hash`), `GlyphAtlasEntry`
-  (`rect` with padding, `content` inside it), `GlyphAtlas` (owning, possibly empty `pages`, `find`), the type-only
-  `AtlasPackPolicy` (`allow_rotate` must be false) and `AtlasLimits` / `AtlasValidateOptions` (explicit; `check_overlap` is
-  required and uses an O(n log n) sweep). `FontError` gains `invalid_raster_kind`, `missing_distance_field_info`,
-  `invalid_distance_field_info`, `invalid_bitmap`, `atlas_rect_out_of_bounds`, `atlas_rect_overlap`, `invalid_atlas_page`,
-  `duplicate_atlas_entry` and `rotation_not_supported` (values 15 to 23, appended). No Vulkan, Graphics or third-party include;
-  packing, SDF generation (#343), rasterization (#527), GPU upload (#344) and shaping (#301) are not included. This completes the
-  scope of #342. Tests: `asset.glyph_atlas`.
 
 - **Include boundary test** (#227, related #454): the dependency direction and the public/internal boundary of
   `docs/architecture/index.md` are now checked by CTest, not only by review. `cmake.include_boundary` (a CMake script, no
@@ -1307,7 +1276,6 @@ added) is breaking only against earlier states of `main`: Asset did not exist in
 
 ### Fixed
 
-- **Asset-Graphics mesh upload of a mesh with an odd number of `uint16` indices** (for example `asset::triangle`, 3 indices = 6 bytes) failed with "Buffer copy offsets and sizes must be 4-byte aligned" from Graphics' upload batch, which accepts only multiples of 4 bytes (a documented Graphics rule). `planMeshUpload` now zero-pads `index_bytes` up to a multiple of 4 and `index_buffer->size` includes the pad, so the index buffer may be up to 2 bytes larger than `index_count * sizeof(index)`; `index_count` stays the true count and the pad is never drawn. `uint32` and even-count `uint16` plans are unchanged, and vertex bytes need no padding (float32 formats only, so the stride is a multiple of 4). Graphics is unchanged. Tests: `integration.asset_graphics.plan`, and the GPU round trip of `integration.asset_graphics` reads the padded buffer back.
 - A Vulkan-Hpp directory that is also one of the compiler's own system include directories (`/usr/include` or
   `/usr/local/include`) made the Graphics header probe, in the source build and in the installed package
   config, fail: the probe put it before the C++ standard library directories, which breaks their
