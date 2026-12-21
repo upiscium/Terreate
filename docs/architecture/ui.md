@@ -840,17 +840,17 @@ result is exactly what they say.
 
 | Part | Content | Status |
 | --- | --- | --- |
-| 1 | The Ui module: node array, anchors, absolute and stack placement, minimum and maximum, direction, content scale and edge snapping, clip metadata, measure callback, result snapshot, validation, dump, tests, docs (this page) | this PR |
-| 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | the PR of #590 |
+| 1 | The Ui module: node array, anchors, absolute and stack placement, minimum and maximum, direction, content scale and edge snapping, clip metadata, measure callback, result snapshot, validation, dump, tests, docs (this page) | merged (#589) |
+| 2 | The Asset-Ui Integration: `layoutLines` and `layoutBidiLines` as the measure callable ([Asset-Ui Integration](asset_ui.md), #590) | merged (#591) |
 | Later | Accessibility (#359), per-node direction, per-node transform | not planned here |
 
 ## Plan of #300
 
 | Part | Content | Status |
 | --- | --- | --- |
-| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | PR 1a |
-| 1b | The [Platform-Ui Integration](platform_ui.md): raw Platform events to Ui input events, with the window-to-physical coordinate conversion | merged |
-| 2 | Scrolling: `Node::scroll`, the application's offset array as a layout input, content size, clamping and translation in the layout with the results in `NodeLayout::scroll`, `Scrolled` wheel input with chaining, drag scrolling, `scrollIntoView`; the `Scrolled` mapping in the Platform-Ui Integration (see "Scrolling") | implemented (this PR) |
+| 1 | Interaction in Ui: input events, hit testing, hover, press, click, capture, keyboard focus, Tab navigation, key and text forwarding, `revalidate` (see "Interaction") | merged (#592) |
+| 1b | The [Platform-Ui Integration](platform_ui.md): raw Platform events to Ui input events, with the window-to-physical coordinate conversion | merged (#593) |
+| 2 | Scrolling: `Node::scroll`, the application's offset array as a layout input, content size, clamping and translation in the layout with the results in `NodeLayout::scroll`, `Scrolled` wheel input with chaining, drag scrolling, `scrollIntoView`; the `Scrolled` mapping in the Platform-Ui Integration (see "Scrolling") | merged (#594) |
 
 Part 2 changed the types additively where it could: `InputEvent` and `UiError` gained values at the end, `InteractionView` a
 trailing member with an empty default, `InteractionState` members with defaults, `InteractionEventKind` and `CancelReason`
