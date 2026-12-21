@@ -2,8 +2,8 @@
 
 The allocator integration is **already merged into main**. Graphics includes
 VMA as a public dependency and CMake defines native Allocator tests. Merged
-implementation status does not establish a verified package release or formal
-KAGARI qualification. Verification results must identify the exact source
+implementation status does not establish a verified package release.
+Verification results must identify the exact source
 snapshot; the presence of tests alone is not evidence of execution. This
 documentation update does not claim that those checks have been run.
 
@@ -100,8 +100,7 @@ statistics, move construction and move assignment. Effective wrapping, real
 linking, public-interface compatibility, and installed-package consumption still
 require executed checks against the relevant snapshot. Project-wide CTest,
 package-consumer and static checks are host-owned verification, not results
-claimed here. A merge alone establishes neither a verified package release nor
-formal KAGARI qualification.
+claimed here. A merge alone does not establish a verified package release.
 
 ## Threading
 

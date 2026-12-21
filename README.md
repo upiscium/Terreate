@@ -427,8 +427,8 @@ Allocator integration is already merged into main. Its public-interface and
 installed-consumer contracts retain the same `Terreate::Graphics` target and
 transitive dependency visibility; allocator-test linker wrapping is private to
 the test executable, not an installed usage requirement. Merged implementation
-does not establish a verified package release or formal KAGARI qualification,
-and this documentation update claims no newly performed validation.
+does not establish a verified package release, and this documentation update
+claims no newly performed validation.
 
 ### Graphics instance ownership
 
