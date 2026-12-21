@@ -74,6 +74,11 @@ enum class TextShapeError : std::uint8_t {
   /// A TextLayout (text_layout.hpp) does not fit the ShapeResult or holds a value that is not
   /// finite (placeLayout).
   invalid_text_layout,
+  /// A caret offset (text_caret.hpp) is not a cluster boundary of the shape result or is above
+  /// the end of the text.
+  invalid_caret_offset,
+  /// A selection range (text_caret.hpp) has `begin` above `end`.
+  invalid_selection_range,
 };
 
 /// The category of TextShapeError codes (name "terreate.asset.text_shape").
