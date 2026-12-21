@@ -220,8 +220,7 @@ auto applyAccessibilityAction(const AccessibilityAction &action,
                               std::vector<InteractionEvent> &out_events)
     -> terreate::Result<AccessibilityActionResult> {
   if (action.element >= semantics.size()) {
-    return std::unexpected(detail::makeError(UiError::invalid_semantics,
-                                             "applyAccessibilityAction",
+    return std::unexpected(detail::makeError(UiError::invalid_semantics, "applyAccessibilityAction",
                                              "element index out of range"));
   }
   const std::uint32_t ui_node = semantics[action.element].ui_node;
@@ -240,7 +239,8 @@ auto applyAccessibilityAction(const AccessibilityAction &action,
     if (ui_node == no_node) {
       return result;
     }
-    auto chain = scrollIntoViewChain(view.nodes, view.layout, view.scroll_offsets, ui_node, options);
+    auto chain =
+        scrollIntoViewChain(view.nodes, view.layout, view.scroll_offsets, ui_node, options);
     if (!chain) {
       return std::unexpected(chain.error());
     }

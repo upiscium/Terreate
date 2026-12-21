@@ -292,7 +292,8 @@ void testDiff() {
 
   auto changed = base;
   changed.nodes[2].name = "other";
-  check(onlyChange(diffAccessibilitySnapshots(base, changed), AccessibilityChangeKind::name_changed, 2),
+  check(onlyChange(diffAccessibilitySnapshots(base, changed), AccessibilityChangeKind::name_changed,
+                   2),
         "a name change is reported at its element");
   changed = base;
   changed.nodes[3].value = "x";
@@ -390,7 +391,8 @@ void testActions() {
             "scroll equals scrollIntoViewChain");
     }
   }
-  check(sameState(state, scene.state) && events.empty(), "scroll_into_view leaves state and events alone");
+  check(sameState(state, scene.state) && events.empty(),
+        "scroll_into_view leaves state and events alone");
 
   const AccessibilityActionKind app_kinds[] = {
       AccessibilityActionKind::activate, AccessibilityActionKind::set_value,
@@ -398,8 +400,8 @@ void testActions() {
       AccessibilityActionKind::set_text_selection};
   for (const auto kind : app_kinds) {
     state = scene.state;
-    auto result = applyAccessibilityAction(actionOf(kind, 1), tree, state, scene.view(), options,
-                                           events);
+    auto result =
+        applyAccessibilityAction(actionOf(kind, 1), tree, state, scene.view(), options, events);
     check(result && result->outcome == AccessibilityActionOutcome::application_must_handle &&
               result->scroll.empty(),
           "an application action is left to the application");
@@ -408,11 +410,12 @@ void testActions() {
   for (const auto kind : {AccessibilityActionKind::focus, AccessibilityActionKind::scroll_into_view,
                           AccessibilityActionKind::activate}) {
     state = scene.state;
-    auto result = applyAccessibilityAction(actionOf(kind, 3), tree, state, scene.view(), options,
-                                           events);
+    auto result =
+        applyAccessibilityAction(actionOf(kind, 3), tree, state, scene.view(), options, events);
     check(result && result->outcome == AccessibilityActionOutcome::application_must_handle,
           "an element without a ui_node is left to the application");
-    check(sameState(state, scene.state) && events.empty(), "an element without a ui_node changes nothing");
+    check(sameState(state, scene.state) && events.empty(),
+          "an element without a ui_node changes nothing");
   }
   check(hasError(applyAccessibilityAction(actionOf(AccessibilityActionKind::focus, 9), tree, state,
                                           scene.view(), options, events),
