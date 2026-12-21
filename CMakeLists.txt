@@ -2104,6 +2104,16 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       PASS_REGULAR_EXPRESSION "asset\\.text_bidi_layout: text-bidi-layout=PASS"
       FAIL_REGULAR_EXPRESSION "asset\\.text_bidi_layout: (assertion=FAIL|.*BLOCKED)")
 
+    # #298 part 2: caret and selection mapping over laid-out bidi text (text_caret.hpp), CPU only,
+    # hand-built fonts and shaped text.
+    add_executable(terreate_asset_text_caret_tests tests/test_asset_text_caret.cpp)
+    target_link_libraries(terreate_asset_text_caret_tests PRIVATE Terreate::Asset)
+    terreate_configure_target(terreate_asset_text_caret_tests)
+    add_test(NAME asset.text_caret COMMAND terreate_asset_text_caret_tests)
+    set_tests_properties(asset.text_caret PROPERTIES
+      PASS_REGULAR_EXPRESSION "asset\\.text_caret: text-caret=PASS"
+      FAIL_REGULAR_EXPRESSION "asset\\.text_caret: (assertion=FAIL|.*BLOCKED)")
+
     # The official BidiTest.txt (levels and visual order, rules L1 and L2) and DerivedBidiClass.txt
     # (the table of bidiResetClass); found next to the file TERREATE_LINE_BREAK_TEST names (the
     # Nix devShell sets it), SKIP without it.
