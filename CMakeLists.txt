@@ -4311,6 +4311,22 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     list(APPEND _terreate_cmake_test_input_args
       "-DTERREATE_TEST_ICU_DIR=${_terreate_icu_root}")
   endif()
+  # #622: whether the build under test has the HarfBuzz and ICU Adapters. Both tests check the
+  # Adapters against real libraries only when they are ON (a build without HarfBuzz >= 13.2.1 or
+  # ICU >= 78.3, such as Debian 13, has them OFF and the tests skip just those parts, printing a
+  # SKIP line). The root the build was told about (a cache variable or the environment) is passed
+  # too, so that a named but unused library fails the tests instead of being skipped silently.
+  foreach(_terreate_text_adapter IN ITEMS HARFBUZZ ICU)
+    if(TERREATE_BUILD_ADAPTER_ASSET_${_terreate_text_adapter})
+      set(_terreate_text_adapter_state ON)
+    else()
+      set(_terreate_text_adapter_state OFF)
+    endif()
+    string(TOLOWER "${_terreate_text_adapter}" _terreate_text_adapter_lower)
+    list(APPEND _terreate_cmake_test_input_args
+      "-DTERREATE_TEST_BUILD_ADAPTER_ASSET_${_terreate_text_adapter}=${_terreate_text_adapter_state}"
+      "-DTERREATE_TEST_${_terreate_text_adapter}_NAMED_ROOT=${_terreate_${_terreate_text_adapter_lower}_root}")
+  endforeach()
   add_test(
     NAME cmake.component_matrix
     COMMAND ${CMAKE_COMMAND}

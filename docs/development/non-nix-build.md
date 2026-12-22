@@ -188,6 +188,17 @@ Notes:
   variables are enough for those six; the package test hands the Draco and meshoptimizer directories to its
   consumers as `draco_DIR` and `meshoptimizer_DIR`. (Your own
   consumer of the installed package finds Draco through `CMAKE_PREFIX_PATH`, `draco_DIR` or the system, like GLFW.)
+- **Without HarfBuzz and ICU** (Debian 13: the Adapters are not built, see above) the two tests still run and check everything else.
+  The parent configure passes the values of `TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ` and `TERREATE_BUILD_ADAPTER_ASSET_ICU` to both
+  tests, and the two Adapters are handled independently. For an Adapter that is OFF, `cmake.component_matrix` skips only the cases
+  that configure and build it against the real library (the cases with fake libraries and missing directories still run), and
+  `cmake.package_smoke` installs its packages without the Adapter and skips only the checks that need it (its headers, the
+  package files, the consumers and the target list, and the diagnostics with fake old or static libraries); it also checks that
+  requesting the missing Adapter from the install gives the "disabled in this installation" error. Each skipped Adapter prints a line
+  such as `component_matrix: AdapterAssetHarfbuzz=SKIP (no HarfBuzz >= 13.2.1: TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ is OFF)`
+  (visible with `ctest -V`). Nothing is skipped silently: if `HARFBUZZ_DIR` or `TERREATE_HARFBUZZ_DIR` (`ICU_DIR` or
+  `TERREATE_ICU_DIR` for ICU) names a library but the Adapter is OFF, the test **fails**. In the Nix shell, which sets both
+  variables, and in CI the Adapters are therefore always checked.
 - An **installed** Terreate, and the external consumer that `cmake.package_smoke` builds, find Vulkan through
   `find_package(Vulkan)`, not through the Terreate variable. If the Vulkan headers that `FindVulkan` sees first
   (usually `/usr/include`) are older than 1.4.321, as on Debian 13, point it at the newer ones: for the test run
