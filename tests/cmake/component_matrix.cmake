@@ -37,6 +37,9 @@ foreach(_terreate_test_input IN ITEMS
     set(ENV{${_terreate_test_env}} "${${_terreate_test_variable}}")
   endif()
 endforeach()
+# #622: which of the HarfBuzz and ICU Adapters the build under test has (see the include).
+set(_terreate_text_adapter_test_name "component_matrix")
+include("${CMAKE_CURRENT_LIST_DIR}/text_adapter_inputs.cmake")
 get_filename_component(_terreate_matrix_binary_root
   "${TERREATE_MATRIX_BINARY_ROOT}" ABSOLUTE)
 # The caller supplies a parent for generated state.  Recreate only this fixed
@@ -2304,6 +2307,7 @@ function(terreate_matrix_harfbuzz_case name component core platform graphics ass
     "${default_option}")
 endfunction()
 
+if(_terreate_harfbuzz_adapter)
 # Core and Asset only (no Graphics, no Platform).
 terreate_matrix_harfbuzz_case(adapter_asset_harfbuzz AdapterAssetHarfbuzz ON OFF OFF ON "" ON "")
 # With Platform and Graphics too.
@@ -2315,6 +2319,7 @@ terreate_matrix_harfbuzz_case(harfbuzz_adapter_graphics_consumer Graphics ON OFF
 # The default of the option follows Asset and the presence of HarfBuzz: ON with both, OFF without.
 terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_on AdapterAssetHarfbuzz
   ON OFF OFF ON "" ON DEFAULT_OPTION)
+endif()
 terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_without_asset Core
   ON OFF OFF OFF "" OFF DEFAULT_OPTION)
 terreate_matrix_harfbuzz_case(harfbuzz_adapter_default_without_harfbuzz Asset
@@ -2447,6 +2452,7 @@ function(terreate_matrix_icu_case name component core platform graphics asset ex
     "${default_option}")
 endfunction()
 
+if(_terreate_icu_adapter)
 # Core and Asset only (no Graphics, no Platform).
 terreate_matrix_icu_case(adapter_asset_icu AdapterAssetIcu ON OFF OFF ON "" ON "")
 # With Platform and Graphics too.
@@ -2458,6 +2464,7 @@ terreate_matrix_icu_case(icu_adapter_graphics_consumer Graphics ON OFF ON ON "" 
 # The default of the option follows Asset and the presence of ICU: ON with both, OFF without.
 terreate_matrix_icu_case(icu_adapter_default_on AdapterAssetIcu
   ON OFF OFF ON "" ON DEFAULT_OPTION)
+endif()
 terreate_matrix_icu_case(icu_adapter_default_without_asset Core
   ON OFF OFF OFF "" OFF DEFAULT_OPTION)
 terreate_matrix_icu_case(icu_adapter_default_without_icu Asset

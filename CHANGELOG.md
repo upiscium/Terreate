@@ -544,6 +544,7 @@ for a user of `0.2.0`. They are kept because `0.3.0` is the first release that c
   second error now waits for a running sink instead of running it concurrently, and errors raised by `glfwTerminate`
   during destruction now reach the earlier callback only, not the sink. Decision recorded in
   [Platform runtime](docs/architecture/platform_runtime.md#threading-of-the-diagnostic-sink).
+- **`cmake.component_matrix` and `cmake.package_smoke` run without HarfBuzz and ICU** (#622). On a system without HarfBuzz 13.2.1 or ICU 78.3 (Debian 13) they failed at the first case that needs the Adapter and checked nothing else. They now take the values of `TERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ` and `TERREATE_BUILD_ADAPTER_ASSET_ICU` from the parent build, skip only the checks that need an Adapter that is off (printing a `SKIP` line with the reason) and check the rest of the install. A library named by `HARFBUZZ_DIR`, `ICU_DIR`, `TERREATE_HARFBUZZ_DIR` or `TERREATE_ICU_DIR` with its Adapter off fails the test, so the Nix shell and CI cannot skip them silently. Checks with both Adapters on are unchanged.
 
 ### Changed
 

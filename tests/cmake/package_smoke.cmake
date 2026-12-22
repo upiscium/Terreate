@@ -37,6 +37,9 @@ foreach(_terreate_test_input IN ITEMS
     set(ENV{${_terreate_test_env}} "${${_terreate_test_variable}}")
   endif()
 endforeach()
+# #622: which of the HarfBuzz and ICU Adapters the build under test has (see the include).
+set(_terreate_text_adapter_test_name "package_smoke")
+include("${CMAKE_CURRENT_LIST_DIR}/text_adapter_inputs.cmake")
 get_filename_component(_terreate_package_binary_root
   "${TERREATE_PACKAGE_BINARY_ROOT}" ABSOLUTE)
 set(_terreate_package_root "${_terreate_package_binary_root}/generated")
@@ -172,6 +175,15 @@ function(terreate_package_configure_and_install name platform graphics)
   if(NOT "${ARGV6}" STREQUAL "")
     set(_ui "${ARGV6}")
   endif()
+  # The HarfBuzz and ICU Adapters need Asset and the libraries of the build under test (#622).
+  set(_harfbuzz_adapter OFF)
+  if(_asset AND _terreate_harfbuzz_adapter)
+    set(_harfbuzz_adapter ON)
+  endif()
+  set(_icu_adapter OFF)
+  if(_asset AND _terreate_icu_adapter)
+    set(_icu_adapter ON)
+  endif()
   set(_fixture_build "${_terreate_package_root}/${name}/fixture-build")
   set(_prefix "${_terreate_package_root}/${name}/prefix")
   file(REMOVE_RECURSE "${_fixture_build}" "${_prefix}")
@@ -283,7 +295,7 @@ function(terreate_package_configure_and_install name platform graphics)
   # The HarfBuzz Adapter (#301) follows Asset too; HarfBuzz comes from the project devShell
   # (HARFBUZZ_DIR) or the standard search. It is a compiled shared library the installed package
   # finds again, never installs and never names by a build path.
-  if(_asset)
+  if(_harfbuzz_adapter)
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=ON)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=OFF)
@@ -291,7 +303,7 @@ function(terreate_package_configure_and_install name platform graphics)
   # The ICU Adapter (#561) follows Asset too; ICU comes from the project devShell (ICU_DIR) or the
   # standard search. It is a compiled shared library the installed package finds again, never
   # installs and never names by a build path.
-  if(_asset)
+  if(_icu_adapter)
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_ICU=ON)
   else()
     list(APPEND _configure_command -DTERREATE_BUILD_ADAPTER_ASSET_ICU=OFF)
@@ -475,14 +487,22 @@ function(terreate_package_configure_and_install name platform graphics)
     if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_freetype/rasterizer.hpp")
       message(FATAL_ERROR "${name} install is missing the public FreeType Adapter rasterizer header")
     endif()
-    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_harfbuzz/shaper.hpp")
-      message(FATAL_ERROR "${name} install is missing the public HarfBuzz Adapter shaper header")
+    if(_harfbuzz_adapter)
+      if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_harfbuzz/shaper.hpp")
+        message(FATAL_ERROR "${name} install is missing the public HarfBuzz Adapter shaper header")
+      endif()
+    elseif(EXISTS "${_prefix}/include/terreate/adapter/asset_harfbuzz")
+      message(FATAL_ERROR "${name} install has HarfBuzz Adapter headers although the Adapter is off")
     endif()
-    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/line_break.hpp")
-      message(FATAL_ERROR "${name} install is missing the public ICU Adapter line break header")
-    endif()
-    if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/bidi.hpp")
-      message(FATAL_ERROR "${name} install is missing the public ICU Adapter bidi header")
+    if(_icu_adapter)
+      if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/line_break.hpp")
+        message(FATAL_ERROR "${name} install is missing the public ICU Adapter line break header")
+      endif()
+      if(NOT EXISTS "${_prefix}/include/terreate/adapter/asset_icu/bidi.hpp")
+        message(FATAL_ERROR "${name} install is missing the public ICU Adapter bidi header")
+      endif()
+    elseif(EXISTS "${_prefix}/include/terreate/adapter/asset_icu")
+      message(FATAL_ERROR "${name} install has ICU Adapter headers although the Adapter is off")
     endif()
   else()
     file(GLOB _asset_adapter_dirs "${_prefix}/include/terreate/adapter/asset_*")
@@ -553,7 +573,7 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_configure_output MATCHES "HarfBuzz: ([^ \n]+) \\(headers ([^;\n]+);")
     list(APPEND _build_harfbuzz_paths "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
   endif()
-  if(_asset AND NOT _build_harfbuzz_paths)
+  if(_harfbuzz_adapter AND NOT _build_harfbuzz_paths)
     message(FATAL_ERROR "${name} fixture configure did not report the HarfBuzz it used")
   endif()
   # ICU (#561) is a compiled library the Adapter links: its headers and libraries are not
@@ -573,7 +593,7 @@ function(terreate_package_configure_and_install name platform graphics)
   if(_configure_output MATCHES "ICU: ([^ \n]+) \\(headers ([^;\n]+);")
     list(APPEND _build_icu_paths "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
   endif()
-  if(_asset AND NOT _build_icu_paths)
+  if(_icu_adapter AND NOT _build_icu_paths)
     message(FATAL_ERROR "${name} fixture configure did not report the ICU it used")
   endif()
   # stb_image is a build input of the Adapter's static library, never installed and never
@@ -4473,11 +4493,13 @@ int main() {
   return 0;
 }
 ]=])
-foreach(_harfbuzz_prefix_name IN ITEMS asset_only all_components)
-  terreate_build_consumer(harfbuzz_${_harfbuzz_prefix_name}_runtime
-    "${${_harfbuzz_prefix_name}_PREFIX}" AdapterAssetHarfbuzz "${_harfbuzz_source}"
-    "package\\.adapter_asset_harfbuzz: harfbuzz=PASS")
-endforeach()
+if(_terreate_harfbuzz_adapter)
+  foreach(_harfbuzz_prefix_name IN ITEMS asset_only all_components)
+    terreate_build_consumer(harfbuzz_${_harfbuzz_prefix_name}_runtime
+      "${${_harfbuzz_prefix_name}_PREFIX}" AdapterAssetHarfbuzz "${_harfbuzz_source}"
+      "package\\.adapter_asset_harfbuzz: harfbuzz=PASS")
+  endforeach()
+endif()
 
 # The installed ICU Adapter (#561): a consumer that links only the Adapter breaks a text into lines,
 # which needs the installed archive and ICU, which the consumer's configure finds again (the
@@ -4526,11 +4548,13 @@ int main() {
   return 0;
 }
 ]=])
-foreach(_icu_prefix_name IN ITEMS asset_only all_components)
-  terreate_build_consumer(icu_${_icu_prefix_name}_runtime
-    "${${_icu_prefix_name}_PREFIX}" AdapterAssetIcu "${_icu_source}"
-    "package\\.adapter_asset_icu: icu=PASS")
-endforeach()
+if(_terreate_icu_adapter)
+  foreach(_icu_prefix_name IN ITEMS asset_only all_components)
+    terreate_build_consumer(icu_${_icu_prefix_name}_runtime
+      "${${_icu_prefix_name}_PREFIX}" AdapterAssetIcu "${_icu_source}"
+      "package\\.adapter_asset_icu: icu=PASS")
+  endforeach()
+endif()
 
 set(_core_isolation_consumer
   "${_terreate_package_root}/all_components/core-isolation-consumer")
@@ -4728,7 +4752,11 @@ function(terreate_configure_consumer name prefix body result_variable output_var
   set(_command "${CMAKE_COMMAND}" -S "${_consumer}" -B "${_build}"
     "-DCMAKE_PREFIX_PATH:PATH=${prefix}"
     "-DTERREATE_TEST_PREFIX:PATH=${prefix}"
-    "-DTERREATE_TEST_SOURCE_DIR:PATH=${_terreate_source_dir}")
+    "-DTERREATE_TEST_SOURCE_DIR:PATH=${_terreate_source_dir}"
+    # Whether the installed packages hold the HarfBuzz and ICU Adapters (#622); a body that needs
+    # one tests these variables.
+    "-DTERREATE_TEST_HARFBUZZ_ADAPTER=${_terreate_harfbuzz_adapter}"
+    "-DTERREATE_TEST_ICU_ADAPTER=${_terreate_icu_adapter}")
   terreate_append_draco_hint(_command)
   terreate_append_meshopt_hint(_command)
   terreate_append_spirv_tools_hint(_command)
@@ -4824,6 +4852,36 @@ foreach(_disabled_case IN ITEMS "core_only;Graphics;GRAPHICS" "core_only;Platfor
       "${_disabled_component}\n${_disabled_output}")
   endif()
 endforeach()
+# Without the HarfBuzz or ICU library the build under test leaves that Adapter out of the
+# packages that have Asset (#622): asking for it is the same clear error.
+foreach(_off_adapter IN ITEMS HARFBUZZ ICU)
+  string(TOLOWER "${_off_adapter}" _off_adapter_lower)
+  if(_terreate_${_off_adapter_lower}_adapter)
+    continue()
+  endif()
+  if("${_off_adapter}" STREQUAL "HARFBUZZ")
+    set(_off_component AdapterAssetHarfbuzz)
+  else()
+    set(_off_component AdapterAssetIcu)
+  endif()
+  foreach(_off_prefix_name IN ITEMS asset_only all_components)
+    terreate_configure_consumer(
+      "disabled-${_off_prefix_name}-${_off_component}"
+      "${${_off_prefix_name}_PREFIX}"
+      "find_package(Terreate REQUIRED COMPONENTS ${_off_component})\n"
+      _off_result _off_output)
+    if(_off_result EQUAL 0)
+      message(FATAL_ERROR
+        "${_off_prefix_name} package accepted the disabled component ${_off_component}\n${_off_output}")
+    endif()
+    string(REGEX REPLACE "[ \t\r\n]+" " " _off_flat "${_off_output}")
+    if(NOT _off_flat MATCHES "component '${_off_component}' is disabled in this installation" OR
+       NOT _off_flat MATCHES "reconfigure Terreate with TERREATE_BUILD_ADAPTER_ASSET_${_off_adapter}=ON")
+      message(FATAL_ERROR
+        "${_off_prefix_name} package did not explain the disabled component ${_off_component}\n${_off_output}")
+    endif()
+  endforeach()
+endforeach()
 terreate_configure_consumer(disabled-optional "${core_only_PREFIX}" [=[
 find_package(Terreate REQUIRED COMPONENTS Core OPTIONAL_COMPONENTS Graphics)
 if(NOT Terreate_Core_FOUND OR NOT TARGET Terreate::Core OR
@@ -4856,10 +4914,17 @@ foreach(_prefix_name IN ITEMS all_components core_only asset_only geometry_only 
   endforeach()
 endforeach()
 terreate_configure_consumer(source-independence "${_all_prefix}" [=[
+set(_text_adapter_components)
+if(TERREATE_TEST_HARFBUZZ_ADAPTER)
+  list(APPEND _text_adapter_components AdapterAssetHarfbuzz)
+endif()
+if(TERREATE_TEST_ICU_ADAPTER)
+  list(APPEND _text_adapter_components AdapterAssetIcu)
+endif()
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Ui Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics IntegrationAssetRendering IntegrationAssetUi IntegrationPlatformUi IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz AdapterAssetIcu)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype ${_text_adapter_components})
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Ui Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationAssetUi Terreate::IntegrationPlatformUi Terreate::IntegrationRenderingGraphics
                          Terreate::AdapterAssetImageStb)
@@ -6353,6 +6418,7 @@ set(_harfbuzz_named_root "")
 if(DEFINED ENV{HARFBUZZ_DIR} AND NOT "$ENV{HARFBUZZ_DIR}" STREQUAL "")
   set(_harfbuzz_named_root "$ENV{HARFBUZZ_DIR}")
 endif()
+if(_terreate_harfbuzz_adapter)
 set(_harfbuzz_isolation_body [=[
 set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
 set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
@@ -6446,6 +6512,7 @@ foreach(_harfbuzz_isolation_case IN LISTS _harfbuzz_isolation_cases)
       "${_harfbuzz_isolation_build_output}\n${_harfbuzz_isolation_build_error}")
   endif()
 endforeach()
+endif()
 # An Asset-only request works without HarfBuzz: the package never searches for it, so a root that holds
 # nothing is harmless, and neither the HarfBuzz target nor the Adapter appears. The same request with
 # HarfBuzz hidden from the environment finds the same.
@@ -6501,6 +6568,7 @@ if(NOT _no_harfbuzz_full_result EQUAL 0)
   message(FATAL_ERROR
     "a request without the HarfBuzz Adapter reached HarfBuzz\n${_no_harfbuzz_full_output}")
 endif()
+if(_terreate_harfbuzz_adapter)
 # With HarfBuzz unfindable an optional HarfBuzz Adapter leaves Core usable, and a required one names
 # HarfBuzz in the failure.
 terreate_configure_consumer(harfbuzz-optional "${all_components_PREFIX}" [=[
@@ -6591,6 +6659,7 @@ if(NOT _harfbuzz_static_optional_result EQUAL 0)
   message(FATAL_ERROR
     "an optional HarfBuzz Adapter with a static-only HarfBuzz failed configuration\n${_harfbuzz_static_optional_output}")
 endif()
+endif()
 
 # 16. The ICU Adapter (#561) receives Asset (and Core through it) and ICU, which the package
 #     finds for this request only: no Vulkan, no GLFW, no Graphics, no Platform, no Integration, no
@@ -6603,6 +6672,7 @@ set(_icu_named_root "")
 if(DEFINED ENV{ICU_DIR} AND NOT "$ENV{ICU_DIR}" STREQUAL "")
   set(_icu_named_root "$ENV{ICU_DIR}")
 endif()
+if(_terreate_icu_adapter)
 set(_icu_isolation_body [=[
 set(CMAKE_DISABLE_FIND_PACKAGE_Vulkan TRUE)
 set(CMAKE_DISABLE_FIND_PACKAGE_glfw3 TRUE)
@@ -6697,6 +6767,7 @@ foreach(_icu_isolation_case IN LISTS _icu_isolation_cases)
       "${_icu_isolation_build_output}\n${_icu_isolation_build_error}")
   endif()
 endforeach()
+endif()
 # An Asset-only request works without ICU: the package never searches for it, so a root that holds
 # nothing is harmless, and neither the ICU target nor the Adapter appears. The same request with
 # ICU hidden from the environment finds the same.
@@ -6752,6 +6823,7 @@ if(NOT _no_icu_full_result EQUAL 0)
   message(FATAL_ERROR
     "a request without the ICU Adapter reached ICU\n${_no_icu_full_output}")
 endif()
+if(_terreate_icu_adapter)
 # With ICU unfindable an optional ICU Adapter leaves Core usable, and a required one names
 # ICU in the failure.
 terreate_configure_consumer(icu-optional "${all_components_PREFIX}" [=[
@@ -6842,13 +6914,25 @@ if(NOT _icu_static_optional_result EQUAL 0)
   message(FATAL_ERROR
     "an optional ICU Adapter with a static-only ICU failed configuration\n${_icu_static_optional_output}")
 endif()
+endif()
 
 # The components other than the Adapter never link it, in the full install.
 terreate_configure_consumer(no-link-to-adapter "${_all_prefix}" [=[
+set(_text_adapter_components)
+if(TERREATE_TEST_HARFBUZZ_ADAPTER)
+  list(APPEND _text_adapter_components AdapterAssetHarfbuzz)
+endif()
+if(TERREATE_TEST_ICU_ADAPTER)
+  list(APPEND _text_adapter_components AdapterAssetIcu)
+endif()
+set(_harfbuzz_adapter_target)
+if(TERREATE_TEST_HARFBUZZ_ADAPTER)
+  set(_harfbuzz_adapter_target Terreate::AdapterAssetHarfbuzz)
+endif()
 find_package(Terreate REQUIRED COMPONENTS Core Asset Geometry Rendering Ui Platform Graphics IntegrationPlatformGraphics
                                           IntegrationAssetGraphics IntegrationAssetRendering IntegrationAssetUi IntegrationPlatformUi IntegrationRenderingGraphics AdapterAssetImageStb AdapterAssetGltfCgltf
                                           AdapterAssetDraco AdapterAssetMeshopt AdapterAssetBasisu
-                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype AdapterAssetHarfbuzz AdapterAssetIcu)
+                                          AdapterGraphicsSpirvReflect AdapterGraphicsShaderc AdapterAssetFreetype ${_text_adapter_components})
 foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Geometry Terreate::Rendering Terreate::Ui Terreate::Platform Terreate::Graphics
                          Terreate::IntegrationPlatformGraphics Terreate::IntegrationAssetGraphics Terreate::IntegrationAssetRendering Terreate::IntegrationAssetUi Terreate::IntegrationPlatformUi Terreate::IntegrationRenderingGraphics)
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
@@ -6911,7 +6995,7 @@ foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terre
                          Terreate::AdapterAssetImageStb Terreate::AdapterAssetGltfCgltf
                          Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                          Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
-                         Terreate::AdapterGraphicsShaderc Terreate::AdapterAssetHarfbuzz)
+                         Terreate::AdapterGraphicsShaderc ${_harfbuzz_adapter_target})
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if("${_links}" MATCHES "[Ff]ree[Tt]ype")
     message(FATAL_ERROR "${_target} links FreeType or the FreeType Adapter: ${_links}")
@@ -6935,10 +7019,12 @@ foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terre
     message(FATAL_ERROR "${_target} links HarfBuzz or the HarfBuzz Adapter: ${_links}")
   endif()
 endforeach()
-get_target_property(_harfbuzz_links Terreate::AdapterAssetHarfbuzz INTERFACE_LINK_LIBRARIES)
-if(NOT "${_harfbuzz_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
-  message(FATAL_ERROR
-    "the HarfBuzz Adapter must link Asset and a link-only HarfBuzz: ${_harfbuzz_links}")
+if(TERREATE_TEST_HARFBUZZ_ADAPTER)
+  get_target_property(_harfbuzz_links Terreate::AdapterAssetHarfbuzz INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_harfbuzz_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_harfbuzz_backend>")
+    message(FATAL_ERROR
+      "the HarfBuzz Adapter must link Asset and a link-only HarfBuzz: ${_harfbuzz_links}")
+  endif()
 endif()
 # The same for ICU: only its Adapter links it, as a link-only requirement beside Asset, and no other
 # component or Adapter does.
@@ -6948,16 +7034,18 @@ foreach(_target IN ITEMS Terreate::Core Terreate::Asset Terreate::Platform Terre
                          Terreate::AdapterAssetDraco Terreate::AdapterAssetMeshopt
                          Terreate::AdapterAssetBasisu Terreate::AdapterGraphicsSpirvReflect
                          Terreate::AdapterGraphicsShaderc Terreate::AdapterAssetFreetype
-                         Terreate::AdapterAssetHarfbuzz)
+                         ${_harfbuzz_adapter_target})
   get_target_property(_links ${_target} INTERFACE_LINK_LIBRARIES)
   if("${_links}" MATCHES "ICU|icu_backend|AdapterAssetIcu")
     message(FATAL_ERROR "${_target} links ICU or the ICU Adapter: ${_links}")
   endif()
 endforeach()
-get_target_property(_icu_links Terreate::AdapterAssetIcu INTERFACE_LINK_LIBRARIES)
-if(NOT "${_icu_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_icu_backend>")
-  message(FATAL_ERROR
-    "the ICU Adapter must link Asset and a link-only ICU: ${_icu_links}")
+if(TERREATE_TEST_ICU_ADAPTER)
+  get_target_property(_icu_links Terreate::AdapterAssetIcu INTERFACE_LINK_LIBRARIES)
+  if(NOT "${_icu_links}" STREQUAL "Terreate::Asset;$<LINK_ONLY:terreate_icu_backend>")
+    message(FATAL_ERROR
+      "the ICU Adapter must link Asset and a link-only ICU: ${_icu_links}")
+  endif()
 endif()
 ]=] _no_link_adapter_result _no_link_adapter_output)
 if(NOT _no_link_adapter_result EQUAL 0)
