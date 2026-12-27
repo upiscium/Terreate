@@ -11,6 +11,7 @@ issue-lifecycle
 release
 release-verification
 component-template
+naming
 graphics-test-matrix
 kagari
 ```
