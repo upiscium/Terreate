@@ -38,8 +38,12 @@ that Debian lacks), and what is promised there.
 
 ## 1. Get and build the library
 
+Clone a release, not the development branch: `main` can be ahead of the documentation you read and of the
+installed package your project expects. Use the same release as the [flake](#recommended-a-flake-and-direnv-for-your-project)
+below:
+
 ```sh
-git clone https://github.com/upiscium/Terreate.git
+git clone --branch v0.3.0-rc.1 https://github.com/upiscium/Terreate.git
 cd Terreate
 nix develop                                   # or: have the dependencies installed
 just project::configure
@@ -109,9 +113,8 @@ With Nix, give your project a `flake.nix` and an `.envrc` instead of entering Te
 The flake below reuses Terreate's own development shell at the release you pin, so your project gets the
 same compiler, Vulkan, GLFW, VulkanMemoryAllocator and Adapter backends as the library, and
 [direnv](https://direnv.net/) enters it whenever you `cd` into the project. Terreate is not a Nix package
-yet, so you still build and install it as above; check out the same release you pin here
-(`git clone --branch v0.3.0-rc.1 https://github.com/upiscium/Terreate.git`), so that the library and the shell
-match.
+yet, so you still build and install it as above, from the release you pin here (the `--branch` of the
+clone), so that the library and the shell match.
 
 It needs Nix with the `nix-command` and `flakes` features enabled (as `nix develop` above does), and
 direnv 2.30 or newer (or nix-direnv) with its hook in your shell.
@@ -158,6 +161,47 @@ For completion, set up `compile_commands.json` as described above. The shell doe
 install it yourself, and start your editor from the project directory in the direnv environment (or use
 your editor's direnv integration), so that clangd sees the same compiler and headers.
 
+### Updating to a newer release
+
+Before a **minor** update (for example `0.3` to `0.4`), read the release's "Breaking changes" in the
+[changelog](https://github.com/upiscium/Terreate/blob/main/CHANGELOG.md): before 1.0 a minor version may
+change the public API, and the installed package is compatible only within one `MAJOR.MINOR`. A patch
+update (`0.3.0` to `0.3.1`) only fixes bugs ([release policy](development/release.md)).
+
+In the `Terreate` directory, check out the new release (`vX.Y.Z` below), then build it from a fresh build
+directory and install it into an empty prefix (the one of step 1), so that no cached setting, header or
+library of the old release is left. Build in the new checkout's own shell: leave the old `nix develop`
+shell and enter it again after the checkout.
+
+```sh
+git fetch --tags origin
+git checkout vX.Y.Z
+nix develop                                   # the new release's shell
+rm -rf .build/default
+just project::configure
+just project::build
+rm -rf "$HOME/terreate-install"
+cmake --install .build/default --prefix "$HOME/terreate-install"
+```
+
+In your project:
+
+1. With the flake, change the tag in `inputs.terreate.url` to `vX.Y.Z` and run `nix flake update terreate`
+   (with Nix older than 2.19: `nix flake lock --update-input terreate`)
+   (direnv loads the new shell on the next prompt; without direnv, enter `nix develop` again), so that your
+   project gets the same dependencies as the library you just built. Commit `flake.nix` and `flake.lock`.
+2. For a minor update, change the version in `find_package(Terreate X.Y ...)` and adapt your code to the
+   breaking changes. An installed `0.4` package refuses `find_package(Terreate 0.3 ...)`.
+3. Build your project from scratch, so that nothing compiled against the old headers is kept:
+
+   ```sh
+   rm -rf build
+   cmake -S . -B build -G Ninja \
+     -DCMAKE_PREFIX_PATH="$HOME/terreate-install" \
+     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+   cmake --build build
+   ```
+
 ## 2. Your first program: bring Vulkan up, headless
 
 The program below is `examples/getting_started/main.cpp`, included unchanged. It is compiled and run by the
@@ -186,6 +230,16 @@ Continue with the examples, in this order ([all of them](examples.md)):
 3. **Text** (`examples/text`, needs the Asset-Graphics Integration): glyphs drawn from baked atlases with the
    glyph renderer, a distance field kept sharp at several sizes, and a line rebuilt every frame
    (see [Glyph quads](architecture/asset_graphics_glyph.md), "Drawing text with a baked atlas").
+
+`just project::build` builds the examples (they need the Platform-Graphics Integration, which is on by
+default). Start one from the `Terreate` directory with `.build/default/examples/<name>/terreate_example_<name>`,
+for example:
+
+```sh
+.build/default/examples/triangle/terreate_example_triangle
+```
+
+The windowed ones run until you close the window.
 
 ### Your first mesh on the GPU
 
