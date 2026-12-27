@@ -19,7 +19,7 @@ naming check), so a reviewer does.
 Names that follow another convention on purpose:
 
 - What the standard library requires or mirrors: `make_error_code`, `*_error_category`, `std::is_error_code_enum`
-  specializations and type traits with a `_v` suffix (`is_temporary_resource_v`).
+  and `std::hash` specializations, and type traits named like the standard ones (`*_v`; none is public today).
 - Vulkan, VMA and GLFW names used as they are (`vk::Format::eR8G8B8A8Unorm`, `VmaBudget`, `GLFWwindow`).
 - Names inside `detail` namespaces and in `src/` are not public API. They should follow the same rules, but
   are not deviations of the API.
