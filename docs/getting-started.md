@@ -1,4 +1,3 @@
-| read the `KHR_texture_basisu` textures of a glTF (the KTX2 files are parsed into `ModelData::compressed_images`, not transcoded), then transcode and upload them explicitly | [cgltf Adapter](architecture/asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
 # Getting started
 
 This page tells you what to read and do first. It takes you from an empty directory to a program that
@@ -45,25 +44,60 @@ just project::configure
 just project::build
 ```
 
-To use it from your own project, install it and point CMake at the prefix:
+To use it from your own project, install it to a prefix (still in the `Terreate` directory):
 
 ```sh
 cmake --install .build/default --prefix "$HOME/terreate-install"
 ```
 
-```cmake
-# your CMakeLists.txt
+Then make a project next to it. This one builds the program of the next section, so you can copy it
+as it is:
+
+```sh
+mkdir -p ../app && cd ../app
+cp ../Terreate/examples/getting_started/main.cpp .
+cat > CMakeLists.txt <<'EOF'
 cmake_minimum_required(VERSION 3.28)
 project(app CXX)
 set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)   # no C++ modules; keeps compile_commands.json readable by clangd
 
-find_package(Terreate REQUIRED COMPONENTS Graphics)   # also: Core, Asset, Geometry, Rendering, Ui, Platform, IntegrationPlatformGraphics, IntegrationAssetGraphics, IntegrationAssetRendering, IntegrationPlatformUi, IntegrationRenderingGraphics, AdapterAssetImageStb, AdapterAssetGltfCgltf, AdapterAssetDraco, AdapterAssetMeshopt, AdapterAssetBasisu
+find_package(Terreate 0.3 REQUIRED COMPONENTS Graphics)
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE Terreate::Graphics)
+EOF
 ```
 
-Configure your project with `-DCMAKE_PREFIX_PATH=$HOME/terreate-install`. The package is compatible
-within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
+Configure, build and run it, in the same shell as the library build (the `nix develop` shell, or the
+one where you installed the dependencies), so that it finds the same compiler, Vulkan and
+VulkanMemoryAllocator:
+
+```sh
+cmake -S . -B build -G Ninja \
+  -DCMAKE_PREFIX_PATH="$HOME/terreate-install" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build
+./build/app
+```
+
+It prints `example.getting_started: bootstrap=PASS` and the name of the device it chose (the next
+section explains the program and the other outcomes). `CMAKE_PREFIX_PATH` tells `find_package` where the
+installed package is; `CMAKE_EXPORT_COMPILE_COMMANDS` writes `build/compile_commands.json`, which an
+editor using clangd reads for completion (link or copy it to the project root, or point clangd at `build`).
+The commands in it are GCC's; if clangd cannot find the standard library headers (common under Nix), start
+it with `--query-driver` naming that compiler, for example `--query-driver="$(command -v g++)"`.
+
+`find_package(Terreate ...)` takes the components you link. The list is `Core`, `Asset`, `Geometry`,
+`Rendering`, `Ui`, `Graphics`, `Platform`, `IntegrationPlatformGraphics`, `IntegrationAssetGraphics`,
+`IntegrationAssetRendering`, `IntegrationAssetUi`, `IntegrationPlatformUi`,
+`IntegrationRenderingGraphics`, `AdapterAssetImageStb`, `AdapterAssetGltfCgltf`, `AdapterAssetDraco`,
+`AdapterAssetMeshopt`, `AdapterAssetBasisu`, `AdapterAssetFreetype`, `AdapterAssetHarfbuzz`,
+`AdapterAssetIcu`, `AdapterGraphicsShaderc` and `AdapterGraphicsSpirvReflect`, and each one is linked as
+`Terreate::<Component>`. An Adapter is in the package only if the library was built with it, and several
+(Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
+project is configured, so it must be installed there too; Platform needs GLFW the same way
+([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
 `Terreate::Core` does not receive the Vulkan dependency.
 
 ## 2. Your first program: bring Vulkan up, headless
@@ -179,7 +213,6 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | describe a rasterized glyph (`GlyphBitmap`, coverage / SDF / MSDF / color) and a glyph atlas (`GlyphAtlas`, integer `AtlasRect`, derived `uvFromRect`, `RasterKey`) on the CPU, and validate them with an explicit overlap option (packing: see below; no rasterizer yet) | [Asset](architecture/asset.md#glyph-bitmaps-and-atlas-contracts-342) | [Asset](api/asset.md) |
 | describe the vector outline of a glyph on the CPU (`GlyphOutline`: contours of line / quadratic / cubic segments in font units, y down, with a documented direction convention; `validate` with explicit `OutlineLimits`, `outlineControlBox`; no font decoder yet) | [Asset](architecture/asset.md#glyph-outline-contract-527) | [Asset](api/asset.md) |
 | generate a signed or unsigned single-channel distance-field glyph bitmap (`sdf`, `r8` or `r32f`) from a `GlyphOutline` on the CPU with `generateGlyphField` (explicit `FieldRequest` and `FieldLimits`, stateless; no FreeType, no msdfgen, no Graphics; `psdf`/`msdf`/`mtsdf` and the packer come later) | [Asset](architecture/asset.md#glyph-distance-fields-343) | [Asset](api/asset.md) |
-
 | pack glyph bitmaps into a glyph atlas on the CPU (`planAtlas`, `blitAtlas`, `packAtlas`: deterministic shelf packing independent of input order, explicit padding and gutter fill, an injectable `AtlasPackerView` whose result is always validated; no GPU upload, no rasterizer) | [Asset](architecture/asset.md#glyph-atlas-packing-343) | [Asset](api/asset.md) |
 | upload an `ImageData` to a GPU image, explicitly | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
 | upload a block-compressed `CompressedImageData` (for example from the Basis Universal Adapter) to a GPU image, explicitly (`planCompressedImageUpload`, `checkCompressedFormatSupport`) | [Asset-Graphics Integration](architecture/asset_graphics.md) | [Asset-Graphics](api/asset_graphics.md) |
@@ -187,6 +220,7 @@ own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 | build glyph quad instance data from an atlas and shaped glyph placements on the CPU (`GlyphIndex`, `buildGlyphInstances`; no upload, no draw yet) | [Glyph quads](architecture/asset_graphics_glyph.md) | [Asset-Graphics](api/asset_graphics.md) |
 | decode a PNG, JPEG, BMP, TGA or HDR from memory into an `ImageData` (no file or GPU involved) | [stb_image Adapter](architecture/asset_image_stb.md) | [stb_image Adapter](api/asset_image_stb.md) |
 | decode a glTF or GLB from memory into a `ModelData` (no file or GPU involved; external files through a resolver, images through your decoder) | [cgltf Adapter](architecture/asset_gltf_cgltf.md) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
+| read the `KHR_texture_basisu` textures of a glTF (the KTX2 files are parsed into `ModelData::compressed_images`, not transcoded), then transcode and upload them explicitly | [cgltf Adapter](architecture/asset_gltf_cgltf.md#composing-with-the-basis-universal-adapter) | [cgltf Adapter](api/asset_gltf_cgltf.md) |
 | decode a Draco-compressed mesh (or a glTF primitive with `KHR_draco_mesh_compression`) from memory into a `MeshData`, with limits checked before decoding | [Draco Adapter](architecture/asset_draco.md) | [Draco Adapter](api/asset_draco.md) |
 | decode a meshopt-compressed buffer (the data of a glTF buffer view with `EXT_meshopt_compression`) from memory, with the output size checked before anything is allocated | [meshoptimizer Adapter](architecture/asset_meshopt.md) | [meshoptimizer Adapter](api/asset_meshopt.md) |
 | transcode the Basis Universal data of a KTX2 file (`asset::parseKtx2`) into a GPU block format you choose (BC1/3/4/5/7, ETC2, ASTC 4x4, or uncompressed rgba8), with the output size checked before anything is allocated | [Basis Universal Adapter](architecture/asset_basisu.md) | [Basis Universal Adapter](api/asset_basisu.md) |
