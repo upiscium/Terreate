@@ -84,15 +84,19 @@ It prints `example.getting_started: bootstrap=PASS` and the name of the device i
 section explains the program and the other outcomes). `CMAKE_PREFIX_PATH` tells `find_package` where the
 installed package is; `CMAKE_EXPORT_COMPILE_COMMANDS` writes `build/compile_commands.json`, which an
 editor using clangd reads for completion (link or copy it to the project root, or point clangd at `build`).
+The commands in it are GCC's; if clangd cannot find the standard library headers (common under Nix), start
+it with `--query-driver` naming that compiler, for example `--query-driver="$(command -v g++)"`.
 
 `find_package(Terreate ...)` takes the components you link. The list is `Core`, `Asset`, `Geometry`,
 `Rendering`, `Ui`, `Graphics`, `Platform`, `IntegrationPlatformGraphics`, `IntegrationAssetGraphics`,
 `IntegrationAssetRendering`, `IntegrationAssetUi`, `IntegrationPlatformUi`,
 `IntegrationRenderingGraphics`, `AdapterAssetImageStb`, `AdapterAssetGltfCgltf`, `AdapterAssetDraco`,
 `AdapterAssetMeshopt`, `AdapterAssetBasisu`, `AdapterAssetFreetype`, `AdapterAssetHarfbuzz`,
-`AdapterAssetIcu`, `AdapterGraphicsShaderc` and `AdapterGraphicsSpirvReflect` (an Adapter is in the
-package only if the library was built with it), and each one is linked as `Terreate::<Component>`. The package is compatible
-within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
+`AdapterAssetIcu`, `AdapterGraphicsShaderc` and `AdapterGraphicsSpirvReflect`, and each one is linked as
+`Terreate::<Component>`. An Adapter is in the package only if the library was built with it, and several
+(Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
+project is configured, so it must be installed there too; Platform needs GLFW the same way
+([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
 `Terreate::Core` does not receive the Vulkan dependency.
 
 ## 2. Your first program: bring Vulkan up, headless
