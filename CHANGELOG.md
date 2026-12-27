@@ -135,12 +135,13 @@ for a user of `0.2.0`. They are kept because `0.3.0` is the first release that c
 - **Building without Nix** is promised only on Debian 13 with the pinned downloads; there the HarfBuzz and ICU Adapters are
   not built (the distribution's releases are too old), and FreeType and shaderc come from the distribution. The container
   check runs on a software Vulkan device (llvmpipe) only.
-- **Real-hardware verification recorded (#621)**: the owner ran the checks of [release verification](docs/development/release-verification.md)
-  on 2026-12-28, from a commit with the same code as `v0.3.0-rc.1`: windowed on an NVIDIA GeForce RTX 4070 Laptop GPU (driver
-  620.85.02) in a native Wayland window under Hyprland 0.57.0, and through the tests and the glyph and IBL measurements only, with
-  no window, on an Intel RPL-S (Mesa 26.2 and 26.3) and llvmpipe. The only problem found is IME text on Wayland (above). Other
-  drivers and devices (AMD, Apple, mobile GPUs, other NVIDIA and Mesa versions than those named) and other compositors are not
-  verified.
+- **Real-hardware verification recorded (#621)**: the owner ran [release verification](docs/development/release-verification.md)
+  on 2026-12-28, from a commit with the same code as `v0.3.0-rc.1`, with `just project::test` as the gate (format and lint run in
+  CI). The windowed checks ran on an NVIDIA GeForce RTX 4070 Laptop GPU (driver 620.85.02) in a native Wayland window under
+  Hyprland 0.57.0; an Intel RPL-S (Mesa 26.2 and 26.3 visible to the loader) and llvmpipe ran the tests and the glyph and IBL
+  measurements only, with no window. #621 has what ran on each device. The only problem found is IME text on Wayland
+  (above). Other drivers and devices (AMD, Apple, mobile GPUs, other NVIDIA and Mesa versions than those named) and other
+  compositors are not verified.
 - The limits of `0.1.0` and `0.2.0` otherwise remain (window-system coverage that is checked by hand: the hosted CI has no display,
   `platform.native_events` skipped on Wayland, native Vulkan calls in the examples).
 
