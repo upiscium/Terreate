@@ -115,6 +115,12 @@ for a user of `0.2.0`. They are kept because `0.3.0` is the first release that c
 
 - **No OS accessibility adapter**: Ui provides an application-provided semantic tree, snapshots, snapshot diffs and action
   requests (#359), as data and pure functions only; nothing is connected to AT-SPI, UI Automation or NSAccessibility.
+- **No IME text on Wayland**: GLFW 3.4's Wayland backend implements no text-input protocol, so text committed through an
+  IME does not arrive there; only characters typed directly (keyboard layout and compose sequences) arrive as
+  `CharacterInput`. Seen on real hardware (Hyprland, a native Wayland window, `terreate_example_text --ui`): the IME
+  could not be switched on and the input stayed Latin. `textInputCapabilities(wayland)` still reports `committed_text`
+  as `true`, which covers directly typed text only. XWayland was not checked and is not a known workaround. See "Text
+  input" in [Platform Runtime](docs/architecture/platform_runtime.md).
 - **No in-app IME preedit** (#600): GLFW 3.4 has no preedit API, so `textInputCapabilities` reports `preedit` and
   `candidate_window_position` as `false` on every backend; only committed text is delivered.
 - **Text is not complete** (#203, the font and glyph work is not included in full). Not covered: color, variable and bitmap-strike
