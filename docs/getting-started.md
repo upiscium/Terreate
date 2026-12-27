@@ -30,7 +30,9 @@ Errors are values: functions return `terreate::Result<T>` instead of throwing ([
 | VulkanMemoryAllocator | For Graphics |
 
 The repository ships a pinned [Nix](https://nixos.org/) development shell with all of this:
-`nix develop`. Without Nix, see [building without Nix](development/non-nix-build.md): every dependency
+`nix develop`; for your own project, a flake that reuses it is the recommended setup
+([below](#recommended-a-flake-and-direnv-for-your-project)). Without Nix, see
+[building without Nix](development/non-nix-build.md): every dependency
 with its minimum version and where to get it (Debian 13 package names, and a helper script for the two
 that Debian lacks), and what is promised there.
 
@@ -97,8 +99,64 @@ it with `--query-driver` naming that compiler, for example `--query-driver="$(co
 `Terreate::<Component>`. An Adapter is in the package only if the library was built with it, and several
 (Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
 project is configured, so it must be installed there too; Platform needs GLFW the same way
-([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
+([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version
+(`0.3.x`). Pick only the components you use: a program that links
 `Terreate::Core` does not receive the Vulkan dependency.
+
+### Recommended: a flake and direnv for your project
+
+With Nix, give your project a `flake.nix` and an `.envrc` instead of entering Terreate's shell by hand.
+The flake below reuses Terreate's own development shell at the release you pin, so your project gets the
+same compiler, Vulkan, GLFW, VulkanMemoryAllocator and Adapter backends as the library, and
+[direnv](https://direnv.net/) enters it whenever you `cd` into the project. Terreate is not a Nix package
+yet, so you still build and install it as above; check out the same release you pin here
+(`git clone --branch v0.3.0-rc.1 https://github.com/upiscium/Terreate.git`), so that the library and the shell
+match.
+
+It needs Nix with the `nix-command` and `flakes` features enabled (as `nix develop` above does), and
+direnv 2.30 or newer (or nix-direnv) with its hook in your shell.
+
+Save these two files in your project directory (`app`, next to `CMakeLists.txt` and `main.cpp`):
+
+```nix
+# flake.nix
+{
+  description = "My application on Terreate";
+
+  # Pin Terreate to the release you build against.
+  inputs.terreate.url = "github:upiscium/Terreate/v0.3.0-rc.1";
+
+  outputs = { terreate, ... }: {
+    # Terreate's development shell, for every system it supports.
+    devShells = builtins.mapAttrs (system: shells: {
+      default = shells.default.overrideAttrs (old: {
+        # Add your own tools here.
+        nativeBuildInputs = old.nativeBuildInputs ++ [ ];
+      });
+    }) terreate.devShells;
+  };
+}
+```
+
+```sh
+# .envrc
+use flake
+```
+
+Then, in the project directory:
+
+```sh
+git init && git add flake.nix .envrc CMakeLists.txt main.cpp   # a flake sees only files known to git
+direnv allow                                                    # or, without direnv: nix develop
+git add flake.lock                                              # written by the first evaluation; commit it
+```
+
+The first time, Nix fetches Terreate and its dependencies. From then on, build in this shell with the
+configure, build and run commands above (run them again if you built before).
+
+For completion, set up `compile_commands.json` as described above. The shell does not contain clangd:
+install it yourself, and start your editor from the project directory in the direnv environment (or use
+your editor's direnv integration), so that clangd sees the same compiler and headers.
 
 ## 2. Your first program: bring Vulkan up, headless
 
