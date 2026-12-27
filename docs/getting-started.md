@@ -109,7 +109,7 @@ The flake below reuses Terreate's own development shell at the release you pin, 
 same compiler, Vulkan, GLFW, VulkanMemoryAllocator and Adapter backends as the library, and
 [direnv](https://direnv.net/) enters it whenever you `cd` into the project. Terreate is not a Nix package
 yet, so you still build and install it as above; check out the same release you pin here
-(`git clone --branch v0.3.0 https://github.com/upiscium/Terreate.git`), so that the library and the shell
+(`git clone --branch v0.3.0-rc.1 https://github.com/upiscium/Terreate.git`), so that the library and the shell
 match.
 
 It needs Nix with the `nix-command` and `flakes` features enabled (as `nix develop` above does), and
@@ -122,9 +122,8 @@ Save these two files in your project directory (`app`, next to `CMakeLists.txt` 
 {
   description = "My application on Terreate";
 
-  # Pin Terreate to the release you build against (the tag must exist: before v0.3.0 is
-  # released, use v0.3.0-rc.1).
-  inputs.terreate.url = "github:upiscium/Terreate/v0.3.0";
+  # Pin Terreate to the release you build against.
+  inputs.terreate.url = "github:upiscium/Terreate/v0.3.0-rc.1";
 
   outputs = { terreate, ... }: {
     # Terreate's development shell, for every system it supports.
