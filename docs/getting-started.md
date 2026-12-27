@@ -166,16 +166,18 @@ your editor's direnv integration), so that clangd sees the same compiler and hea
 Before a **minor** update (for example `0.3` to `0.4`), read the release's "Breaking changes" in the
 [changelog](https://github.com/upiscium/Terreate/blob/main/CHANGELOG.md): before 1.0 a minor version may
 change the public API, and the installed package is compatible only within one `MAJOR.MINOR`. A patch
-update (`0.3.0` to `0.3.1`) changes no API.
+update (`0.3.0` to `0.3.1`) only fixes bugs ([release policy](development/release.md)).
 
-In the `Terreate` directory, check out the new release (`vX.Y.Z` below), then build it and install it into
-an empty prefix, so that no header or library of the old release is left there. Build in the new
-checkout's own shell: leave the old `nix develop` shell and enter it again after the checkout.
+In the `Terreate` directory, check out the new release (`vX.Y.Z` below), then build it from a fresh build
+directory and install it into an empty prefix (the one of step 1), so that no cached setting, header or
+library of the old release is left. Build in the new checkout's own shell: leave the old `nix develop`
+shell and enter it again after the checkout.
 
 ```sh
 git fetch --tags origin
 git checkout vX.Y.Z
 nix develop                                   # the new release's shell
+rm -rf .build/default
 just project::configure
 just project::build
 rm -rf "$HOME/terreate-install"
@@ -185,6 +187,7 @@ cmake --install .build/default --prefix "$HOME/terreate-install"
 In your project:
 
 1. With the flake, change the tag in `inputs.terreate.url` to `vX.Y.Z` and run `nix flake update terreate`
+   (with Nix older than 2.19: `nix flake lock --update-input terreate`)
    (direnv loads the new shell on the next prompt; without direnv, enter `nix develop` again), so that your
    project gets the same dependencies as the library you just built. Commit `flake.nix` and `flake.lock`.
 2. For a minor update, change the version in `find_package(Terreate X.Y ...)` and adapt your code to the
@@ -217,16 +220,7 @@ other headless tests (the [test matrix](development/graphics-test-matrix.md) exp
 
 ## 3. Draw something
 
-Continue with the examples, in this order ([all of them](examples.md)). `just project::build` builds them
-(they need the Platform-Graphics Integration, which is on by default);
-start one from the `Terreate` directory with `.build/default/examples/<name>/terreate_example_<name>`, for
-example:
-
-```sh
-.build/default/examples/triangle/terreate_example_triangle
-```
-
-The windowed ones run until you close the window.
+Continue with the examples, in this order ([all of them](examples.md)):
 
 1. **Triangle** (`examples/triangle`): a window, a Swapchain and an application-owned frame loop that
    recreates the Swapchain on resize. Read the header comment first; it lists the native Vulkan calls
@@ -236,6 +230,16 @@ The windowed ones run until you close the window.
 3. **Text** (`examples/text`, needs the Asset-Graphics Integration): glyphs drawn from baked atlases with the
    glyph renderer, a distance field kept sharp at several sizes, and a line rebuilt every frame
    (see [Glyph quads](architecture/asset_graphics_glyph.md), "Drawing text with a baked atlas").
+
+`just project::build` builds the examples (they need the Platform-Graphics Integration, which is on by
+default). Start one from the `Terreate` directory with `.build/default/examples/<name>/terreate_example_<name>`,
+for example:
+
+```sh
+.build/default/examples/triangle/terreate_example_triangle
+```
+
+The windowed ones run until you close the window.
 
 ### Your first mesh on the GPU
 

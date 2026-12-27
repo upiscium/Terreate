@@ -245,8 +245,8 @@ stayed Latin. Whether an application under XWayland receives IME text was not
 checked, so it is not offered as a workaround.
 
 Preedit (the string being converted) does not arrive: GLFW 3.4 has no API for
-it. Whether the OS IME shows its own preedit in its own window is up to the OS
-and the IME; Terreate does not guarantee it, and the candidate window position
+it. Where an IME works at all (not on Wayland, above), whether it shows its own
+preedit in its own window is up to the OS and the IME; Terreate does not guarantee it, and the candidate window position
 cannot be set. In-app preedit is future work #600.
 
 `textInputCapabilities(PlatformBackend)` returns this as a value, with no
