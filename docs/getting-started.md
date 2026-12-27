@@ -99,7 +99,8 @@ it with `--query-driver` naming that compiler, for example `--query-driver="$(co
 `Terreate::<Component>`. An Adapter is in the package only if the library was built with it, and several
 (Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
 project is configured, so it must be installed there too; Platform needs GLFW the same way
-([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version (`0.3.x`). Pick only the components you use: a program that links
+([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version
+(`0.3.x`). Pick only the components you use: a program that links
 `Terreate::Core` does not receive the Vulkan dependency.
 
 ### Recommended: a flake and direnv for your project
