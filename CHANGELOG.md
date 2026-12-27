@@ -6,9 +6,9 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-28
 
-The date is set by the commit that tags `v0.3.0` (this section is final at `v0.3.0-rc.1`; later candidates add their fixes to it).
+This section was final at `v0.3.0-rc.1`; the release commit only sets the date and records the real-hardware verification (the report is on #621) in the known limits.
 Compared with `v0.2.0` this release adds the CPU-only Geometry, Rendering and Ui components, four Integrations
 (Asset-Rendering, Asset-Ui, Platform-Ui, Rendering-Graphics) and four Adapters (shaderc, FreeType, HarfBuzz, ICU), a text
 pipeline (fonts, glyph rasterization, distance fields, shaping, line breaking, bidirectional layout, caret mapping, glyph
@@ -135,9 +135,12 @@ for a user of `0.2.0`. They are kept because `0.3.0` is the first release that c
 - **Building without Nix** is promised only on Debian 13 with the pinned downloads; there the HarfBuzz and ICU Adapters are
   not built (the distribution's releases are too old), and FreeType and shaderc come from the distribution. The container
   check runs on a software Vulkan device (llvmpipe) only.
-- **Real-hardware verification is pending for `rc.1`**: the checks of [release verification](docs/development/release-verification.md)
-  have not been run on `v0.3.0-rc.1`; every failure will be fixed (a new candidate) or recorded here as a known limit.
-  The limits of `0.2.0` for other drivers (AMD, Apple, mobile GPUs, other NVIDIA and Mesa versions than those named) remain.
+- **Real-hardware verification recorded (#621)**: the owner ran the checks of [release verification](docs/development/release-verification.md)
+  on 2026-12-28, from a commit with the same code as `v0.3.0-rc.1`: windowed on an NVIDIA GeForce RTX 4070 Laptop GPU (driver
+  620.85.02) in a native Wayland window under Hyprland 0.57.0, and through the tests and the glyph and IBL measurements only, with
+  no window, on an Intel RPL-S (Mesa 26.2 and 26.3) and llvmpipe. The only problem found is IME text on Wayland (above). Other
+  drivers and devices (AMD, Apple, mobile GPUs, other NVIDIA and Mesa versions than those named) and other compositors are not
+  verified.
 - The limits of `0.1.0` and `0.2.0` otherwise remain (window-system coverage that is checked by hand: the hosted CI has no display,
   `platform.native_events` skipped on Wayland, native Vulkan calls in the examples).
 
