@@ -113,16 +113,26 @@ if(_terreate_wayland_text_input)
   set(_terreate_wayland_header
     "${_terreate_wayland_gen}/text-input-unstable-v3-client-protocol.h")
   set(_terreate_wayland_code "${_terreate_wayland_gen}/text-input-unstable-v3-protocol.c")
-  add_custom_command(
-    OUTPUT "${_terreate_wayland_header}" "${_terreate_wayland_code}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_terreate_wayland_gen}"
-    COMMAND "${TERREATE_WAYLAND_SCANNER}" client-header
-      "${_terreate_wayland_xml}" "${_terreate_wayland_header}"
-    COMMAND "${TERREATE_WAYLAND_SCANNER}" private-code
-      "${_terreate_wayland_xml}" "${_terreate_wayland_code}"
-    DEPENDS "${_terreate_wayland_xml}"
-    COMMENT "Generating the zwp_text_input_v3 client protocol"
-    VERBATIM)
+  # Generated at configure time, not build time: clang-tidy (`just project::lint`, the CI lint
+  # jobs) runs after configure without a build and must find the header.
+  file(MAKE_DIRECTORY "${_terreate_wayland_gen}")
+  foreach(_terreate_wayland_mode client-header private-code)
+    if(_terreate_wayland_mode STREQUAL "client-header")
+      set(_terreate_wayland_out "${_terreate_wayland_header}")
+    else()
+      set(_terreate_wayland_out "${_terreate_wayland_code}")
+    endif()
+    execute_process(
+      COMMAND "${TERREATE_WAYLAND_SCANNER}" ${_terreate_wayland_mode}
+        "${_terreate_wayland_xml}" "${_terreate_wayland_out}"
+      RESULT_VARIABLE _terreate_wayland_rc ERROR_VARIABLE _terreate_wayland_err)
+    if(NOT _terreate_wayland_rc EQUAL 0)
+      message(FATAL_ERROR
+        "wayland-scanner ${_terreate_wayland_mode} failed: ${_terreate_wayland_err}")
+    endif()
+  endforeach()
+  # Re-run the configure step (and so the generation) when the protocol XML changes.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_terreate_wayland_xml}")
   target_sources(terreate_platform PRIVATE
     src/wayland_text_input.cpp
     src/wayland_text_input.hpp
