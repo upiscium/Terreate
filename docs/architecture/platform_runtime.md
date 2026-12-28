@@ -273,6 +273,12 @@ that xkb derives from key presses, so text committed by an IME never arrives. Pl
   linked; the generated protocol symbols are renamed with a `terreate_` prefix and hidden. An installed Terreate
   needs only the `dl` library.
 
+Checked by the owner on real hardware (Hyprland 0.57.0, a native Wayland window, `terreate_example_text --ui
+--require-validation`, 2026-12-28): directly typed `abc`, IME-committed `あ` and `日本語`, and `あ` after switching to another
+window and back each arrived as one `CharacterInput` per character, and the run exited 0. Text still being composed when
+the window loses the focus does not arrive: preedit is not delivered, so it is dropped (#600). Not verified on GNOME, KDE
+or other compositors.
+
 XWayland is not claimed: a Runtime on the `x11` backend is unchanged.
 
 `textInputCapabilities(PlatformBackend)` returns this as a value, with no
