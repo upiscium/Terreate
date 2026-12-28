@@ -233,19 +233,18 @@ Path: `CharacterInput` (Platform) -> `toUiInput` (Platform-Ui Integration) ->
 The application owns the state of a text field: the string, the caret and the
 selection. Terreate delivers committed characters only.
 
-**On Wayland, text committed through an IME does not arrive.** GLFW 3.4's
+**On Wayland, GLFW 3.4 alone delivers no text committed through an IME.** Its
 Wayland backend implements no text-input protocol (`zwp_text_input_v3`): it
 turns key presses into characters with the keyboard layout (xkbcommon, with its
 compose sequences) and nothing else, while only its X11 backend talks to an
-input method (XIM). So on Wayland only the characters typed directly arrive as
-`CharacterInput`; an IME cannot be used to enter, for example, Japanese. This
-was seen on real hardware (Hyprland, a native Wayland window,
-`terreate_example_text --ui`): the IME could not be switched on and the input
-stayed Latin. Whether an application under XWayland receives IME text was not
-checked, so it is not offered as a workaround.
+input method (XIM). In v0.3.0 this was a known limit, seen on real hardware
+(Hyprland, a native Wayland window, `terreate_example_text --ui`): the IME could
+not be switched on and the input stayed Latin. Platform now speaks the protocol
+itself; see "Wayland: committed text of an IME" below. Whether an application
+under XWayland receives IME text was not checked.
 
 Preedit (the string being converted) does not arrive: GLFW 3.4 has no API for
-it. Where an IME works at all (not on Wayland, above), whether it shows its own
+it. Where an IME works at all, whether it shows its own
 preedit in its own window is up to the OS and the IME; Terreate does not guarantee it, and the candidate window position
 cannot be set. In-app preedit is future work #600.
 
@@ -282,8 +281,9 @@ Runtime or window: `x11`, `wayland`, `win32` and `cocoa` give
 `null` gives all `false`, and `automatic` is an `invalid_argument` error.
 `Runtime::textInputCapabilities()` calls it with `backend()`. An application
 reads it at startup to decide whether to show preedit UI. For `wayland`,
-`committed_text = true` means the directly typed characters only: the value
-does not say whether IME text arrives, and on Wayland it does not (above).
+`committed_text = true` does not say whether IME text arrives: that needs the
+compositor to offer `zwp_text_input_v3` and the build to include the glue
+(below).
 
 ## Tests
 
