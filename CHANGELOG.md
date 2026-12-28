@@ -6,7 +6,7 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
-## [0.3.1] - Unreleased
+## [0.3.1] - 2026-12-28
 
 A patch release of `0.3`: one bug fix, no API change. The installed package stays compatible within `0.3.x`
 (`find_package(Terreate 0.3 ...)`). Building it on Linux now also needs `wayland-scanner`, the `wayland-client` headers and
