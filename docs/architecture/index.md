@@ -114,8 +114,9 @@ The API reference is generated from the `include/` trees only.
   requirements.
 - Documentation tooling (Doxygen, Sphinx) is never a dependency of the package.
 
-`TERREATE_BUILD_*` also names the non-component switches `TERREATE_BUILD_EXAMPLES` and
-`TERREATE_BUILD_DOCS`.
+`TERREATE_BUILD_*` also names the non-component switches `TERREATE_BUILD_TESTS`, `TERREATE_BUILD_EXAMPLES` and
+`TERREATE_BUILD_DOCS`. The tests and the examples are built only when Terreate is the top-level project
+(on by default there, off when it is added as a subdirectory); the examples need the tests.
 
 ## Component contracts
 

@@ -17,11 +17,20 @@ from the developer's own toolchain.
 | `just project::check` | The gate: format, lint, build, all tests (includes the documentation tests) |
 | `just project::check-fast` | The development loop, **partial by design and not the gate**: format, clang-tidy on the changed `.cpp` files only, build, and the tests without the `heavy` label (all tests when the change touches a CMake file, the flake or a public header). Compared against `FAST_BASE` (default `origin/main`) |
 
+## Nix packages
+
+The flake's `packages.default` and `packages.full` are the installed CMake package for consumer flakes
+([Getting started](../getting-started.md#a-a-nix-flake-input)); `nix build .#default` and `nix build .#full`
+build them. They configure with `TERREATE_BUILD_TESTS=OFF` (no tests, no examples, no documentation) and set
+every Adapter switch explicitly: `default` has the Adapters whose backend is compiled in (stb_image, cgltf,
+Basis Universal), `full` all of them, with the backends the consumer needs again propagated. They are not
+part of the gate.
+
 ## Compiler cache
 
 The dev shell provides `ccache` and exports `CMAKE_CXX_COMPILER_LAUNCHER=ccache`, which CMake
 reads on every configure, so the preset and the configures started by the CMake-driven tests
-(`cmake.component_matrix`, `cmake.package_smoke`) compile through one cache. A warm cache
+(`cmake.component_matrix`, `cmake.package_smoke`, `cmake.fetchcontent_consumer`) compile through one cache. A warm cache
 turns a full rebuild into seconds and the test phase from several minutes into about two.
 The cache is capped at 5 GB (`CCACHE_MAXSIZE`) and lives in ccache's default directory
 (`CCACHE_DIR` overrides it, for example to a per-clone directory when clones must not share

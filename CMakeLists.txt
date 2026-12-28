@@ -995,13 +995,25 @@ endif()
 option(TERREATE_BUILD_ADAPTER_ASSET_ICU
   "Build the optional Terreate ICU Adapter (UAX #14 line break opportunities for Asset's text layout contract)"
   ${_terreate_adapter_asset_icu_default})
+# The tests (and the CTests of the examples) are built only when Terreate is the top-level
+# project: on by default there, so the gate compiles them, and off by default when Terreate is
+# added as a subdirectory (add_subdirectory, FetchContent), where they are never built. A
+# top-level build that only installs the package (the flake's packages) turns them off.
+option(TERREATE_BUILD_TESTS
+  "Build the Terreate tests (top-level project only)" ${PROJECT_IS_TOP_LEVEL})
 # The examples use the Integration and follow its actual setting by default (so
 # the gate compiles them, and turning the Integration off turns them off); they
-# are not installed. Asking for them without the
-# Integration is a configure error below.
+# are not installed. They are registered as CTests, so they also follow
+# TERREATE_BUILD_TESTS. Asking for them without the Integration or without the
+# tests is a configure error below.
+if(TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS AND TERREATE_BUILD_TESTS)
+  set(_terreate_examples_default ON)
+else()
+  set(_terreate_examples_default OFF)
+endif()
 option(TERREATE_BUILD_EXAMPLES
-  "Build the Terreate examples (needs the Platform-Graphics Integration)"
-  ${TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS})
+  "Build the Terreate examples (needs the Platform-Graphics Integration and TERREATE_BUILD_TESTS)"
+  ${_terreate_examples_default})
 
 # API reference generation (#360): documentation tooling only, never installed or
 # exported, so no package consumer receives a docs dependency. Off by default; the
@@ -1399,6 +1411,11 @@ if(TERREATE_BUILD_EXAMPLES AND NOT TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS)
     "TERREATE_BUILD_EXAMPLES=ON requires "
     "TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS=ON; Terreate does not enable a "
     "component implicitly. Enable it, or set TERREATE_BUILD_EXAMPLES=OFF")
+endif()
+if(TERREATE_BUILD_EXAMPLES AND NOT TERREATE_BUILD_TESTS)
+  message(FATAL_ERROR
+    "TERREATE_BUILD_EXAMPLES=ON requires TERREATE_BUILD_TESTS=ON (the examples are "
+    "CTests of the top-level build). Enable it, or set TERREATE_BUILD_EXAMPLES=OFF")
 endif()
 
 if(TERREATE_BUILD_INTEGRATION_PLATFORM_GRAPHICS)
@@ -1942,7 +1959,7 @@ if(TERREATE_BUILD_ADAPTER_ASSET_ICU)
   add_subdirectory(adapters/asset-icu)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
+if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_TESTS AND TERREATE_BUILD_CORE)
   add_executable(terreate_app src/main.cpp)
   target_link_libraries(terreate_app PRIVATE Terreate::Core)
   terreate_configure_target(terreate_app)
@@ -4354,6 +4371,17 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
       -DTERREATE_CMAKE_GENERATOR=${CMAKE_GENERATOR}
       -DTERREATE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
       -P ${PROJECT_SOURCE_DIR}/tests/cmake/package_smoke.cmake)
+  # Terreate as a FetchContent subproject (Getting Started, way B): no tests or examples, the
+  # component targets link, and the getting-started program built against them runs.
+  add_test(
+    NAME cmake.fetchcontent_consumer
+    COMMAND ${CMAKE_COMMAND}
+      ${_terreate_cmake_test_input_args}
+      -DTERREATE_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+      -DTERREATE_FETCHCONTENT_BINARY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/fetchcontent-consumer
+      -DTERREATE_CMAKE_GENERATOR=${CMAKE_GENERATOR}
+      -DTERREATE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+      -P ${PROJECT_SOURCE_DIR}/tests/cmake/fetchcontent_consumer.cmake)
   add_test(
     NAME cmake.test_outcomes
     COMMAND ${CMAKE_COMMAND}
@@ -4382,9 +4410,12 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
   set_tests_properties(cmake.include_boundary_selftest PROPERTIES
     PASS_REGULAR_EXPRESSION "include_boundary selftest: negative-controls=PASS")
   # #285: the external-consumer checks print this marker as the script's last line.
-  # The two CMake-driven tests compile whole projects: `just project::check-fast` skips them
+  # The three CMake-driven tests compile whole projects: `just project::check-fast` skips them
   # unless the change touches the build or the package surface; `check` always runs them.
   set_tests_properties(cmake.component_matrix PROPERTIES LABELS heavy)
+  set_tests_properties(cmake.fetchcontent_consumer PROPERTIES
+    LABELS heavy
+    PASS_REGULAR_EXPRESSION "cmake\\.fetchcontent_consumer: subproject=PASS bootstrap=PASS")
   set_tests_properties(cmake.package_smoke PROPERTIES
     LABELS heavy
     PASS_REGULAR_EXPRESSION

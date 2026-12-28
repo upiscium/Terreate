@@ -29,17 +29,190 @@ Errors are values: functions return `terreate::Result<T>` instead of throwing ([
 | GLFW 3.4+ | Only for the Platform component and the windowed examples |
 | VulkanMemoryAllocator | For Graphics |
 
-The repository ships a pinned [Nix](https://nixos.org/) development shell with all of this:
-`nix develop`; for your own project, a flake that reuses it is the recommended setup
-([below](#recommended-a-flake-and-direnv-for-your-project)). Without Nix, see
+With [Nix](https://nixos.org/), Terreate's flake brings all of this but the driver (way A below; the
+repository's pinned development shell, `nix develop`, has it as well). Without Nix, see
 [building without Nix](development/non-nix-build.md): every dependency
 with its minimum version and where to get it (Debian 13 package names, and a helper script for the two
 that Debian lacks), and what is promised there.
 
-## 1. Get and build the library
+## 1. Get the library
 
-Clone a release, not the development branch: `main` can be ahead of the documentation you read and of the
-installed package your project expects. Use the same release as the [flake](#recommended-a-flake-and-direnv-for-your-project)
+There are three ways to use Terreate from your own CMake project:
+
+| Way | Clone and install Terreate? | Use it for |
+| --- | --- | --- |
+| [A. A Nix flake input](#a-a-nix-flake-input) | No | a project built with Nix |
+| [B. CMake FetchContent](#b-cmake-fetchcontent) | No | a project whose dependencies are installed (any distribution) |
+| [C. Clone, build and install a release](#c-clone-build-and-install-a-release) | Yes | a released version (`v0.3.x`), and working on Terreate itself |
+
+**A and B are not in a release yet.** The flake packages and the FetchContent support are on `main` and
+come with the next release; `v0.3.0` and `v0.3.1` have neither. Until that release, A and B
+follow `main`, which can be ahead of the documentation of a release: pin the commit you tested
+(`flake.lock` does it for A, a commit hash in `GIT_TAG` for B). To build against a release, use C.
+
+Each way builds the same program, `examples/getting_started/main.cpp`, which
+[section 2](#2-your-first-program-bring-vulkan-up-headless) explains. For A and B, save it as `main.cpp` in
+an empty project directory (from [the repository](https://github.com/upiscium/Terreate/blob/main/examples/getting_started/main.cpp));
+C copies it from the clone.
+
+`find_package(Terreate ...)` (A and C) takes the components you link. The list is `Core`, `Asset`, `Geometry`,
+`Rendering`, `Ui`, `Graphics`, `Platform`, `IntegrationPlatformGraphics`, `IntegrationAssetGraphics`,
+`IntegrationAssetRendering`, `IntegrationAssetUi`, `IntegrationPlatformUi`,
+`IntegrationRenderingGraphics`, `AdapterAssetImageStb`, `AdapterAssetGltfCgltf`, `AdapterAssetDraco`,
+`AdapterAssetMeshopt`, `AdapterAssetBasisu`, `AdapterAssetFreetype`, `AdapterAssetHarfbuzz`,
+`AdapterAssetIcu`, `AdapterGraphicsShaderc` and `AdapterGraphicsSpirvReflect`, and each one is linked as
+`Terreate::<Component>` (with B as well). An Adapter is in the package only if the library was built with it, and several
+(Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
+project is configured, so it must be installed there too; Platform needs GLFW the same way
+([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version
+(`0.3.x`). Pick only the components you use: a program that links
+`Terreate::Core` does not receive the Vulkan dependency.
+
+### A. A Nix flake input
+
+Your project's flake takes Terreate as an input and puts its package in the development shell:
+`find_package(Terreate)` finds the installed package in the Nix store, and the shell has what it needs again
+(Vulkan, VulkanMemoryAllocator, GLFW, and the backends of the Adapters in the package). It needs Nix with the
+`nix-command` and `flakes` features enabled and, for the `.envrc`, [direnv](https://direnv.net/) 2.30 or newer
+(or nix-direnv) with its hook in your shell.
+
+Save these files in the project directory, next to `main.cpp`:
+
+```nix
+# flake.nix
+{
+  description = "My application on Terreate";
+
+  # main until the next release (see the note above); flake.lock pins the commit.
+  inputs.terreate.url = "github:upiscium/Terreate";
+
+  outputs = { terreate, ... }:
+    let
+      # The nixpkgs Terreate is built with, so the shell has the same compiler and libraries.
+      nixpkgs = terreate.inputs.nixpkgs;
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forEachSystem = f: nixpkgs.lib.genAttrs systems
+        (system: f nixpkgs.legacyPackages.${system} terreate.packages.${system});
+    in {
+      devShells = forEachSystem (pkgs: terreatePackages: {
+        default = pkgs.mkShell {
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];   # add your own tools here
+          buildInputs = [ terreatePackages.default ];      # or terreatePackages.full
+        };
+      });
+    };
+}
+```
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.28)
+project(app CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)   # no C++ modules; keeps compile_commands.json readable by clangd
+
+find_package(Terreate 0.3 REQUIRED COMPONENTS Graphics)
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE Terreate::Graphics)
+```
+
+```sh
+# .envrc
+use flake
+```
+
+Then, in the project directory:
+
+```sh
+git init && git add flake.nix .envrc CMakeLists.txt main.cpp   # a flake sees only files known to git
+direnv allow                                                    # or, without direnv: nix develop
+git add flake.lock                                              # written by the first evaluation; commit it
+cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build
+./build/app
+```
+
+The first time, Nix fetches Terreate and builds it (a few minutes). The program prints
+`example.getting_started: bootstrap=PASS` and the name of the device it chose. The Vulkan driver is not part
+of the package: on NixOS the system's driver (`hardware.graphics.enable`) is used. To use Mesa's software
+driver (lavapipe) instead, point the loader at it in the shell (in `mkShell`):
+
+```nix
+          shellHook = ''
+            export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json
+          '';
+```
+
+Terreate's flake has two packages. Both hold every Module and Integration; they differ in the Adapters:
+
+| Package | Adapters | What it adds to your project |
+| --- | --- | --- |
+| `default` | stb_image, cgltf, Basis Universal: their backend is compiled into the Adapter | Vulkan (headers and loader), VulkanMemoryAllocator, GLFW |
+| `full` | all of them: also Draco, meshoptimizer, SPIR-V reflection, shaderc, FreeType, HarfBuzz and ICU | also those backends, which your project's configure and link need again (shaderc, FreeType, HarfBuzz and ICU are shared libraries your program loads), and a Draco 1.5.9 that Nix builds from source (nixpkgs has an older one) |
+
+Asking `find_package` for an Adapter that the package was built without fails with a message that names it;
+use `full` then. A project uses one of the two: each is a complete Terreate package, and they cannot be
+combined.
+
+To update, run `nix flake update terreate` (with Nix older than 2.19: `nix flake lock --update-input terreate`),
+build your project from scratch (`rm -rf build`), so that nothing compiled against the old headers is kept,
+and commit `flake.lock`. For completion, set up `compile_commands.json` as described in
+[C](#c-clone-build-and-install-a-release).
+
+### B. CMake FetchContent
+
+CMake fetches the Terreate source when your project is configured and builds the components you link as part
+of your project. The [dependencies](#what-you-need) must be installed where your project is configured. The
+Vulkan-Hpp headers come from your project's Vulkan package (`find_package(Vulkan)`), unless the environment
+variable `VULKAN_HEADERS_INCLUDE` or the cache variable `TERREATE_VULKAN_HEADERS_INCLUDE_DIR` names a
+directory.
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.28)
+project(app CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)   # no C++ modules; keeps compile_commands.json readable by clangd
+
+include(FetchContent)
+FetchContent_Declare(terreate
+  GIT_REPOSITORY https://github.com/upiscium/Terreate.git
+  GIT_TAG        <commit>     # a full commit hash of main until the next release (see the note above)
+  EXCLUDE_FROM_ALL)           # build only the Terreate targets you link
+FetchContent_MakeAvailable(terreate)
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE Terreate::Graphics)
+```
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build
+./build/app
+```
+
+As a subproject, Terreate builds no tests, no examples and no documentation, and it does not impose its own
+compiler check (GCC is still the only verified compiler). The targets have the same `Terreate::<Component>`
+names as in the installed package, and the `TERREATE_BUILD_*` options select the components: set them before
+`FetchContent_MakeAvailable`, for example `set(TERREATE_BUILD_ADAPTER_ASSET_ICU OFF CACHE BOOL "")`. An
+Adapter is on when its backend is found, and the configure output names the backend it found (for example
+`-- ICU: ...`); with `EXCLUDE_FROM_ALL` an Adapter you do not link is not compiled.
+
+Platform's Wayland IME support (`TERREATE_PLATFORM_WAYLAND_TEXT_INPUT`, `AUTO` by default) needs
+`wayland-scanner`, the `wayland-client` headers and wayland-protocols (through `pkg-config`) when your project
+is configured. Without them it is off, and the configure output says what was not found in one line
+(`-- Terreate Platform: Wayland IME committed text is off; not found: ...`): text typed directly still
+arrives, text committed by an IME does not. Set it to `ON` to make a missing piece a configure error.
+
+To update, change `GIT_TAG` and build your project from scratch (`rm -rf build`).
+
+### C. Clone, build and install a release
+
+This is the way for a released version, and for working on Terreate itself. Clone a release, not the
+development branch: `main` can be ahead of the documentation you read and of the installed package your
+project expects. Use the same release as the [flake](#recommended-a-flake-and-direnv-for-your-project)
 below:
 
 ```sh
@@ -94,27 +267,14 @@ editor using clangd reads for completion (link or copy it to the project root, o
 The commands in it are GCC's; if clangd cannot find the standard library headers (common under Nix), start
 it with `--query-driver` naming that compiler, for example `--query-driver="$(command -v g++)"`.
 
-`find_package(Terreate ...)` takes the components you link. The list is `Core`, `Asset`, `Geometry`,
-`Rendering`, `Ui`, `Graphics`, `Platform`, `IntegrationPlatformGraphics`, `IntegrationAssetGraphics`,
-`IntegrationAssetRendering`, `IntegrationAssetUi`, `IntegrationPlatformUi`,
-`IntegrationRenderingGraphics`, `AdapterAssetImageStb`, `AdapterAssetGltfCgltf`, `AdapterAssetDraco`,
-`AdapterAssetMeshopt`, `AdapterAssetBasisu`, `AdapterAssetFreetype`, `AdapterAssetHarfbuzz`,
-`AdapterAssetIcu`, `AdapterGraphicsShaderc` and `AdapterGraphicsSpirvReflect`, and each one is linked as
-`Terreate::<Component>`. An Adapter is in the package only if the library was built with it, and several
-(Draco, meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU) look for their backend library again when your
-project is configured, so it must be installed there too; Platform needs GLFW the same way
-([building without Nix](development/non-nix-build.md) lists them). The package is compatible within the same `MAJOR.MINOR` version
-(`0.3.x`). Pick only the components you use: a program that links
-`Terreate::Core` does not receive the Vulkan dependency.
-
-### Recommended: a flake and direnv for your project
+#### Recommended: a flake and direnv for your project
 
 With Nix, give your project a `flake.nix` and an `.envrc` instead of entering Terreate's shell by hand.
 The flake below reuses Terreate's own development shell at the release you pin, so your project gets the
 same compiler, Vulkan, GLFW, VulkanMemoryAllocator and Adapter backends as the library, and
-[direnv](https://direnv.net/) enters it whenever you `cd` into the project. Terreate is not a Nix package
-yet, so you still build and install it as above, from the release you pin here (the `--branch` of the
-clone), so that the library and the shell match.
+[direnv](https://direnv.net/) enters it whenever you `cd` into the project. A release up to `v0.3.1` has no
+Nix package (that is [A](#a-a-nix-flake-input), from the next release), so you still build and install it as above,
+from the release you pin here (the `--branch` of the clone), so that the library and the shell match.
 
 It needs Nix with the `nix-command` and `flakes` features enabled (as `nix develop` above does), and
 direnv 2.30 or newer (or nix-direnv) with its hook in your shell.
@@ -161,7 +321,7 @@ For completion, set up `compile_commands.json` as described above. The shell doe
 install it yourself, and start your editor from the project directory in the direnv environment (or use
 your editor's direnv integration), so that clangd sees the same compiler and headers.
 
-### Updating to a newer release
+#### Updating to a newer release
 
 Before a **minor** update (for example `0.3` to `0.4`), read the release's "Breaking changes" in the
 [changelog](https://github.com/upiscium/Terreate/blob/main/CHANGELOG.md): before 1.0 a minor version may

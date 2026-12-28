@@ -6,6 +6,25 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
+### Added
+
+- Using Terreate without cloning or installing it. The flake has `packages.default` (every Module and Integration,
+  and the stb_image, cgltf and Basis Universal Adapters, whose backend is compiled in) and `packages.full` (also the
+  Draco, meshoptimizer, SPIR-V reflection, shaderc, FreeType, HarfBuzz and ICU Adapters, with their backends
+  propagated): a consumer flake adds Terreate as an input and `find_package(Terreate 0.3 COMPONENTS ...)` finds the
+  package. CMake `FetchContent` (or `add_subdirectory`) builds the linked `Terreate::<Component>` targets as part of
+  the consumer's project, without tests, examples or documentation. The new option `TERREATE_BUILD_TESTS` (on by
+  default for a top-level build, off as a subproject) turns the tests and examples off; the examples need it. Getting
+  Started lists these ways first and keeps the clone, build and install of a release for `v0.3.x` and for working
+  on Terreate.
+
+### Changed
+
+- `TERREATE_BUILD_EXAMPLES` is on by default only when the Platform-Graphics Integration and `TERREATE_BUILD_TESTS` are
+  both on (before: when the Integration was on), and `TERREATE_BUILD_EXAMPLES=ON` with `TERREATE_BUILD_TESTS=OFF` is a
+  configure error: the examples are CTests of the top-level build. A top-level build that keeps the defaults builds
+  the same tests and examples as before.
+
 ## [0.3.1] - 2026-12-28
 
 A patch release of `0.3`: one bug fix, no API change. The installed package stays compatible within `0.3.x`

@@ -10,7 +10,7 @@ This page records how Terreate's Graphics tests are classified, what each class 
 | Headless GPU | a Vulkan 1.3 device (the dev shell's Mesa software device is enough) and the validation layer | `graphics.*` without a window | `graphics.buffer_roundtrip`, `graphics.headless_triangle`, `graphics.synchronization` |
 | Window / presentation | a display (X11 or Wayland) and a Vulkan device that can present to it | tests that print `…=SKIP` without a display | `platform.native_events`, `platform.native_window`, `integration.native_platform_graphics`, `integration.two_window_swapchain` |
 | Example | as the window class | scripted run of an example | `example.triangle`, `example.textured_quad`, `example.text` |
-| Package and CMake | CMake, a temporary install prefix | `cmake.*` | `cmake.component_matrix`, `cmake.package_smoke` |
+| Package and CMake | CMake, a temporary install prefix | `cmake.*` | `cmake.component_matrix`, `cmake.package_smoke`, `cmake.fetchcontent_consumer` |
 
 Notes:
 
