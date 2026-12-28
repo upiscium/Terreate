@@ -6,6 +6,12 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
+## [0.3.1] - Unreleased
+
+A patch release of `0.3`: one bug fix, no API change. The installed package stays compatible within `0.3.x`
+(`find_package(Terreate 0.3 ...)`). Building it on Linux now also needs `wayland-scanner`, the `wayland-client` headers and
+wayland-protocols for the fix below (without them the default `AUTO` builds without it).
+
 ### Fixed
 
 - Platform on Wayland: text committed by an IME now arrives as `CharacterInput` events of the focused window. GLFW 3.4's Wayland
