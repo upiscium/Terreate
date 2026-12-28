@@ -43,7 +43,7 @@ installed package your project expects. Use the same release as the [flake](#rec
 below:
 
 ```sh
-git clone --branch v0.3.0-rc.1 https://github.com/upiscium/Terreate.git
+git clone --branch v0.3.0 https://github.com/upiscium/Terreate.git
 cd Terreate
 nix develop                                   # or: have the dependencies installed
 just project::configure
@@ -127,7 +127,7 @@ Save these two files in your project directory (`app`, next to `CMakeLists.txt` 
   description = "My application on Terreate";
 
   # Pin Terreate to the release you build against.
-  inputs.terreate.url = "github:upiscium/Terreate/v0.3.0-rc.1";
+  inputs.terreate.url = "github:upiscium/Terreate/v0.3.0";
 
   outputs = { terreate, ... }: {
     # Terreate's development shell, for every system it supports.
