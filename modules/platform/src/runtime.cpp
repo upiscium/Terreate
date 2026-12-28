@@ -329,6 +329,12 @@ auto createRuntime(const RuntimeDescription &description, terreate::DiagnosticSi
     return failure(std::move(error));
   }
   impl->backend = fromGlfw(glfwGetPlatform());
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+  // Inactive without the compositor's zwp_text_input_manager_v3 (or libwayland-client);
+  // input then works as without it, and no error is reported.
+  if (impl->backend == PlatformBackend::wayland)
+    impl->wayland_text_input = WaylandTextInput::create(impl.get());
+#endif
   slot.keep = true;
   return Runtime{std::move(impl)};
 }
@@ -355,6 +361,9 @@ Runtime::~Runtime() {
   }
   if (const auto hook = detail::before_terminate_hook; hook != nullptr)
     hook();
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+  implementation_->wayland_text_input.reset();
+#endif
   glfwTerminate();
   runtime_alive.store(false, std::memory_order_release);
 }

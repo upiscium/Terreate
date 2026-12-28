@@ -2,13 +2,19 @@
 #define TERREATE_PLATFORM_RUNTIME_IMPL_HPP
 
 #include <cstddef>
+#include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <terreate/core/diagnostics.hpp>
 #include <terreate/core/result.hpp>
 #include <terreate/platform/events.hpp>
 #include <terreate/platform/runtime.hpp>
+
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+#include "wayland_text_input.hpp"
+#endif
 
 namespace terreate::platform {
 
@@ -26,6 +32,13 @@ struct Runtime::Impl {
   // Events stored by the window callbacks since the last poll or wait (#348).
   std::vector<WindowEvent> pending_events{};
   std::size_t dropped_events = 0;
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+  // IME committed text on a Wayland Runtime (null when inactive), and the
+  // wl_surface of every live Window so its events find the Window.
+  // Destroyed before glfwTerminate.
+  std::unique_ptr<WaylandTextInput> wayland_text_input{};
+  std::vector<std::pair<void *, WindowId>> wayland_surfaces{};
+#endif
 };
 
 namespace detail {

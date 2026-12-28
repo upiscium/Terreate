@@ -35,6 +35,7 @@ something else on the system.
 | CMake | everything | 3.28 | n/a | `cmake` (3.31.6) | The Nix shell has 4.3.4 |
 | Ninja | the preset and the verified commands | any recent | `-G Ninja` | `ninja-build` (1.12.1) | Other generators are not verified |
 | GLFW | Platform, the windowed examples | 3.4 | `find_package(glfw3 3.4 CONFIG)`; `glfw3_DIR` or `CMAKE_PREFIX_PATH` for a private prefix | `libglfw3-dev` (3.4) | Pulls in the X11 and Wayland development packages itself. The Nix shell has 3.4 |
+| wayland-scanner, the wayland-client headers, wayland-protocols | Platform (optional, build time only) | any with `unstable/text-input/text-input-unstable-v3.xml` | `pkg-config` (`wayland-client`, `wayland-protocols`) and `wayland-scanner` on `PATH`; `TERREATE_PLATFORM_WAYLAND_TEXT_INPUT=AUTO|ON|OFF` | `libwayland-dev`, `wayland-protocols` | Builds the Wayland IME committed-text path. AUTO (the default) turns it off with a status message when one is missing, `ON` makes that a configure error. Nothing is linked: libwayland-client is loaded with `dlopen` at run time, so an installed Terreate needs only the `dl` library. The Nix shell has all three |
 | Vulkan loader and C headers | Graphics | Vulkan 1.3 | `find_package(Vulkan)` (provides `Vulkan::Vulkan`) | `libvulkan-dev` (1.4.309) | Debian's `libvulkan-dev` also ships `vulkan.hpp`, but see the next row |
 | Vulkan-Hpp (`vulkan/vulkan.hpp`, `vulkan/vulkan_raii.hpp`) | Graphics | **Vulkan-Headers 1.4.321** (needs `vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR`) | **Explicit only**: cache variable `TERREATE_VULKAN_HEADERS_INCLUDE_DIR`, else environment variable `VULKAN_HEADERS_INCLUDE`; never searched | **Too old**: `libvulkan-dev` is 1.4.309 | Use `tools/fetch-deps.sh vulkan-headers` (pinned to v1.4.350, the version of the Nix shell). The directory that contains `vulkan/` and `vk_video/`, for example `<dir>/include`. The loader may be older than the headers |
 | VulkanMemoryAllocator | Graphics | 3.2.1 verified (the Nix shell has 3.3.0); an older minimum is not determined | `find_package(VulkanMemoryAllocator CONFIG)` (provides `GPUOpen::VulkanMemoryAllocator`) | `libvulkan-memory-allocator-dev` (3.2.1) | |
@@ -77,7 +78,7 @@ or `VULKAN_HEADERS_INCLUDE`: a consumer needs a Vulkan package that provides suc
 # Debian 13's meshoptimizer package is 0.22, which cannot decode vertex format version 1, so do not install it).
 apt-get install --no-install-recommends \
   build-essential cmake ninja-build pkg-config git ca-certificates curl \
-  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools \
+  libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libwayland-dev wayland-protocols \
   mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb xauth
 
 # cgltf, Vulkan-Headers 1.4.350, Draco 1.5.9, meshoptimizer 1.2, the Basis Universal 2.50 and SPIRV-Reflect source trees: explicit

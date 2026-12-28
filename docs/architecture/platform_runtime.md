@@ -249,6 +249,33 @@ it. Where an IME works at all (not on Wayland, above), whether it shows its own
 preedit in its own window is up to the OS and the IME; Terreate does not guarantee it, and the candidate window position
 cannot be set. In-app preedit is future work #600.
 
+### Wayland: committed text of an IME
+
+GLFW 3.4 alone has no text-input protocol on Wayland: its Wayland backend delivers only the characters
+that xkb derives from key presses, so text committed by an IME never arrives. Platform therefore speaks
+`zwp_text_input_v3` (wayland-protocols) itself when the compositor offers it:
+
+- Only a Runtime whose effective backend is `wayland` does this. It binds `zwp_text_input_manager_v3` and the
+  first `wl_seat` once, creates one text-input object, and enables it while a Window of this Runtime has the
+  keyboard focus (it is disabled again on leave). The content type is set to none/normal; the application
+  cannot change it, and the candidate window position is not set.
+- The text the IME commits (`commit_string`, applied at `done`) arrives as one `CharacterInput` per code point
+  for the focused Window, in the batch of the `pollEvents` or `waitEvents` that dispatched it. Invalid UTF-8
+  becomes U+FFFD. The protocol objects live on GLFW's own event queue, so there is no extra thread and
+  everything runs on the Runtime thread. Preedit and surrounding text are ignored (#600).
+- When the compositor has no `zwp_text_input_manager_v3` or no `wl_seat`, or `libwayland-client.so.0` cannot be
+  loaded or is older than 1.19 (no `wl_proxy_marshal_flags`), the feature stays inactive and input works as before. No error is returned and no diagnostic is
+  emitted (the sink is for GLFW errors).
+  Requests this code sends (enable, disable, commit) are flushed by the next `pollEvents` or `waitEvents`.
+  Control characters (below U+0020, U+007F..U+009F) in committed text are dropped, as GLFW does for key input.
+- Build: the glue is compiled when `wayland-scanner`, the `wayland-client` headers and the wayland-protocols XML
+  are found (`TERREATE_PLATFORM_WAYLAND_TEXT_INPUT`: `AUTO` by default, `ON` makes a missing piece a configure
+  error, `OFF` compiles none of it). libwayland-client is loaded with `dlopen`, like GLFW does, and is not
+  linked; the generated protocol symbols are renamed with a `terreate_` prefix and hidden. An installed Terreate
+  needs only the `dl` library.
+
+XWayland is not claimed: a Runtime on the `x11` backend is unchanged.
+
 `textInputCapabilities(PlatformBackend)` returns this as a value, with no
 Runtime or window: `x11`, `wayland`, `win32` and `cocoa` give
 `{committed_text = true, preedit = false, candidate_window_position = false}`,

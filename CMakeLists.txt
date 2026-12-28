@@ -3281,6 +3281,15 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_CORE)
     set_tests_properties(platform.text_input PROPERTIES
       PASS_REGULAR_EXPRESSION "platform\\.text_input: PASS"
       FAIL_REGULAR_EXPRESSION "platform\\.text_input: FAIL")
+    # Wayland committed-text path: the pure UTF-8 decoder (no Wayland, no display).
+    add_executable(terreate_platform_utf8_decode_tests tests/test_platform_utf8_decode.cpp)
+    target_include_directories(terreate_platform_utf8_decode_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/modules/platform/src")
+    terreate_configure_target(terreate_platform_utf8_decode_tests)
+    add_test(NAME platform.utf8_decode COMMAND terreate_platform_utf8_decode_tests)
+    set_tests_properties(platform.utf8_decode PROPERTIES
+      PASS_REGULAR_EXPRESSION "platform\\.utf8_decode: PASS"
+      FAIL_REGULAR_EXPRESSION "platform\\.utf8_decode: FAIL")
     add_test(NAME platform.native_window COMMAND terreate_platform_runtime_tests native)
     set_tests_properties(platform.native_window PROPERTIES
       PASS_REGULAR_EXPRESSION "platform\\.native_window: native-window=PASS"
