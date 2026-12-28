@@ -57,8 +57,11 @@ enum class PlatformBackend : std::uint8_t {
 };
 
 /// What a backend delivers for text input (#601, #298 part 1). GLFW 3.4 has no
-/// preedit API, so every real backend reports committed text only. See
-/// "Text input" in docs/architecture/platform_runtime.md.
+/// preedit API, so every real backend reports committed text only. On Wayland,
+/// GLFW 3.4 alone has no text-input protocol, so Platform uses
+/// zwp_text_input_v3 itself when the compositor offers it; without it only
+/// directly typed characters arrive. See "Text input" in
+/// docs/architecture/platform_runtime.md.
 struct TextInputCapabilities {
   /// Committed characters arrive as `CharacterInput`.
   bool committed_text = false;

@@ -233,21 +233,53 @@ Path: `CharacterInput` (Platform) -> `toUiInput` (Platform-Ui Integration) ->
 The application owns the state of a text field: the string, the caret and the
 selection. Terreate delivers committed characters only.
 
-**On Wayland, text committed through an IME does not arrive.** GLFW 3.4's
+**On Wayland, GLFW 3.4 alone delivers no text committed through an IME.** Its
 Wayland backend implements no text-input protocol (`zwp_text_input_v3`): it
 turns key presses into characters with the keyboard layout (xkbcommon, with its
 compose sequences) and nothing else, while only its X11 backend talks to an
-input method (XIM). So on Wayland only the characters typed directly arrive as
-`CharacterInput`; an IME cannot be used to enter, for example, Japanese. This
-was seen on real hardware (Hyprland, a native Wayland window,
-`terreate_example_text --ui`): the IME could not be switched on and the input
-stayed Latin. Whether an application under XWayland receives IME text was not
-checked, so it is not offered as a workaround.
+input method (XIM). In v0.3.0 this was a known limit, seen on real hardware
+(Hyprland, a native Wayland window, `terreate_example_text --ui`): the IME could
+not be switched on and the input stayed Latin. Platform now speaks the protocol
+itself; see "Wayland: committed text of an IME" below. Whether an application
+under XWayland receives IME text was not checked.
 
 Preedit (the string being converted) does not arrive: GLFW 3.4 has no API for
-it. Where an IME works at all (not on Wayland, above), whether it shows its own
+it. Where an IME works at all, whether it shows its own
 preedit in its own window is up to the OS and the IME; Terreate does not guarantee it, and the candidate window position
 cannot be set. In-app preedit is future work #600.
+
+### Wayland: committed text of an IME
+
+GLFW 3.4 alone has no text-input protocol on Wayland: its Wayland backend delivers only the characters
+that xkb derives from key presses, so text committed by an IME never arrives. Platform therefore speaks
+`zwp_text_input_v3` (wayland-protocols) itself when the compositor offers it:
+
+- Only a Runtime whose effective backend is `wayland` does this. It binds `zwp_text_input_manager_v3` and the
+  first `wl_seat` once, creates one text-input object, and enables it while a Window of this Runtime has the
+  keyboard focus (it is disabled again on leave). The content type is set to none/normal; the application
+  cannot change it, and the candidate window position is not set.
+- The text the IME commits (`commit_string`, applied at `done`) arrives as one `CharacterInput` per code point
+  for the focused Window, in the batch of the `pollEvents` or `waitEvents` that dispatched it. Invalid UTF-8
+  becomes U+FFFD. The protocol objects live on GLFW's own event queue, so there is no extra thread and
+  everything runs on the Runtime thread. Preedit and surrounding text are ignored (#600).
+- When the compositor has no `zwp_text_input_manager_v3` or no `wl_seat`, or `libwayland-client.so.0` cannot be
+  loaded or is older than 1.19 (no `wl_proxy_marshal_flags`), the feature stays inactive and input works as before. No error is returned and no diagnostic is
+  emitted (the sink is for GLFW errors).
+  Requests this code sends (enable, disable, commit) are flushed by the next `pollEvents` or `waitEvents`.
+  Control characters (below U+0020, U+007F..U+009F) in committed text are dropped, as GLFW does for key input.
+- Build: the glue is compiled when `wayland-scanner`, the `wayland-client` headers and the wayland-protocols XML
+  are found (`TERREATE_PLATFORM_WAYLAND_TEXT_INPUT`: `AUTO` by default, `ON` makes a missing piece a configure
+  error, `OFF` compiles none of it). libwayland-client is loaded with `dlopen`, like GLFW does, and is not
+  linked; the generated protocol symbols are renamed with a `terreate_` prefix and hidden. An installed Terreate
+  needs only the `dl` library.
+
+Checked by the owner on real hardware (Hyprland 0.57.0, a native Wayland window, `terreate_example_text --ui
+--require-validation`, 2026-12-28): directly typed `abc`, IME-committed `あ` and `日本語`, and `あ` after switching to another
+window and back each arrived as one `CharacterInput` per character, and the run exited 0. Text still being composed when
+the window loses the focus does not arrive: preedit is not delivered, so it is dropped (#600). Not verified on GNOME, KDE
+or other compositors.
+
+XWayland is not claimed: a Runtime on the `x11` backend is unchanged.
 
 `textInputCapabilities(PlatformBackend)` returns this as a value, with no
 Runtime or window: `x11`, `wayland`, `win32` and `cocoa` give
@@ -255,8 +287,9 @@ Runtime or window: `x11`, `wayland`, `win32` and `cocoa` give
 `null` gives all `false`, and `automatic` is an `invalid_argument` error.
 `Runtime::textInputCapabilities()` calls it with `backend()`. An application
 reads it at startup to decide whether to show preedit UI. For `wayland`,
-`committed_text = true` means the directly typed characters only: the value
-does not say whether IME text arrives, and on Wayland it does not (above).
+`committed_text = true` does not say whether IME text arrives: that needs the
+compositor to offer `zwp_text_input_v3` and the build to include the glue
+(below).
 
 ## Tests
 

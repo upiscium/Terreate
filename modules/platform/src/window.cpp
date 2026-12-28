@@ -28,6 +28,14 @@ struct Window::Impl {
     if (window != nullptr) {
       // GLFW calls no callback for a destroyed window; clear the pointer too,
       // so nothing can reach this Impl afterwards.
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+      if (runtime->wayland_text_input != nullptr) {
+        const void *surface = detail::waylandSurface(window);
+        runtime->wayland_text_input->forgetSurface(surface);
+        std::erase_if(runtime->wayland_surfaces,
+                      [surface](const auto &entry) { return entry.first == surface; });
+      }
+#endif
       glfwSetWindowUserPointer(window, nullptr);
       glfwDestroyWindow(window);
       --runtime->live_windows;
@@ -216,6 +224,15 @@ auto createWindow(const Runtime &runtime, const WindowDescription &description)
   impl->runtime = runtime.implementation_.get();
   impl->id = WindowId{next_window_id.fetch_add(1, std::memory_order_relaxed)};
   ++impl->runtime->live_windows;
+#ifdef TERREATE_PLATFORM_WAYLAND_TEXT_INPUT
+  if (impl->runtime->wayland_text_input != nullptr) {
+    try {
+      impl->runtime->wayland_surfaces.emplace_back(detail::waylandSurface(window), impl->id);
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(terreate::Error{make_error_code(PlatformError::allocation_failed)});
+    }
+  }
+#endif
   registerCallbacks(window, impl.get());
 
   // The effective configuration is part of the result, so its reads are

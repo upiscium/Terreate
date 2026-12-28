@@ -15,6 +15,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Toolchain: GCC/g++, CMake, Ninja, ccache (optional), pkg-config.
 # Libraries: GLFW (+ its X11/Wayland development packages as dependencies),
+# libwayland-dev (wayland-scanner and the wayland-client headers) and wayland-protocols: build-time only, for
+# Platform's Wayland IME committed text (zwp_text_input_v3); libwayland-client itself is loaded with dlopen.
 # Vulkan headers incl. Vulkan-Hpp and the loader (libvulkan-dev), VulkanMemoryAllocator, stb,
 # Draco is NOT installed from Debian (libdraco-dev is 1.5.6, too old) but built by fetch-deps.sh.
 # meshoptimizer is not installed from Debian either (Debian 13 ships 0.22, which cannot decode
@@ -37,7 +39,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config ccache git ca-certificates curl \
-      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libshaderc-dev libfreetype-dev \
+      libglfw3-dev libvulkan-dev libvulkan-memory-allocator-dev libstb-dev spirv-tools libshaderc-dev libfreetype-dev libwayland-dev wayland-protocols \
       mesa-vulkan-drivers vulkan-validationlayers vulkan-tools \
       xvfb xauth \
  && rm -rf /var/lib/apt/lists/*

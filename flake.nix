@@ -203,6 +203,8 @@
             # GLFW/Vulkan window-system development headers and libraries.
             wayland
             wayland-protocols
+            # Build-time generator of the Platform Wayland text-input glue.
+            wayland-scanner
             libxkbcommon
             libX11
             libXcursor

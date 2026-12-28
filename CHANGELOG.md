@@ -6,6 +6,15 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
 
 ## [Unreleased]
 
+### Fixed
+
+- Platform on Wayland: text committed by an IME now arrives as `CharacterInput` events of the focused window. GLFW 3.4's Wayland
+  backend has no text-input protocol, so only characters typed directly reached the application. Platform now uses
+  `zwp_text_input_v3` itself when the compositor offers it (preedit is still not delivered, #600). It needs
+  `wayland-scanner`, the `wayland-client` headers and wayland-protocols at build time
+  (`TERREATE_PLATFORM_WAYLAND_TEXT_INPUT`, `AUTO` by default); libwayland-client is loaded with `dlopen`, not linked, and
+  the installed package needs only the `dl` library. It stays inactive (input as before, no error) without `zwp_text_input_manager_v3`, without a `wl_seat`, or with libwayland-client older than 1.19; its requests are flushed at the next `pollEvents`/`waitEvents`. Checked by the owner on real hardware (Hyprland 0.57.0, a native Wayland window, `terreate_example_text --ui --require-validation`, 2026-12-28): directly typed `abc`, IME-committed `あ` and `日本語`, and `あ` after switching to another window and back each arrived as one event per character; exit 0. Text still being composed when the focus leaves does not arrive (preedit is out of scope, #600). Not verified on GNOME, KDE or other compositors.
+
 ## [0.3.0] - 2026-12-28
 
 This section was final at `v0.3.0-rc.1`; the release commit only sets the date and records the real-hardware verification (the report is on #621) in the known limits.

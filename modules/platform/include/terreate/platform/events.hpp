@@ -102,8 +102,9 @@ struct Scrolled {
   double y = 0.0;
   bool operator==(const Scrolled &) const = default;
 };
-/// One Unicode code point of text input. Committed text only: preedit
-/// does not arrive (see "Text input" in docs/architecture/platform_runtime.md;
+/// One Unicode code point of text input. Committed text only (on Wayland the
+/// text an IME commits too, through zwp_text_input_v3 when the compositor
+/// offers it): preedit does not arrive (see "Text input" in docs/architecture/platform_runtime.md;
 /// in-app preedit is future work #600).
 struct CharacterInput {
   char32_t codepoint = 0;
