@@ -55,7 +55,7 @@ something else on the system.
 | X server (optional) | window tests | any | `DISPLAY` | `xvfb`, `xauth` (run under `xvfb-run`) | Without a display the window tests report SKIP |
 | `vulkaninfo` (optional) | diagnosis | any | `PATH` | `vulkan-tools` | |
 | ccache (optional) | speed | any | `CMAKE_CXX_COMPILER_LAUNCHER=ccache` | `ccache` | |
-| Doxygen, Sphinx with Furo, MyST-Parser and Breathe | documentation (`TERREATE_BUILD_DOCS=ON`) | Doxygen 1.9, Sphinx 8 | `find_program(doxygen)`, `find_program(sphinx-build)` | `doxygen`, `python3-sphinx`, `python3-myst-parser`, `python3-breathe`; Furo is **not packaged**, install it with `pip install furo` | Optional. Not exercised in the verification below |
+| Doxygen, Sphinx with Furo, MyST-Parser, Breathe and sphinx-copybutton | documentation (`TERREATE_BUILD_DOCS=ON`) | Doxygen 1.9, Sphinx 8 | `find_program(doxygen)`, `find_program(sphinx-build)` | `doxygen`, `python3-sphinx`, `python3-myst-parser`, `python3-breathe`, `python3-sphinx-copybutton`; Furo is **not packaged**, install it with `pip install furo` | Optional. Not exercised in the verification below |
 | `just`, `clang-format`, `clang-tidy` | the gate and its parts | the Nix shell's versions decide | `PATH` | `just`, `clang-format`, `clang-tidy` | Optional; only the gate needs them together |
 
 Not needed by the build: the shader tools of the Nix shell (Slang, glslang, spirv-cross; shaderc only as the library of `AdapterGraphicsShaderc`, above), `glm` and
