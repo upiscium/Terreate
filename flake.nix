@@ -57,7 +57,133 @@
             hash = "sha256-g0RnJ5kDj6YKpk2KqbUQKrwW6NDphcl4YMjT5xrXcE0=";
           };
         });
+        # Roots of the shaderc, FreeType, HarfBuzz and ICU installations: nixpkgs splits each into
+        # outputs, so the dev output (headers) and the output with the shared library are joined
+        # into one tree. The Adapters find them by files (see the devShell variables below).
+        shadercRoot = pkgs.symlinkJoin {
+          name = "shaderc-root";
+          paths = [ pkgs.shaderc.dev pkgs.shaderc.lib ];
+        };
+        freetypeRoot = pkgs.symlinkJoin {
+          name = "freetype-root";
+          paths = [ pkgs.freetype.dev pkgs.freetype ];
+        };
+        harfbuzzRoot = pkgs.symlinkJoin {
+          name = "harfbuzz-root";
+          paths = [ pkgs.harfbuzz.dev pkgs.harfbuzz ];
+        };
+        icuRoot = pkgs.symlinkJoin {
+          name = "icu-root";
+          paths = [ pkgs.icu.dev pkgs.icu ];
+        };
+
+        # The installed CMake package (`find_package(Terreate 0.3 COMPONENTS ...)`) for a consumer
+        # flake that adds Terreate as an input: no clone and no install. The version is the CMake
+        # project version. Tests, examples and docs are not built.
+        #
+        # Every Module and Integration is in both packages. The Adapters are split by what they
+        # add to a consumer: `default` holds the ones whose backend is compiled into the Adapter
+        # (stb_image, cgltf, Basis Universal), which need nothing more at the consumer's configure,
+        # link or run time; `full` adds the ones whose backend the consumer needs again (Draco,
+        # meshoptimizer, SPIRV-Tools, shaderc, FreeType, HarfBuzz, ICU), propagated so that the
+        # installed TerreateConfig.cmake finds them. The packages are supersets, not pieces: one
+        # consumer finds one Terreate package, so two packages cannot be combined.
+        terreateVersion = builtins.head (pkgs.lib.findFirst (match: match != null) null
+          (map (builtins.match "project\\(Terreate VERSION ([0-9.]+) .*")
+            (pkgs.lib.splitString "\n" (builtins.readFile ./CMakeLists.txt))));
+        terreateSource = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./CMakeLists.txt
+            ./LICENSE
+            ./cmake
+            ./core
+            ./modules
+            ./integrations
+            ./adapters
+          ];
+        };
+        onOff = value: if value then "ON" else "OFF";
+        mkTerreate = { pname, withLinkedAdapters }: pkgs.stdenv.mkDerivation {
+          inherit pname;
+          version = terreateVersion;
+          src = terreateSource;
+
+          # wayland-scanner, the wayland-client headers and the wayland-protocols XML build the
+          # Platform Wayland text-input glue; libwayland-client is loaded at run time (dlopen),
+          # never linked, so none of them is a dependency of the package.
+          nativeBuildInputs = with pkgs; [ cmake ninja pkg-config wayland-scanner ];
+          buildInputs = with pkgs; [ wayland wayland-protocols ];
+          # What the installed TerreateConfig.cmake finds again (find_dependency or by files)
+          # for the components a consumer requests: Graphics needs Vulkan (headers and loader)
+          # and VMA, Platform GLFW 3.4, and each linked Adapter its backend.
+          propagatedBuildInputs = [
+            vulkanHeaders
+            vulkanLoader
+            pkgs.vulkan-memory-allocator
+            pkgs.glfw
+          ] ++ pkgs.lib.optionals withLinkedAdapters [
+            dracoRelease
+            pkgs.meshoptimizer
+            pkgs.meshoptimizer.dev
+            pkgs.spirv-tools
+            pkgs.spirv-tools.dev
+            shadercRoot
+            freetypeRoot
+            harfbuzzRoot
+            icuRoot
+          ];
+
+          # Every switch is explicit: an Adapter that cannot be built is a configure error, never
+          # silently left out.
+          cmakeFlags = [
+            "-DTERREATE_BUILD_TESTS=OFF"
+            "-DTERREATE_BUILD_EXAMPLES=OFF"
+            "-DTERREATE_BUILD_DOCS=OFF"
+            "-DTERREATE_VULKAN_HEADERS_INCLUDE_DIR=${vulkanHeaders}/include"
+            "-DTERREATE_PLATFORM_WAYLAND_TEXT_INPUT=ON"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_IMAGE_STB=ON"
+            "-DTERREATE_STB_INCLUDE_DIR=${stbHeaders}/include/stb"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_GLTF_CGLTF=ON"
+            "-DTERREATE_CGLTF_INCLUDE_DIR=${cgltf}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_BASISU=ON"
+            "-DTERREATE_BASISU_DIR=${basisu}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_DRACO=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_MESHOPT=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SPIRV_REFLECT=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_GRAPHICS_SHADERC=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_FREETYPE=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_HARFBUZZ=${onOff withLinkedAdapters}"
+            "-DTERREATE_BUILD_ADAPTER_ASSET_ICU=${onOff withLinkedAdapters}"
+          ] ++ pkgs.lib.optionals withLinkedAdapters [
+            "-DTERREATE_DRACO_DIR=${dracoRelease}/share/cmake/draco"
+            "-DTERREATE_MESHOPT_DIR=${pkgs.meshoptimizer.dev}/lib/cmake/meshoptimizer"
+            "-DTERREATE_SPIRV_REFLECT_DIR=${spirvReflect}"
+            "-DTERREATE_SPIRV_TOOLS_DIR=${pkgs.spirv-tools.dev}/lib/cmake/SPIRV-Tools"
+            "-DTERREATE_SHADERC_DIR=${shadercRoot}"
+            "-DTERREATE_FREETYPE_DIR=${freetypeRoot}"
+            "-DTERREATE_HARFBUZZ_DIR=${harfbuzzRoot}"
+            "-DTERREATE_ICU_DIR=${icuRoot}"
+          ];
+
+          meta = {
+            description = "Terreate C++23/Vulkan-Hpp library (installed CMake package)";
+            license = pkgs.lib.licenses.bsd3;
+            platforms = pkgs.lib.platforms.linux;
+          };
+        };
       in {
+        packages = {
+          default = mkTerreate {
+            pname = "terreate";
+            withLinkedAdapters = false;
+          };
+          full = mkTerreate {
+            pname = "terreate-full";
+            withLinkedAdapters = true;
+          };
+        };
+
         devShells.default = pkgs.mkShell {
           # GCC/g++ is the project compiler.  The generic compiler and
           # clangd/clang-tidy/clang-format remain externally managed and are
@@ -96,34 +222,22 @@
           # tree: include/shaderc/shaderc.hpp and lib/libshaderc_shared.so); read by the
           # AdapterGraphicsShaderc configure step. shaderc publishes no CMake package, so it is found
           # by files. It is a compiled shared library, so the installed package needs it again.
-          SHADERC_DIR = "${pkgs.symlinkJoin {
-            name = "shaderc-root";
-            paths = [ pkgs.shaderc.dev pkgs.shaderc.lib ];
-          }}";
+          SHADERC_DIR = "${shadercRoot}";
           # The root of a FreeType installation (the dev output with the headers, include/freetype2,
           # and the lib output with libfreetype.so are joined into one tree); read by the
           # AdapterAssetFreetype configure step. FreeType (FTL) is a compiled shared library that is
           # not bundled, so the installed package needs it again.
-          FREETYPE_DIR = "${pkgs.symlinkJoin {
-            name = "freetype-root";
-            paths = [ pkgs.freetype.dev pkgs.freetype ];
-          }}";
+          FREETYPE_DIR = "${freetypeRoot}";
           # The root of a HarfBuzz installation (the dev output with the headers, include/harfbuzz,
           # and the lib output with libharfbuzz.so are joined into one tree); read by the
           # AdapterAssetHarfbuzz configure step. HarfBuzz (MIT) is a compiled shared library that
           # is not bundled, so the installed package needs it again.
-          HARFBUZZ_DIR = "${pkgs.symlinkJoin {
-            name = "harfbuzz-root";
-            paths = [ pkgs.harfbuzz.dev pkgs.harfbuzz ];
-          }}";
+          HARFBUZZ_DIR = "${harfbuzzRoot}";
           # The root of an ICU installation (the dev output with the headers, include/unicode, and
           # the lib output with libicuuc.so and its data library are joined into one tree); read by
           # the AdapterAssetIcu configure step. ICU (Unicode License v3) is a compiled shared
           # library that is not bundled, so the installed package needs it again.
-          ICU_DIR = "${pkgs.symlinkJoin {
-            name = "icu-root";
-            paths = [ pkgs.icu.dev pkgs.icu ];
-          }}";
+          ICU_DIR = "${icuRoot}";
           # The official UAX #14 test data (Unicode Character Database, the version of the pinned
           # nixpkgs: the same Unicode release as ICU's); read by adapter.asset_icu.conformance, which
           # is skipped when the variable is unset (outside Nix). The file is not vendored.

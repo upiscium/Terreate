@@ -1,6 +1,8 @@
 # Examples
 
-The examples are built with `TERREATE_BUILD_EXAMPLES` and run by CTest. `examples/mesh` and `examples/pbr` need the Asset-Graphics and Rendering-Graphics Integrations (`examples/gltf` also the Asset-Rendering Integration and the cgltf and stb_image Adapters); `examples/text` and `examples/ibl`
+The examples are built with `TERREATE_BUILD_EXAMPLES` and run by CTest, so they need `TERREATE_BUILD_TESTS` and the
+Platform-Graphics Integration as well (both on by default when Terreate is the top-level project; a subproject builds no
+examples). `examples/mesh` and `examples/pbr` need the Asset-Graphics and Rendering-Graphics Integrations (`examples/gltf` also the Asset-Rendering Integration and the cgltf and stb_image Adapters); `examples/text` and `examples/ibl`
 also need the Asset-Graphics Integration (`TERREATE_BUILD_INTEGRATION_ASSET_GRAPHICS`: the glyph renderer and
 the IBL upload); `examples/text` takes `--font`, `--text`, `--em` and `--script` only when the FreeType Adapter is built, and `--ui` only when the Asset-Ui Integration is built. No example is
 installed: they are not part of the package, so the installed component set and `cmake.package_smoke` are
