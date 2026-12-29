@@ -13,9 +13,8 @@
 #include <terreate/graphics/instance.hpp>
 #include <terreate/graphics/physical_device.hpp>
 
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
+#include <iostream>
+#include <string_view>
 
 namespace graphics = terreate::graphics;
 
@@ -24,13 +23,13 @@ namespace {
 // Diagnostics (validation messages, for one) go to a sink you own and format.
 struct PrintingSink {
   void operator()(const terreate::DiagnosticEvent &event) noexcept {
-    std::fprintf(stderr, "example.getting_started: diagnostic: %s\n", event.message.c_str());
+    std::cerr << "example.getting_started: diagnostic: " << event.message << '\n';
   }
 };
 
-int blocked(const char *what) {
-  std::fprintf(stderr, "example.getting_started: bootstrap=BLOCKED: %s\n", what);
-  return EXIT_FAILURE;
+int blocked(std::string_view what) {
+  std::cerr << "example.getting_started: bootstrap=BLOCKED: " << what << '\n';
+  return 1;
 }
 
 } // namespace
@@ -43,7 +42,7 @@ int main() {
 
   // 2. Request Vulkan 1.3. The validation layer is optional: used when present.
   graphics::InstanceDescription request;
-  request.api_version = VK_API_VERSION_1_3;
+  request.api_version = vk::ApiVersion13;
   request.application_name = "terreate-getting-started";
   request.optional_layers = {"VK_LAYER_KHRONOS_validation"};
   const auto plan = graphics::resolveInstance(request, *capabilities);
@@ -62,8 +61,8 @@ int main() {
     return blocked("no physical device");
   for (const auto &candidate : *candidates) {
     graphics::DeviceDescription device_request;
-    device_request.required_features_13.synchronization2 = VK_TRUE;
-    device_request.required_features_13.dynamicRendering = VK_TRUE;
+    device_request.required_features_13.synchronization2 = vk::True;
+    device_request.required_features_13.dynamicRendering = vk::True;
     // One Queue that can do graphics work, named by an id of your choosing: you look it
     // up by that id after the Device exists.
     graphics::DeviceQueueRequest queue_request;
@@ -84,11 +83,11 @@ int main() {
       return blocked("the requested Queue is missing");
 
     // The resolved plan states what is enabled, not only what was asked for.
-    std::printf("example.getting_started: device=%s layers-enabled=%zu\n",
-                candidate.capabilities().properties.deviceName.data(),
-                plan->enabledLayers().size());
-    std::puts("example.getting_started: bootstrap=PASS");
-    return EXIT_SUCCESS;
+    std::cout << "example.getting_started: device="
+              << std::string_view{candidate.capabilities().properties.deviceName}
+              << " layers-enabled=" << plan->enabledLayers().size() << '\n';
+    std::cout << "example.getting_started: bootstrap=PASS\n";
+    return 0;
   }
   return blocked("no physical device satisfies the Device request");
 }
