@@ -9,6 +9,10 @@ name: check
 #   build-test       the build and every test except the `heavy` ones
 #   heavy            cmake.component_matrix, cmake.package_smoke and cmake.fetchcontent_consumer, one job each
 # The heavy tests configure and build their own projects, so they need only a configured tree.
+#
+# flake-consumer is not part of `project::check`: it builds the flake packages (`default` and `full`) and
+# runs docs/getting-started.md way A (a consumer flake with Terreate as an input, tests/nix/consumer) against
+# this checkout, building and running examples/getting_started on lavapipe.
 on:
   pull_request:
   push:
@@ -78,10 +82,35 @@ jobs:
           # Fail if the filter matched no test (a renamed test must not pass silently).
           nix develop --command sh -c "ctest --preset default -R '$pattern' -N" | grep -q 'Total Tests: 1'
 
+  flake-consumer:
+    name: flake packages and consumer flake
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: build packages.default and packages.full
+        run: nix build .#default .#full --no-link -L
+      - name: consumer flake (Getting Started, way A) on this checkout
+        run: |
+          # The project directory of the page: the consumer flake, its CMakeLists.txt and main.cpp.
+          consumer="$RUNNER_TEMP/consumer"
+          mkdir "$consumer"
+          cp tests/nix/consumer/flake.nix tests/nix/consumer/CMakeLists.txt examples/getting_started/main.cpp "$consumer"/
+          cd "$consumer"
+          # The terreate input is this checkout, not the github: URL in the flake; its nixpkgs and other
+          # inputs come from the checkout's flake.lock. No flake.lock is written for the consumer.
+          nix develop --override-input terreate "path:$GITHUB_WORKSPACE" --no-write-lock-file \
+            --command sh -c 'cmake -S . -B build -G Ninja && cmake --build build && ./build/app' \
+            > "$RUNNER_TEMP/consumer.log" 2>&1 || { cat "$RUNNER_TEMP/consumer.log"; exit 1; }
+          cat "$RUNNER_TEMP/consumer.log"
+          grep -qx 'example.getting_started: bootstrap=PASS' "$RUNNER_TEMP/consumer.log"
+
   check:
     name: check
     if: always()
-    needs: [lint, build-test, heavy]
+    needs: [lint, build-test, heavy, flake-consumer]
     runs-on: ubuntu-latest
     steps:
       - name: all parts of the gate passed
@@ -89,3 +118,4 @@ jobs:
           test "${{ needs.lint.result }}" = success
           test "${{ needs.build-test.result }}" = success
           test "${{ needs.heavy.result }}" = success
+          test "${{ needs.flake-consumer.result }}" = success
