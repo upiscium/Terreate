@@ -6,9 +6,9 @@ name: check
 #
 # The gate is split into parallel jobs that together run what `project::check-in-dev-shell` runs:
 #   lint (2 shards)  doctor and format-check (shard 0), clang-tidy on half of the C++ sources each
-#   build-test       the build and every test except the two `heavy` ones
-#   heavy            cmake.component_matrix and cmake.package_smoke, one job each
-# The two heavy tests configure and build their own projects, so they need only a configured tree.
+#   build-test       the build and every test except the `heavy` ones
+#   heavy            cmake.component_matrix, cmake.package_smoke and cmake.fetchcontent_consumer, one job each
+# The heavy tests configure and build their own projects, so they need only a configured tree.
 on:
   pull_request:
   push:
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [cmake.component_matrix, cmake.package_smoke]
+        test: [cmake.component_matrix, cmake.package_smoke, cmake.fetchcontent_consumer]
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16

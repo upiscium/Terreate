@@ -50,7 +50,7 @@ lint:
     printf '%s\n' "$files" > "$list"
     LINT_LIST="$list" just project::quality::lint
 
-# The tests without the `heavy` label (cmake.component_matrix, cmake.package_smoke); the
+# The tests without the `heavy` label (cmake.component_matrix, cmake.package_smoke, cmake.fetchcontent_consumer); the
 # heavy ones run too when the change touches the build or the package surface (a CMake
 # file or the package template, a public header, the flake). What only they would catch
 # in other changes is found by the gate.
