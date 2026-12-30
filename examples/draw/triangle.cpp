@@ -40,7 +40,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -99,7 +98,7 @@ std::optional<graphics::Buffer> createFilledBuffer(const graphics::Allocator &al
   const auto mapped = buffer->map();
   if (!mapped)
     return std::nullopt;
-  std::memcpy(*mapped, bytes.data(), bytes.size());
+  std::ranges::copy(bytes, static_cast<std::byte *>(*mapped));
   if (!buffer->flush() || !buffer->unmap())
     return std::nullopt;
   return std::optional<graphics::Buffer>{std::move(*buffer)};
