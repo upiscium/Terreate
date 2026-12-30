@@ -3353,9 +3353,11 @@ if(PROJECT_IS_TOP_LEVEL AND TERREATE_BUILD_TESTS AND TERREATE_BUILD_CORE)
       FAIL_REGULAR_EXPRESSION "integration\\.two_window_swapchain.*: (assertion=FAIL|.*BLOCKED)")
 
     # The examples (and their CTests) are built with the Integration: the minimal
-    # getting-started program and the windowed triangle.
+    # getting-started program, the triangle and quad of its "Draw something" section, and the
+    # windowed triangle.
     if(TERREATE_BUILD_EXAMPLES)
       add_subdirectory(examples/getting_started)
+      add_subdirectory(examples/draw)
       add_subdirectory(examples/triangle)
       add_subdirectory(examples/textured_quad)
       # The text example draws glyphs: it needs the Asset-Graphics Integration as well (its glyph
