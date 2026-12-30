@@ -7,7 +7,8 @@
 # spirv-tools):
 #   nix develop --command examples/draw/shaders/make_draw_spirv.sh
 # The header records the SHA-256 of the two GLSL sources and the tool versions; the CTest
-# example.draw_shader_drift fails when a GLSL file changed and this script was not run.
+# example.draw_shader_drift fails when a GLSL file changed and this script was not run. The output
+# is already in the repository's clang-format style (seven words a line), so no formatter is needed.
 set -eu
 
 command -v glslangValidator >/dev/null || { echo "glslangValidator not found" >&2; exit 1; }
@@ -27,7 +28,7 @@ compile() {
 emit() {
   words=$(( $(wc -c < "$work/$1.spv") / 4 ))
   echo "inline constexpr std::array<std::uint32_t, $words> $1_words = {"
-  od -An -v -t x4 -w32 "$work/$1.spv" | awk '{
+  od -An -v -t x4 -w28 "$work/$1.spv" | awk '{
     line = "   "
     for (i = 1; i <= NF; i++) line = line " 0x" $i "U,"
     print line
@@ -79,7 +80,4 @@ HEADER
 FOOTER
 } > "$out"
 
-if command -v clang-format >/dev/null; then
-  clang-format -i "$out"
-fi
 echo "wrote $out"

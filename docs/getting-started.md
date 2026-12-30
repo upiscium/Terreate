@@ -445,10 +445,12 @@ blue at the bottom left, the colors blended in between. The program prints the n
 chose, and runs until you close the window. Resize the window and the triangle follows it.
 
 If the Vulkan validation layer is installed, the program turns it on and prints its warnings and errors as
-`validation:` lines; a correct run prints none. Warnings of the Vulkan loader itself (about a driver or a
-layer it skips, for example) are printed as `diagnostic:` lines. Without a window system (no `DISPLAY` or
-`WAYLAND_DISPLAY`) the program stops with `error: create the Platform Runtime`. `--frames N` presents N
-frames and exits, which is how the CTests run it.
+`validation:` lines; a correct run prints none. The last line of the run says whether it was on
+(`validation=on`). The flake of A does not bring the layer: add `pkgs.vulkan-validation-layers` to
+`nativeBuildInputs` to have it (Debian: `vulkan-validationlayers`). Warnings of the Vulkan loader itself
+(about a driver or a layer it skips, for example) are printed as `diagnostic:` lines. Without a window
+system (no `DISPLAY` or `WAYLAND_DISPLAY`) the program stops with `error: create the Platform Runtime`.
+`--frames N` presents N frames and exits, which is how the CTests run it.
 
 ### The triangle, part by part
 
@@ -625,8 +627,10 @@ with 3 vertices:
 :lineno-match:
 ```
 
-Run it with `./build/quad`: the window shows a square with a red, a green, a blue and a white corner. To see
-every changed line, compare the two files: `diff triangle.cpp quad.cpp`.
+Run it with `./build/quad`: the window shows a rectangle with a red, a green, a blue and a white corner (a
+rectangle, not a square: clip space runs from -1 to 1 across the window's width and its height alike, so
+the shape stretches with the window). To see every changed line, compare the two files:
+`diff triangle.cpp quad.cpp`.
 
 ### What the programs leave out
 
