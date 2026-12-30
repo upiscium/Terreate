@@ -11,7 +11,7 @@ author = "Terreate contributors"
 copyright = "Terreate contributors"
 release = os.environ.get("TERREATE_VERSION", "0.3.1")
 
-extensions = ["myst_parser", "breathe"]
+extensions = ["myst_parser", "breathe", "sphinx_copybutton"]
 source_suffix = {".md": "markdown"}
 root_doc = "index"
 exclude_patterns = [
