@@ -5,10 +5,19 @@ name: check
 # Real-GPU and real-window verification stays with the owner (docs/development/release-verification.md).
 #
 # The gate is split into parallel jobs that together run what `project::check-in-dev-shell` runs:
-#   lint (2 shards)  doctor and format-check (shard 0), clang-tidy on half of the C++ sources each
+#   lint (6 shards)  doctor and format-check (shard 0), clang-tidy on a sixth of the C++ sources each
 #   build-test       the build and every test except the `heavy` ones
 #   heavy            cmake.component_matrix, cmake.package_smoke and cmake.fetchcontent_consumer, one job each
 # The heavy tests configure and build their own projects, so they need only a configured tree.
+#
+# The jobs that compile (build-test, heavy) keep the devShell's ccache between runs with actions/cache:
+# one cache per job, saved under a new key on every successful run, and restored from the newest one
+# of the same job (a pull request reads its own caches and main's). ccache hashes the compiler (by
+# content, flake.nix), the flags and every included file, so a restored cache only skips compilations
+# whose inputs are unchanged. Before the save, each job drops the entries it did not use, so a cache holds
+# one build's objects (about 250 MB for build-test, under 30 MB for each heavy test) and leaves the rest of
+# the repository's 10 GB Actions cache to magic-nix-cache. clang-tidy has no such cache: lint always
+# analyses every file.
 #
 # flake-consumer is not part of `project::check`: it builds the flake packages (`default` and `full`) and
 # runs docs/getting-started.md way A (a consumer flake with Terreate as an input, tests/nix/consumer) against
@@ -33,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
@@ -44,9 +53,10 @@ jobs:
       - name: clang-tidy on this shard
         env:
           SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           git ls-files --cached --others --exclude-standard -- '*.cc' '*.cpp' '*.cxx' \
-            | awk -v s="$SHARD" '(NR - 1) % 2 == s' > "$RUNNER_TEMP/lint-list"
+            | awk -v s="$SHARD" -v n="$SHARDS" '(NR - 1) % n == s' > "$RUNNER_TEMP/lint-list"
           wc -l "$RUNNER_TEMP/lint-list"
           LINT_LIST="$RUNNER_TEMP/lint-list" nix develop --command just project::lint
 
@@ -58,8 +68,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
       - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: ccache settings
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_JOB_START=$(date +%s)"
+          } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-build-test-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-build-test-
       - name: build and tests
-        run: nix develop --command sh -c 'just project::build && ctest --preset default -LE heavy --output-on-failure'
+        run: nix develop --command sh -c 'ccache -z && just project::build && ctest --preset default -LE heavy --output-on-failure'
+      - name: ccache statistics, and drop what this job did not use
+        if: always()
+        run: |
+          # A hit or a new result updates the file time, so only entries this job used are kept and the
+          # saved cache does not grow run after run.
+          age=$(($(date +%s) - CCACHE_JOB_START + 60))
+          nix develop --command ccache -sv
+          nix develop --command ccache --evict-older-than "${age}s"
+          du -sh "$CCACHE_DIR"
 
   heavy:
     name: heavy test (${{ matrix.test }})
@@ -73,14 +104,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
       - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: ccache settings
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_JOB_START=$(date +%s)"
+          } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.test }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.test }}-
       - name: ${{ matrix.test }}
         env:
           TEST: ${{ matrix.test }}
         run: |
           pattern="^$(printf '%s' "$TEST" | sed 's/\./\\./g')\$"
-          nix develop --command sh -c "just project::configure && ctest --preset default -R '$pattern' --output-on-failure"
+          nix develop --command sh -c "ccache -z && just project::configure && ctest --preset default -R '$pattern' --output-on-failure"
           # Fail if the filter matched no test (a renamed test must not pass silently).
           nix develop --command sh -c "ctest --preset default -R '$pattern' -N" | grep -q 'Total Tests: 1'
+      - name: ccache statistics, and drop what this job did not use
+        if: always()
+        run: |
+          # A hit or a new result updates the file time, so only entries this job used are kept and the
+          # saved cache does not grow run after run.
+          age=$(($(date +%s) - CCACHE_JOB_START + 60))
+          nix develop --command ccache -sv
+          nix develop --command ccache --evict-older-than "${age}s"
+          du -sh "$CCACHE_DIR"
 
   flake-consumer:
     name: flake packages and consumer flake
