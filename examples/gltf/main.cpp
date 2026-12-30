@@ -98,16 +98,21 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iomanip>
+#include <iostream>
+#include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -142,20 +147,27 @@ struct Options {
   std::vector<ScriptedClick> clicks{};
 };
 
-int fail(const char *what) {
-  std::fprintf(stderr, "example.gltf: error: %s\n", what);
-  return EXIT_FAILURE;
+int fail(std::string_view what) {
+  std::cerr << "example.gltf: error: " << what << '\n';
+  return 1;
 }
 
-template <typename T> int fail(const char *what, const terreate::Result<T> &result) {
-  std::fprintf(stderr, "example.gltf: error: %s: %s%s%s\n", what,
-               result.error().code().message().c_str(),
-               result.error().context().empty() ? "" : " in ", result.error().context().c_str());
-  return EXIT_FAILURE;
+template <typename T> int fail(std::string_view what, const terreate::Result<T> &result) {
+  std::cerr << "example.gltf: error: " << what << ": " << result.error().code().message()
+            << (result.error().context().empty() ? "" : " in ") << result.error().context() << '\n';
+  return 1;
 }
 
 bool hasName(const std::vector<std::string> &names, std::string_view wanted) {
   return std::ranges::any_of(names, [&](const auto &name) { return name == wanted; });
+}
+
+// `value` with `digits` decimals in fixed notation, formatted in a stream of its own so
+// std::cout keeps its format.
+std::string fixed(double value, int digits) {
+  std::ostringstream text;
+  text << std::fixed << std::setprecision(digits) << value;
+  return text.str();
 }
 
 // Counts validation warnings and errors and prints them.
@@ -167,7 +179,7 @@ struct ValidationSink {
       return;
     for (const auto &category : event.categories) {
       if (category == "VALIDATION") {
-        std::fprintf(stderr, "example.gltf: validation: %s\n", event.message.c_str());
+        std::cerr << "example.gltf: validation: " << event.message << '\n';
         messages.fetch_add(1, std::memory_order_relaxed);
         break;
       }
@@ -246,20 +258,22 @@ bool parseOptions(int argc, char **argv, Options &options) {
     const auto number = [&](std::optional<std::size_t> &out) {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const unsigned long long value = std::strtoull(argv[++i], &end, 10);
-      if (end == argv[i] || *end != '\0')
+      const std::string_view text{argv[++i]};
+      std::size_t value = 0;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc{} || end != text.data() + text.size())
         return false;
-      out = static_cast<std::size_t>(value);
+      out = value;
       return true;
     };
     // A finite float; `end` must be the end of the text.
     const auto real = [&](float &out) {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const float value = std::strtof(argv[++i], &end);
-      if (end == argv[i] || *end != '\0' || !std::isfinite(value))
+      const std::string_view text{argv[++i]};
+      float value = 0.0F;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value))
         return false;
       out = value;
       return true;
@@ -283,36 +297,42 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (argument == "--pick") {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const float x = std::strtof(argv[++i], &end);
-      if (end == argv[i] || *end != ',')
+      const std::string_view text{argv[++i]};
+      const char *const first = text.data();
+      const char *const last = first + text.size();
+      float x = 0.0F;
+      float y = 0.0F;
+      auto parsed = std::from_chars(first, last, x);
+      if (parsed.ec != std::errc{} || parsed.ptr == last || *parsed.ptr != ',')
         return false;
-      char *second = end + 1;
-      const float y = std::strtof(second, &end);
-      if (end == second || *end != '\0' || !std::isfinite(x) || !std::isfinite(y) || x < 0.0F ||
-          y < 0.0F)
+      parsed = std::from_chars(parsed.ptr + 1, last, y);
+      if (parsed.ec != std::errc{} || parsed.ptr != last || !std::isfinite(x) ||
+          !std::isfinite(y) || x < 0.0F || y < 0.0F)
         return false;
       options.pick = {x, y};
     } else if (argument == "--click") {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const double x = std::strtod(argv[++i], &end);
-      if (end == argv[i] || *end != ',')
+      const std::string_view text{argv[++i]};
+      const char *const first = text.data();
+      const char *const last = first + text.size();
+      double x = 0.0;
+      double y = 0.0;
+      auto parsed = std::from_chars(first, last, x);
+      if (parsed.ec != std::errc{} || parsed.ptr == last || *parsed.ptr != ',')
         return false;
-      char *second = end + 1;
-      const double y = std::strtod(second, &end);
-      if (end == second || !std::isfinite(x) || !std::isfinite(y) || x < 0.0 || y < 0.0)
+      parsed = std::from_chars(parsed.ptr + 1, last, y);
+      if (parsed.ec != std::errc{} || !std::isfinite(x) || !std::isfinite(y) || x < 0.0 || y < 0.0)
         return false;
       ScriptedClick click{x, y, 1};
-      if (*end == '@') {
-        char *third = end + 1;
-        const unsigned long long frame = std::strtoull(third, &end, 10);
-        if (end == third)
+      if (parsed.ptr != last && *parsed.ptr == '@') {
+        std::size_t frame = 0;
+        parsed = std::from_chars(parsed.ptr + 1, last, frame);
+        if (parsed.ec != std::errc{})
           return false;
-        click.frame = static_cast<std::size_t>(frame);
+        click.frame = frame;
       }
-      if (*end != '\0')
+      if (parsed.ptr != last)
         return false;
       options.clicks.push_back(click);
     } else if (argument == "--frames") {
@@ -357,13 +377,13 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   if (!plan)
     return fail("plan the model", plan);
   ge::print(plan->report);
-  std::printf("example.gltf: model drawn=%zu materials=%zu textures=%zu\n", plan->draws.size(),
-              plan->materials.size() - 1, plan->model.textures.size());
+  std::cout << "example.gltf: model drawn=" << plan->draws.size()
+            << " materials=" << plan->materials.size() - 1
+            << " textures=" << plan->model.textures.size() << '\n';
   if (options.strict && plan->report.problemCount() != 0) {
-    std::fprintf(stderr,
-                 "example.gltf: error: --strict: %zu problem(s) in the model (listed above)\n",
-                 plan->report.problemCount());
-    return EXIT_FAILURE;
+    std::cerr << "example.gltf: error: --strict: " << plan->report.problemCount()
+              << " problem(s) in the model (listed above)\n";
+    return 1;
   }
   if (plan->draws.empty())
     return fail("nothing in the model can be drawn (see the report above)");
@@ -384,23 +404,22 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   const auto loader = graphics::queryInstanceCapabilities();
   if (!loader)
     return fail("query the Vulkan loader", loader);
-  const bool has_validation =
-      hasName(loader->available_layers, "VK_LAYER_KHRONOS_validation") &&
-      hasName(loader->available_extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+  const bool has_validation = hasName(loader->available_layers, "VK_LAYER_KHRONOS_validation") &&
+                              hasName(loader->available_extensions, vk::EXTDebugUtilsExtensionName);
   if (options.require_validation && !has_validation)
     return fail("--require-validation: the validation layer or VK_EXT_debug_utils is missing");
   // Present fences (VK_KHR_swapchain_maintenance1) are used when the loader has
   // the Instance extensions they depend on; otherwise the example falls back.
   const bool loader_has_maintenance =
-      hasName(loader->available_extensions, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
-      hasName(loader->available_extensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+      hasName(loader->available_extensions, vk::KHRSurfaceMaintenance1ExtensionName) &&
+      hasName(loader->available_extensions, vk::KHRGetSurfaceCapabilities2ExtensionName);
   graphics::InstanceDescription instance_description;
-  instance_description.api_version = VK_API_VERSION_1_3;
+  instance_description.api_version = vk::ApiVersion13;
   instance_description.application_name = "terreate-gltf";
   instance_description.required_extensions = *surface_extensions;
   if (loader_has_maintenance)
-    instance_description.optional_extensions = {VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
-                                                VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME};
+    instance_description.optional_extensions = {vk::KHRSurfaceMaintenance1ExtensionName,
+                                                vk::KHRGetSurfaceCapabilities2ExtensionName};
   if (has_validation) {
     instance_description.required_layers = {"VK_LAYER_KHRONOS_validation"};
     instance_description.debug_utils = graphics::DebugUtilsMode::required;
@@ -449,14 +468,14 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
           continue;
         const auto &caps = candidate->capabilities();
         if (want_fences && !(caps.swapchain_maintenance1_available &&
-                             caps.swapchain_maintenance1.swapchainMaintenance1 == VK_TRUE))
+                             caps.swapchain_maintenance1.swapchainMaintenance1 == vk::True))
           continue;
         graphics::DeviceDescription description;
-        description.required_features_13.dynamicRendering = VK_TRUE;
-        description.required_features_13.synchronization2 = VK_TRUE;
+        description.required_features_13.dynamicRendering = vk::True;
+        description.required_features_13.synchronization2 = vk::True;
         if (want_fences) {
-          description.required_extensions = {VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME};
-          description.required_swapchain_maintenance1.swapchainMaintenance1 = VK_TRUE;
+          description.required_extensions = {vk::KHRSwapchainMaintenance1ExtensionName};
+          description.required_swapchain_maintenance1.swapchainMaintenance1 = vk::True;
         }
         if (!evaluation.resolution ||
             !graphics::applyPresentation(description, *evaluation.resolution))
@@ -488,7 +507,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
         code == make_error_code(ag::IblUploadError::array_layers_exceeded) ||
         code == make_error_code(ag::IblUploadError::image_dimension_exceeded)) {
       outcome.unsupported = code.message() + " (" + support.error().detail() + ")";
-      return EXIT_SUCCESS;
+      return 0;
     }
     return fail("check the device for the environment images", support);
   }
@@ -499,9 +518,9 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   if (!queue.valid())
     return fail("the present Queue is missing");
   const auto native_queue = static_cast<VkQueue>(queue.nativeHandle());
-  std::printf("example.gltf: device=%s present-fences=%s\n",
-              chosen->capabilities().properties.deviceName.data(),
-              use_present_fences ? "yes" : "no (queue idle)");
+  std::cout << "example.gltf: device="
+            << std::string_view{chosen->capabilities().properties.deviceName}
+            << " present-fences=" << (use_present_fences ? "yes" : "no (queue idle)") << '\n';
 
   // The depth format is the application's policy, asked of the device: the first of this list
   // that supports the depth-stencil attachment in optimal tiling. Depth-only formats only, so the
@@ -594,15 +613,15 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                                  frame_slots, scene_options, *environment, std::move(*plan));
   if (!scene)
     return fail("create the glTF scene", scene);
-  std::printf("example.gltf: color-format=%s depth-format=%s draws=%zu pipelines=%zu\n",
-              vk::to_string(pipeline_format).c_str(), vk::to_string(depth_format).c_str(),
-              scene->plan().draws.size(), scene->pipelineCount());
+  std::cout << "example.gltf: color-format=" << vk::to_string(pipeline_format)
+            << " depth-format=" << vk::to_string(depth_format)
+            << " draws=" << scene->plan().draws.size() << " pipelines=" << scene->pipelineCount()
+            << '\n';
   for (const std::string &note : scene->notes())
-    std::printf("example.gltf: %s\n", note.c_str());
+    std::cout << "example.gltf: " << note << '\n';
   if (options.strict && !scene->notes().empty()) {
-    std::fprintf(stderr,
-                 "example.gltf: error: --strict: the GPU stage went without something (above)\n");
-    return EXIT_FAILURE;
+    std::cerr << "example.gltf: error: --strict: the GPU stage went without something (above)\n";
+    return 1;
   }
 
   // Culling is the application's per-frame choice: on unless --no-cull.
@@ -657,8 +676,8 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     const bool collected = retirement.collect(*device).has_value();
     if (!collected) [[maybe_unused]]
       const auto reclaimed = retirement.reclaimAfterDeviceLoss(*device);
-    std::printf("example.gltf: shutdown retirement=queue-idle drained=%s\n",
-                collected ? "by-collect" : "by-device-loss-reclaim");
+    std::cout << "example.gltf: shutdown retirement=queue-idle drained="
+              << (collected ? "by-collect" : "by-device-loss-reclaim") << '\n';
     retired.clear();
   };
 
@@ -667,7 +686,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   const auto drop_current = [&]() {
     if (!current)
       return;
-    const char *fallback_reason = "no present fences on this device";
+    std::string_view fallback_reason = "no present fences on this device";
     if (use_present_fences && !current->tainted) {
       fallback_reason = "the retirement queue refused the generation";
       std::vector<vk::Fence> fences;
@@ -679,7 +698,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       uses.no_pending_present = fences.empty();
       if (retirement.retire(*device, current->swapchain, uses)) {
         ++paths.retired_via_queue;
-        std::puts("example.gltf: retired generation=queue");
+        std::cout << "example.gltf: retired generation=queue\n";
         retired.push_back(Retired{std::move(current->render_done),
                                   std::move(current->present_fences),
                                   std::move(current->depth_image), std::move(current->depth_view)});
@@ -690,7 +709,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     if (use_present_fences && current->tainted)
       fallback_reason = "a present was out_of_date, its fence may never signal";
     ++paths.retired_via_queue_idle;
-    std::printf("example.gltf: retired generation=queue-idle reason=%s\n", fallback_reason);
+    std::cout << "example.gltf: retired generation=queue-idle reason=" << fallback_reason << '\n';
     vkQueueWaitIdle(native_queue);
     current.reset();
   };
@@ -708,8 +727,8 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
         graphics::recreateSwapchain(*instance, *device, *chosen, *surface, current->swapchain,
                                     graphics::PresentationRequest{}, request);
     if (!result.has_value()) {
-      std::fprintf(stderr, "example.gltf: error: recreate the Swapchain: %s\n",
-                   result.error().code().message().c_str());
+      std::cerr << "example.gltf: error: recreate the Swapchain: "
+                << result.error().code().message() << '\n';
       return Recreated::failed;
     }
     if (result->status == graphics::RecreationStatus::deferred_zero_extent)
@@ -788,8 +807,8 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       click_done[k] = true;
       const auto size = window->size();
       if (size && (size->width != 640 || size->height != 480)) {
-        std::printf("example.gltf: click=SKIP reason=the window is %ux%u, not 640x480\n",
-                    size->width, size->height);
+        std::cout << "example.gltf: click=SKIP reason=the window is " << size->width << 'x'
+                  << size->height << ", not 640x480\n";
         outcome.click_skipped = true;
         return false;
       }
@@ -880,7 +899,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     // 3. The previous frame must be done before its objects are reused: the command buffer and the
     // uniform buffer of the slot, which the GPU reads until that frame completes.
     if (frame_pending) {
-      if (!frame_fence->wait(UINT64_MAX) || !frame_fence->reset())
+      if (!frame_fence->wait(std::numeric_limits<std::uint64_t>::max()) || !frame_fence->reset())
         return fail("wait for the previous frame");
       frame_pending = false;
     }
@@ -925,29 +944,30 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     // 4c. Picks, with this frame's view: the pixel of --pick at the first frame, a left click at
     // the cursor (window coordinates, so the viewport is the window's size). The picked draw is
     // tinted from this frame on; a pick that hits nothing clears the tint.
-    const auto pick_at = [&](const char *source, const geometry::Viewport &viewport, float x,
+    const auto pick_at = [&](std::string_view source, const geometry::Viewport &viewport, float x,
                              float y) -> bool {
       const auto picked = scene->pick(*view, viewport, {x, y});
       if (!picked) {
-        std::fprintf(stderr, "example.gltf: error: pick: %s\n",
-                     picked.error().code().message().c_str());
+        std::cerr << "example.gltf: error: pick: " << picked.error().code().message() << '\n';
         return false;
       }
       if (!*picked) {
-        std::printf("example.gltf: pick source=%s x=%.1f y=%.1f miss\n", source, x, y);
+        std::cout << "example.gltf: pick source=" << source << " x=" << fixed(x, 1)
+                  << " y=" << fixed(y, 1) << " miss\n";
         scene->setHighlight(std::nullopt);
-        std::puts("example.gltf: highlight none");
+        std::cout << "example.gltf: highlight none\n";
         return true;
       }
       const ge::PickHit &hit = **picked;
-      std::printf("example.gltf: pick source=%s x=%.1f y=%.1f hit %s distance=%.3f point=(%.3f, "
-                  "%.3f, %.3f) %s box-hits=%zu refined=%zu\n",
-                  source, x, y, ge::describe(scene->plan(), scene->plan().draws[hit.draw]).c_str(),
-                  hit.distance, hit.point[0], hit.point[1], hit.point[2],
-                  hit.exact ? ("triangle=" + std::to_string(hit.triangle)).c_str() : "box-only",
-                  hit.box_hits, hit.refined);
+      std::cout << "example.gltf: pick source=" << source << " x=" << fixed(x, 1)
+                << " y=" << fixed(y, 1) << " hit "
+                << ge::describe(scene->plan(), scene->plan().draws[hit.draw])
+                << " distance=" << fixed(hit.distance, 3) << " point=(" << fixed(hit.point[0], 3)
+                << ", " << fixed(hit.point[1], 3) << ", " << fixed(hit.point[2], 3) << ") "
+                << (hit.exact ? "triangle=" + std::to_string(hit.triangle) : "box-only")
+                << " box-hits=" << hit.box_hits << " refined=" << hit.refined << '\n';
       scene->setHighlight(hit.draw);
-      std::printf("example.gltf: highlight draw=%zu node=%zu\n", hit.draw, hit.node);
+      std::cout << "example.gltf: highlight draw=" << hit.draw << " node=" << hit.node << '\n';
       return true;
     };
     if (option_pick_pending) {
@@ -956,7 +976,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
               "option",
               {0.0F, 0.0F, static_cast<float>(extent.width), static_cast<float>(extent.height)},
               (*options.pick)[0], (*options.pick)[1]))
-        return EXIT_FAILURE;
+        return 1;
     }
     if (click_pending) {
       click_pending = false;
@@ -964,12 +984,12 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       if (!window_size)
         return fail("window size", window_size);
       if (!cursor) {
-        std::puts("example.gltf: pick source=click no cursor position was reported yet");
+        std::cout << "example.gltf: pick source=click no cursor position was reported yet\n";
       } else if (!pick_at("click",
                           {0.0F, 0.0F, static_cast<float>(window_size->width),
                            static_cast<float>(window_size->height)},
                           static_cast<float>((*cursor)[0]), static_cast<float>((*cursor)[1]))) {
-        return EXIT_FAILURE;
+        return 1;
       }
     }
 
@@ -980,9 +1000,9 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     if (!cull_reported ||
         *cull_reported != std::array<std::size_t, 2>{last_cull.visible, last_cull.culled}) {
       cull_reported = {last_cull.visible, last_cull.culled};
-      std::printf("example.gltf: cull=%s draws=%zu visible=%zu culled=%zu\n",
-                  scene->culling() ? "on" : "off", last_cull.draws, last_cull.visible,
-                  last_cull.culled);
+      std::cout << "example.gltf: cull=" << (scene->culling() ? "on" : "off")
+                << " draws=" << last_cull.draws << " visible=" << last_cull.visible
+                << " culled=" << last_cull.culled << '\n';
     }
 
     // 5. Record: barriers, rendering into the Swapchain image with a depth attachment, the mesh
@@ -1077,7 +1097,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     present.wait_semaphores = present_waits;
     if (use_present_fences) {
       if (current->armed[index]) {
-        if (!current->present_fences[index].wait(UINT64_MAX) ||
+        if (!current->present_fences[index].wait(std::numeric_limits<std::uint64_t>::max()) ||
             !current->present_fences[index].reset())
           return fail("reuse the present fence");
         current->armed[index] = false;
@@ -1106,18 +1126,19 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   // path relies on), then the scope guard idles the Queue and drains the queue.
   if (current && use_present_fences)
     for (std::size_t i = 0; i < current->present_fences.size(); ++i)
-      if (current->armed[i] && !current->present_fences[i].wait(UINT64_MAX))
+      if (current->armed[i] &&
+          !current->present_fences[i].wait(std::numeric_limits<std::uint64_t>::max()))
         return fail("wait for a present fence at shutdown");
 
   outcome.presented = presented;
-  std::printf("example.gltf: cull-final cull=%s draws=%zu visible=%zu culled=%zu (last frame)\n",
-              scene->culling() ? "on" : "off", last_cull.draws, last_cull.visible,
-              last_cull.culled);
-  int status = EXIT_SUCCESS;
+  std::cout << "example.gltf: cull-final cull=" << (scene->culling() ? "on" : "off")
+            << " draws=" << last_cull.draws << " visible=" << last_cull.visible
+            << " culled=" << last_cull.culled << " (last frame)\n";
+  int status = 0;
   if (options.frames && presented < *options.frames) {
-    std::fprintf(stderr, "example.gltf: error: presented %zu of %zu frames\n", presented,
-                 *options.frames);
-    status = EXIT_FAILURE;
+    std::cerr << "example.gltf: error: presented " << presented << " of " << *options.frames
+              << " frames\n";
+    status = 1;
   }
   if (options.resize_at && resize_requested) {
     const auto after = window->framebufferSize();
@@ -1128,36 +1149,38 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                                                  after->height != size_at_resize_request.height));
     const std::size_t recreated = recreations - recreations_at_resize_request;
     if (changed && recreated == 0) {
-      std::fprintf(stderr, "example.gltf: error: the window was resized but the Swapchain was not "
-                           "recreated\n");
-      status = EXIT_FAILURE;
+      std::cerr << "example.gltf: error: the window was resized but the Swapchain was not "
+                   "recreated\n";
+      status = 1;
     }
     if (changed) {
-      std::printf("example.gltf: resize=observed recreations-since-request=%zu\n", recreated);
+      std::cout << "example.gltf: resize=observed recreations-since-request=" << recreated << '\n';
     } else if (options.require_resize) {
       // The window system did not resize the window (a tiling compositor, for
       // one): this run did not test a resize. run() reports it as SKIP, but only
       // when nothing else failed.
       outcome.resize_skipped = true;
     } else {
-      std::printf("example.gltf: resize=refused-by-the-window-system\n");
+      std::cout << "example.gltf: resize=refused-by-the-window-system\n";
     }
   }
   if (options.require_resize && !resize_requested) {
-    std::fprintf(stderr, "example.gltf: error: --require-resize but no resize was requested\n");
-    status = EXIT_FAILURE;
+    std::cerr << "example.gltf: error: --require-resize but no resize was requested\n";
+    status = 1;
   }
   // Counted where each path is taken. Shutdown always idles the Queue first (the
   // scope guard, which reports its own path), so it never exercises the retirement
   // queue on its own. A queue idle before a pipeline rebuild is not counted here.
-  std::printf("example.gltf: paths acquire_out_of_date=%zu acquire_suboptimal=%zu "
-              "acquire_no_image=%zu present_out_of_date=%zu present_suboptimal=%zu "
-              "zero_size_waits=%zu deferred_zero_extent=%zu recreations=%zu "
-              "retired_via_queue=%zu retired_via_queue_idle=%zu\n",
-              paths.acquire_out_of_date, paths.acquire_suboptimal, paths.acquire_no_image,
-              paths.present_out_of_date, paths.present_suboptimal, paths.zero_size_waits,
-              paths.deferred_zero_extent, paths.recreations, paths.retired_via_queue,
-              paths.retired_via_queue_idle);
+  std::cout << "example.gltf: paths acquire_out_of_date=" << paths.acquire_out_of_date
+            << " acquire_suboptimal=" << paths.acquire_suboptimal
+            << " acquire_no_image=" << paths.acquire_no_image
+            << " present_out_of_date=" << paths.present_out_of_date
+            << " present_suboptimal=" << paths.present_suboptimal
+            << " zero_size_waits=" << paths.zero_size_waits
+            << " deferred_zero_extent=" << paths.deferred_zero_extent
+            << " recreations=" << paths.recreations
+            << " retired_via_queue=" << paths.retired_via_queue
+            << " retired_via_queue_idle=" << paths.retired_via_queue_idle << '\n';
   return status;
 }
 
@@ -1169,19 +1192,19 @@ int run(const Options &options) {
   Outcome outcome;
   int status = runApplication(options, validation, outcome);
   if (options.require_validation && validation.messages.load() != 0) {
-    std::fprintf(stderr, "example.gltf: error: the validation layer reported messages\n");
-    status = EXIT_FAILURE;
+    std::cerr << "example.gltf: error: the validation layer reported messages\n";
+    status = 1;
   }
-  if (status == EXIT_SUCCESS && !outcome.unsupported.empty())
-    std::printf(
-        "example.gltf: frames=SKIP reason=the device cannot sample the environment images: %s\n",
-        outcome.unsupported.c_str());
-  else if (status == EXIT_SUCCESS && outcome.click_skipped)
-    std::puts("example.gltf: click=SKIP reason=the window is not 640x480");
-  else if (status == EXIT_SUCCESS && outcome.resize_skipped)
-    std::puts("example.gltf: resize=SKIP reason=the window system did not resize the window");
-  else if (status == EXIT_SUCCESS)
-    std::printf("example.gltf: frames=PASS presented=%zu\n", outcome.presented);
+  if (status == 0 && !outcome.unsupported.empty())
+    std::cout
+        << "example.gltf: frames=SKIP reason=the device cannot sample the environment images: "
+        << outcome.unsupported << '\n';
+  else if (status == 0 && outcome.click_skipped)
+    std::cout << "example.gltf: click=SKIP reason=the window is not 640x480\n";
+  else if (status == 0 && outcome.resize_skipped)
+    std::cout << "example.gltf: resize=SKIP reason=the window system did not resize the window\n";
+  else if (status == 0)
+    std::cout << "example.gltf: frames=PASS presented=" << outcome.presented << '\n';
   return status;
 }
 } // namespace
@@ -1189,13 +1212,12 @@ int run(const Options &options) {
 int main(int argc, char **argv) {
   Options options;
   if (!parseOptions(argc, argv, options)) {
-    std::fprintf(
-        stderr,
-        "usage: terreate_example_gltf [--frames N] [--resize-at K] "
-        "[--model PATH] [--strict] [--require-validation] [--require-resize]"
-        " [--no-cull] [--zoom F] [--camera-yaw DEG] [--camera-pitch DEG]"
-        " [--pick X,Y] [--click X,Y[@K]]   (K must be smaller than N; F > 0; pitch within +-80)\n");
-    return EXIT_FAILURE;
+    std::cerr << "usage: terreate_example_gltf [--frames N] [--resize-at K] "
+                 "[--model PATH] [--strict] [--require-validation] [--require-resize]"
+                 " [--no-cull] [--zoom F] [--camera-yaw DEG] [--camera-pitch DEG]"
+                 " [--pick X,Y] [--click X,Y[@K]]   (K must be smaller than N; F > 0; pitch within "
+                 "+-80)\n";
+    return 1;
   }
   // A scripted run without a window system is reported as SKIP, never PASS.
   // (With a display configured, a failure to use it is a real failure, as in the
@@ -1205,8 +1227,8 @@ int main(int argc, char **argv) {
   const char *wayland = std::getenv("WAYLAND_DISPLAY");
   if (options.frames &&
       !((display != nullptr && *display != '\0') || (wayland != nullptr && *wayland != '\0'))) {
-    std::puts("example.gltf: frames=SKIP reason=no DISPLAY or WAYLAND_DISPLAY");
-    return EXIT_SUCCESS;
+    std::cout << "example.gltf: frames=SKIP reason=no DISPLAY or WAYLAND_DISPLAY\n";
+    return 0;
   }
 #endif
   return run(options);

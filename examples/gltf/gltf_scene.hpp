@@ -158,7 +158,7 @@ private:
   [[nodiscard]] auto submitBlocking(
       const graphics::Device &device, graphics::Queue queue, graphics::CommandPool &pool,
       const std::function<terreate::Result<void>(const graphics::CommandBuffer &)> &record,
-      const char *what) -> terreate::Result<void>;
+      std::string_view what) -> terreate::Result<void>;
   [[nodiscard]] auto uploadContent(graphics::Device &device, const graphics::Allocator &allocator,
                                    graphics::Queue queue, const asset::IblData &environment)
       -> terreate::Result<void>;
@@ -216,7 +216,7 @@ private:
 inline auto Scene::submitBlocking(
     const graphics::Device &device, graphics::Queue queue, graphics::CommandPool &pool,
     const std::function<terreate::Result<void>(const graphics::CommandBuffer &)> &record,
-    const char *what) -> terreate::Result<void> {
+    std::string_view what) -> terreate::Result<void> {
   constexpr std::uint64_t timeout_ns = 10'000'000'000;
   auto command = pool.allocatePrimary();
   if (!command)
@@ -235,13 +235,12 @@ inline auto Scene::submitBlocking(
   const auto receipt =
       graphics::submitFenced(device, queue, *fence, {&identity, 1}, {.command_buffers = commands});
   if (!receipt)
-    return failed(receipt, std::string("submit ") + what);
+    return failed(receipt, "submit " + std::string{what});
   const auto waited = fence->wait(timeout_ns);
   if (!waited || *waited != graphics::WaitStatus::satisfied) {
     // The GPU may still use the staging memory and the images: nothing can be destroyed safely.
-    std::fprintf(stderr, "gltf example: the upload fence of %s did not signal\n", what);
-    std::fflush(stderr);
-    std::_Exit(EXIT_FAILURE);
+    std::cerr << "gltf example: the upload fence of " << what << " did not signal\n" << std::flush;
+    std::_Exit(1);
   }
   return {};
 }

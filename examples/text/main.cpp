@@ -105,15 +105,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -154,16 +156,15 @@ struct Options {
   bool ui = false;
 };
 
-int fail(const char *what) {
-  std::fprintf(stderr, "example.text: error: %s\n", what);
-  return EXIT_FAILURE;
+int fail(std::string_view what) {
+  std::cerr << "example.text: error: " << what << '\n';
+  return 1;
 }
 
-template <typename T> int fail(const char *what, const terreate::Result<T> &result) {
-  std::fprintf(stderr, "example.text: error: %s: %s%s%s\n", what,
-               result.error().code().message().c_str(),
-               result.error().context().empty() ? "" : " in ", result.error().context().c_str());
-  return EXIT_FAILURE;
+template <typename T> int fail(std::string_view what, const terreate::Result<T> &result) {
+  std::cerr << "example.text: error: " << what << ": " << result.error().code().message()
+            << (result.error().context().empty() ? "" : " in ") << result.error().context() << '\n';
+  return 1;
 }
 
 bool hasName(const std::vector<std::string> &names, std::string_view wanted) {
@@ -179,7 +180,7 @@ struct ValidationSink {
       return;
     for (const auto &category : event.categories) {
       if (category == "VALIDATION") {
-        std::fprintf(stderr, "example.text: validation: %s\n", event.message.c_str());
+        std::cerr << "example.text: validation: " << event.message << '\n';
         messages.fetch_add(1, std::memory_order_relaxed);
         break;
       }
@@ -246,11 +247,12 @@ bool parseOptions(int argc, char **argv, Options &options) {
     const auto number = [&](std::optional<std::size_t> &out) {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const unsigned long long value = std::strtoull(argv[++i], &end, 10);
-      if (end == argv[i] || *end != '\0')
+      const std::string_view text{argv[++i]};
+      std::size_t value = 0;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc{} || end != text.data() + text.size())
         return false;
-      out = static_cast<std::size_t>(value);
+      out = value;
       return true;
     };
     if (argument == "--frames") {
@@ -275,9 +277,11 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (argument == "--em") {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const float value = std::strtof(argv[++i], &end);
-      if (end == argv[i] || *end != '\0' || !std::isfinite(value) || !(value > 0.0F))
+      const std::string_view text{argv[++i]};
+      float value = 0.0F;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value) ||
+          !(value > 0.0F))
         return false;
       options.em = value;
       options.em_given = true;
@@ -293,9 +297,11 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (argument == "--width") {
       if (i + 1 >= argc)
         return false;
-      char *end = nullptr;
-      const float value = std::strtof(argv[++i], &end);
-      if (end == argv[i] || *end != '\0' || !std::isfinite(value) || !(value > 0.0F))
+      const std::string_view text{argv[++i]};
+      float value = 0.0F;
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value) ||
+          !(value > 0.0F))
         return false;
       options.width = value;
       options.width_given = true;
@@ -313,29 +319,26 @@ bool parseOptions(int argc, char **argv, Options &options) {
   // --ui draws hand-built shapes: no font file and none of the other content modes.
   if (options.ui && (!options.fonts.empty() || options.text || options.bidi || options.em_given ||
                      options.script_given || options.width_given || options.rtl)) {
-    std::fputs("example.text: --ui is used alone (it draws hand-built shapes)\n", stderr);
+    std::cerr << "example.text: --ui is used alone (it draws hand-built shapes)\n";
     return false;
   }
   // --text is shaped from the fonts, so it needs at least one; so does --bidi.
   if ((options.text || options.bidi) && options.fonts.empty()) {
-    std::fprintf(stderr,
-                 "example.text: %s needs --font <file> (the hand-built shapes have no character "
-                 "map)\n",
-                 options.bidi ? "--bidi" : "--text");
+    std::cerr << "example.text: " << (options.bidi ? "--bidi" : "--text")
+              << " needs --font <file> (the hand-built shapes have no character map)\n";
     return false;
   }
   if (!options.bidi && (options.width_given || options.rtl)) {
-    std::fputs("example.text: --width and --rtl need --bidi\n", stderr);
+    std::cerr << "example.text: --width and --rtl need --bidi\n";
     return false;
   }
   if (options.bidi && options.script_given) {
-    std::fputs("example.text: --script is not used with --bidi (the script is detected from the "
-               "text)\n",
-               stderr);
+    std::cerr << "example.text: --script is not used with --bidi (the script is detected from the "
+                 "text)\n";
     return false;
   }
   if (!options.text && !options.bidi && (options.em_given || options.script_given)) {
-    std::fputs("example.text: --em and --script need --text\n", stderr);
+    std::cerr << "example.text: --em and --script need --text\n";
     return false;
   }
   // Requiring a resize needs one to be asked for.
@@ -415,11 +418,11 @@ terreate::Result<text_example::SceneContent> uiScene() {
   if (!built)
     return std::unexpected(built.error());
   for (const text_example::UiBox &box : built->boxes)
-    std::printf("example.text: ui box=%s node=%u rect=[%g,%g,%g,%g] lines=%zu glyphs=%zu\n",
-                box.name.c_str(), static_cast<unsigned>(box.node),
-                static_cast<double>(box.rect.min.x), static_cast<double>(box.rect.min.y),
-                static_cast<double>(box.rect.max.x), static_cast<double>(box.rect.max.y), box.lines,
-                box.glyphs);
+    std::cout << "example.text: ui box=" << box.name << " node=" << static_cast<unsigned>(box.node)
+              << " rect=[" << static_cast<double>(box.rect.min.x) << ','
+              << static_cast<double>(box.rect.min.y) << ',' << static_cast<double>(box.rect.max.x)
+              << ',' << static_cast<double>(box.rect.max.y) << "] lines=" << box.lines
+              << " glyphs=" << box.glyphs << '\n';
   return std::move(built->content);
 }
 #endif
@@ -491,7 +494,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     const auto capabilities = runtime->textInputCapabilities();
     if (!capabilities)
       return fail("ask the Runtime for the text input capabilities", capabilities);
-    std::puts(text_example::textInputLine(*capabilities).c_str());
+    std::cout << text_example::textInputLine(*capabilities) << '\n';
     auto live_content = live->content();
     if (!live_content)
       return fail("build the interactive scene", live_content);
@@ -508,23 +511,22 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   const auto loader = graphics::queryInstanceCapabilities();
   if (!loader)
     return fail("query the Vulkan loader", loader);
-  const bool has_validation =
-      hasName(loader->available_layers, "VK_LAYER_KHRONOS_validation") &&
-      hasName(loader->available_extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+  const bool has_validation = hasName(loader->available_layers, "VK_LAYER_KHRONOS_validation") &&
+                              hasName(loader->available_extensions, vk::EXTDebugUtilsExtensionName);
   if (options.require_validation && !has_validation)
     return fail("--require-validation: the validation layer or VK_EXT_debug_utils is missing");
   // Present fences (VK_KHR_swapchain_maintenance1) are used when the loader has
   // the Instance extensions they depend on; otherwise the example falls back.
   const bool loader_has_maintenance =
-      hasName(loader->available_extensions, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
-      hasName(loader->available_extensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+      hasName(loader->available_extensions, vk::KHRSurfaceMaintenance1ExtensionName) &&
+      hasName(loader->available_extensions, vk::KHRGetSurfaceCapabilities2ExtensionName);
   graphics::InstanceDescription instance_description;
-  instance_description.api_version = VK_API_VERSION_1_3;
+  instance_description.api_version = vk::ApiVersion13;
   instance_description.application_name = "terreate-text";
   instance_description.required_extensions = *surface_extensions;
   if (loader_has_maintenance)
-    instance_description.optional_extensions = {VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
-                                                VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME};
+    instance_description.optional_extensions = {vk::KHRSurfaceMaintenance1ExtensionName,
+                                                vk::KHRGetSurfaceCapabilities2ExtensionName};
   if (has_validation) {
     instance_description.required_layers = {"VK_LAYER_KHRONOS_validation"};
     instance_description.debug_utils = graphics::DebugUtilsMode::required;
@@ -573,14 +575,14 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
           continue;
         const auto &caps = candidate->capabilities();
         if (want_fences && !(caps.swapchain_maintenance1_available &&
-                             caps.swapchain_maintenance1.swapchainMaintenance1 == VK_TRUE))
+                             caps.swapchain_maintenance1.swapchainMaintenance1 == vk::True))
           continue;
         graphics::DeviceDescription description;
-        description.required_features_13.dynamicRendering = VK_TRUE;
-        description.required_features_13.synchronization2 = VK_TRUE;
+        description.required_features_13.dynamicRendering = vk::True;
+        description.required_features_13.synchronization2 = vk::True;
         if (want_fences) {
-          description.required_extensions = {VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME};
-          description.required_swapchain_maintenance1.swapchainMaintenance1 = VK_TRUE;
+          description.required_extensions = {vk::KHRSwapchainMaintenance1ExtensionName};
+          description.required_swapchain_maintenance1.swapchainMaintenance1 = vk::True;
         }
         if (!evaluation.resolution ||
             !graphics::applyPresentation(description, *evaluation.resolution))
@@ -604,9 +606,9 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   if (!queue.valid())
     return fail("the present Queue is missing");
   const auto native_queue = static_cast<VkQueue>(queue.nativeHandle());
-  std::printf("example.text: device=%s present-fences=%s\n",
-              chosen->capabilities().properties.deviceName.data(),
-              use_present_fences ? "yes" : "no (queue idle)");
+  std::cout << "example.text: device="
+            << std::string_view{chosen->capabilities().properties.deviceName}
+            << " present-fences=" << (use_present_fences ? "yes" : "no (queue idle)") << '\n';
 
   // The Allocator is declared first, so everything created from it is destroyed before it.
   auto allocator = graphics::createAllocator(*instance, *chosen, *device);
@@ -666,10 +668,10 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                                            pipeline_format, scene_options);
   if (!scene)
     return fail("create the text scene", scene);
-  std::printf("example.text: color-format=%s content=%s\n", vk::to_string(pipeline_format).c_str(),
-              source.c_str());
-  std::printf("example.text: glyphs=%zu atlases=%zu kinds=%s\n", scene->glyphCount(),
-              scene->atlasCount(), scene->kinds().c_str());
+  std::cout << "example.text: color-format=" << vk::to_string(pipeline_format)
+            << " content=" << source << '\n';
+  std::cout << "example.text: glyphs=" << scene->glyphCount() << " atlases=" << scene->atlasCount()
+            << " kinds=" << scene->kinds() << '\n';
 
   std::vector<Retired> retired;
   graphics::SwapchainRetirementQueue retirement;
@@ -722,8 +724,8 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     const bool collected = retirement.collect(*device).has_value();
     if (!collected) [[maybe_unused]]
       const auto reclaimed = retirement.reclaimAfterDeviceLoss(*device);
-    std::printf("example.text: shutdown retirement=queue-idle drained=%s\n",
-                collected ? "by-collect" : "by-device-loss-reclaim");
+    std::cout << "example.text: shutdown retirement=queue-idle drained="
+              << (collected ? "by-collect" : "by-device-loss-reclaim") << '\n';
     retired.clear();
   };
 
@@ -732,7 +734,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   const auto drop_current = [&]() {
     if (!current)
       return;
-    const char *fallback_reason = "no present fences on this device";
+    std::string_view fallback_reason = "no present fences on this device";
     if (use_present_fences && !current->tainted) {
       fallback_reason = "the retirement queue refused the generation";
       std::vector<vk::Fence> fences;
@@ -744,7 +746,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
       uses.no_pending_present = fences.empty();
       if (retirement.retire(*device, current->swapchain, uses)) {
         ++paths.retired_via_queue;
-        std::puts("example.text: retired generation=queue");
+        std::cout << "example.text: retired generation=queue\n";
         retired.push_back(
             Retired{std::move(current->render_done), std::move(current->present_fences)});
         current.reset();
@@ -754,7 +756,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     if (use_present_fences && current->tainted)
       fallback_reason = "a present was out_of_date, its fence may never signal";
     ++paths.retired_via_queue_idle;
-    std::printf("example.text: retired generation=queue-idle reason=%s\n", fallback_reason);
+    std::cout << "example.text: retired generation=queue-idle reason=" << fallback_reason << '\n';
     vkQueueWaitIdle(native_queue);
     current.reset();
   };
@@ -772,8 +774,8 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
         graphics::recreateSwapchain(*instance, *device, *chosen, *surface, current->swapchain,
                                     graphics::PresentationRequest{}, request);
     if (!result.has_value()) {
-      std::fprintf(stderr, "example.text: error: recreate the Swapchain: %s\n",
-                   result.error().code().message().c_str());
+      std::cerr << "example.text: error: recreate the Swapchain: "
+                << result.error().code().message() << '\n';
       return Recreated::failed;
     }
     if (result->status == graphics::RecreationStatus::deferred_zero_extent)
@@ -812,7 +814,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
 #if defined(TERREATE_EXAMPLE_TEXT_UI_INPUT)
     if (live)
       for (const std::string &line : live->handle(batch.events))
-        std::puts(line.c_str());
+        std::cout << line << '\n';
 #endif
     for (const auto &event : batch.events) {
       if (std::holds_alternative<platform::CloseRequested>(event.data))
@@ -903,7 +905,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     // 3. The previous frame must be done before its objects are reused: the command buffer, and
     // the instance buffer the pool serves again once it has seen that frame complete.
     if (in_flight) {
-      if (!in_flight->wait(UINT64_MAX))
+      if (!in_flight->wait(std::numeric_limits<std::uint64_t>::max()))
         return fail("wait for the previous frame");
       spent_fences.push_back(std::move(*in_flight));
       in_flight.reset();
@@ -1052,7 +1054,7 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
     present.wait_semaphores = present_waits;
     if (use_present_fences) {
       if (current->armed[index]) {
-        if (!current->present_fences[index].wait(UINT64_MAX) ||
+        if (!current->present_fences[index].wait(std::numeric_limits<std::uint64_t>::max()) ||
             !current->present_fences[index].reset())
           return fail("reuse the present fence");
         current->armed[index] = false;
@@ -1081,15 +1083,16 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
   // path relies on), then the scope guard idles the Queue and drains the queue.
   if (current && use_present_fences)
     for (std::size_t i = 0; i < current->present_fences.size(); ++i)
-      if (current->armed[i] && !current->present_fences[i].wait(UINT64_MAX))
+      if (current->armed[i] &&
+          !current->present_fences[i].wait(std::numeric_limits<std::uint64_t>::max()))
         return fail("wait for a present fence at shutdown");
 
   outcome.presented = presented;
-  int status = EXIT_SUCCESS;
+  int status = 0;
   if (options.frames && presented < *options.frames) {
-    std::fprintf(stderr, "example.text: error: presented %zu of %zu frames\n", presented,
-                 *options.frames);
-    status = EXIT_FAILURE;
+    std::cerr << "example.text: error: presented " << presented << " of " << *options.frames
+              << " frames\n";
+    status = 1;
   }
   if (options.resize_at && resize_requested) {
     const auto after = window->framebufferSize();
@@ -1100,41 +1103,42 @@ int runApplication(const Options &options, ValidationSink &validation, Outcome &
                                                  after->height != size_at_resize_request.height));
     const std::size_t recreated = recreations - recreations_at_resize_request;
     if (changed && recreated == 0) {
-      std::fprintf(stderr, "example.text: error: the window was resized but the Swapchain was not "
-                           "recreated\n");
-      status = EXIT_FAILURE;
+      std::cerr << "example.text: error: the window was resized but the Swapchain was not "
+                   "recreated\n";
+      status = 1;
     }
     if (changed) {
-      std::printf("example.text: resize=observed recreations-since-request=%zu\n", recreated);
+      std::cout << "example.text: resize=observed recreations-since-request=" << recreated << '\n';
     } else if (options.require_resize) {
       // The window system did not resize the window (a tiling compositor, for
       // one): this run did not test a resize. run() reports it as SKIP, but only
       // when nothing else failed.
       outcome.resize_skipped = true;
     } else {
-      std::printf("example.text: resize=refused-by-the-window-system\n");
+      std::cout << "example.text: resize=refused-by-the-window-system\n";
     }
   }
   if (options.require_resize && !resize_requested) {
-    std::fprintf(stderr, "example.text: error: --require-resize but no resize was requested\n");
-    status = EXIT_FAILURE;
+    std::cerr << "example.text: error: --require-resize but no resize was requested\n";
+    status = 1;
   }
   // The pool's own account of the dynamic line: one buffer, leased again every frame.
   const auto pool = scene->poolStatistics();
-  std::printf("example.text: dynamic-line buffers created=%llu reused=%llu\n",
-              static_cast<unsigned long long>(pool.created_count),
-              static_cast<unsigned long long>(pool.reused_count));
+  std::cout << "example.text: dynamic-line buffers created=" << pool.created_count
+            << " reused=" << pool.reused_count << '\n';
   // Counted where each path is taken. Shutdown always idles the Queue first (the
   // scope guard, which reports its own path), so it never exercises the retirement
   // queue on its own. A queue idle before a pipeline rebuild is not counted here.
-  std::printf("example.text: paths acquire_out_of_date=%zu acquire_suboptimal=%zu "
-              "acquire_no_image=%zu present_out_of_date=%zu present_suboptimal=%zu "
-              "zero_size_waits=%zu deferred_zero_extent=%zu recreations=%zu "
-              "retired_via_queue=%zu retired_via_queue_idle=%zu\n",
-              paths.acquire_out_of_date, paths.acquire_suboptimal, paths.acquire_no_image,
-              paths.present_out_of_date, paths.present_suboptimal, paths.zero_size_waits,
-              paths.deferred_zero_extent, paths.recreations, paths.retired_via_queue,
-              paths.retired_via_queue_idle);
+  std::cout << "example.text: paths acquire_out_of_date=" << paths.acquire_out_of_date
+            << " acquire_suboptimal=" << paths.acquire_suboptimal
+            << " acquire_no_image=" << paths.acquire_no_image
+            << " present_out_of_date=" << paths.present_out_of_date
+            << " present_suboptimal=" << paths.present_suboptimal
+            << " zero_size_waits=" << paths.zero_size_waits
+            << " deferred_zero_extent=" << paths.deferred_zero_extent
+            << " recreations=" << paths.recreations
+            << " retired_via_queue=" << paths.retired_via_queue
+            << " retired_via_queue_idle=" << paths.retired_via_queue_idle << '\n';
   return status;
 }
 
@@ -1146,13 +1150,13 @@ int run(const Options &options) {
   Outcome outcome;
   int status = runApplication(options, validation, outcome);
   if (options.require_validation && validation.messages.load() != 0) {
-    std::fprintf(stderr, "example.text: error: the validation layer reported messages\n");
-    status = EXIT_FAILURE;
+    std::cerr << "example.text: error: the validation layer reported messages\n";
+    status = 1;
   }
-  if (status == EXIT_SUCCESS && outcome.resize_skipped)
-    std::puts("example.text: resize=SKIP reason=the window system did not resize the window");
-  else if (status == EXIT_SUCCESS)
-    std::printf("example.text: frames=PASS presented=%zu\n", outcome.presented);
+  if (status == 0 && outcome.resize_skipped)
+    std::cout << "example.text: resize=SKIP reason=the window system did not resize the window\n";
+  else if (status == 0)
+    std::cout << "example.text: frames=PASS presented=" << outcome.presented << '\n';
   return status;
 }
 } // namespace
@@ -1160,20 +1164,20 @@ int run(const Options &options) {
 int main(int argc, char **argv) {
   Options options;
   if (!parseOptions(argc, argv, options)) {
-    std::fprintf(stderr, "usage: terreate_example_text [--frames N] [--resize-at K] "
-                         "[--require-validation] [--require-resize]"
+    std::cerr << "usage: terreate_example_text [--frames N] [--resize-at K] "
+                 "[--require-validation] [--require-resize]"
 #if defined(TERREATE_EXAMPLE_TEXT_FREETYPE)
-                         " [--font <file> [--font <fallback>]] [--text <utf8>] [--em <px>]"
-                         " [--script <tag>]"
+                 " [--font <file> [--font <fallback>]] [--text <utf8>] [--em <px>]"
+                 " [--script <tag>]"
 #endif
 #if defined(TERREATE_EXAMPLE_TEXT_BIDI)
-                         " [--bidi [--width <px>] [--rtl]]"
+                 " [--bidi [--width <px>] [--rtl]]"
 #endif
 #if defined(TERREATE_EXAMPLE_TEXT_UI)
-                         " [--ui]"
+                 " [--ui]"
 #endif
-                         "   (K must be smaller than N)\n");
-    return EXIT_FAILURE;
+                 "   (K must be smaller than N)\n";
+    return 1;
   }
   // A scripted run without a window system is reported as SKIP, never PASS.
   // (With a display configured, a failure to use it is a real failure, as in the
@@ -1183,8 +1187,8 @@ int main(int argc, char **argv) {
   const char *wayland = std::getenv("WAYLAND_DISPLAY");
   if (options.frames &&
       !((display != nullptr && *display != '\0') || (wayland != nullptr && *wayland != '\0'))) {
-    std::puts("example.text: frames=SKIP reason=no DISPLAY or WAYLAND_DISPLAY");
-    return EXIT_SUCCESS;
+    std::cout << "example.text: frames=SKIP reason=no DISPLAY or WAYLAND_DISPLAY\n";
+    return 0;
   }
 #endif
   return run(options);

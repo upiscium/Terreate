@@ -32,10 +32,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <format>
+#include <iostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,8 +50,8 @@ using Bytes = std::vector<std::byte>;
 /// The value of a procedural mesh that cannot fail for the constants used here; aborts otherwise.
 template <typename T> [[nodiscard]] auto must(terreate::Result<T> result) -> T {
   if (!result) {
-    std::fprintf(stderr, "gltf_builder: a procedural mesh failed: %s\n",
-                 result.error().code().message().c_str());
+    std::cerr << "gltf_builder: a procedural mesh failed: " << result.error().code().message()
+              << '\n';
     std::abort();
   }
   return std::move(*result);
@@ -146,7 +146,7 @@ inline void putChunk(Bytes &png, std::string_view type, const Bytes &payload) {
   for (std::uint32_t y = 0; y < size; ++y) {
     for (std::uint32_t x = 0; x < size; ++x) {
       const auto &texel = (((x / cell) + (y / cell)) % 2) == 0 ? light : dark;
-      std::memcpy(pixels.data() + ((std::size_t{y} * size + x) * 4), texel.data(), 4);
+      std::ranges::copy(texel, pixels.data() + ((std::size_t{y} * size + x) * 4));
     }
   }
   return pixels;
@@ -238,13 +238,13 @@ public:
     int index_type = 0;
     std::size_t index_count = 0;
     if (const auto *u16 = std::get_if<std::vector<std::uint16_t>>(&mesh.indices)) {
-      index_bytes.resize(u16->size() * 2);
-      std::memcpy(index_bytes.data(), u16->data(), index_bytes.size());
+      const auto bytes = std::as_bytes(std::span{*u16});
+      index_bytes.assign(bytes.begin(), bytes.end());
       index_type = 5123;
       index_count = u16->size();
     } else if (const auto *u32 = std::get_if<std::vector<std::uint32_t>>(&mesh.indices)) {
-      index_bytes.resize(u32->size() * 4);
-      std::memcpy(index_bytes.data(), u32->data(), index_bytes.size());
+      const auto bytes = std::as_bytes(std::span{*u32});
+      index_bytes.assign(bytes.begin(), bytes.end());
       index_type = 5125;
       index_count = u32->size();
     }

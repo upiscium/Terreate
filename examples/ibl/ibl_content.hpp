@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <span>
 #include <utility>
@@ -107,8 +106,8 @@ template <typename Radiance>
         const Vec3 value = radiance(normalized(direction));
         const std::array<float, 4> texel{static_cast<float>(value[0]), static_cast<float>(value[1]),
                                          static_cast<float>(value[2]), 1.0F};
-        std::memcpy(bytes->data() + ((std::size_t{y} * face_size + x) * sizeof(texel)),
-                    texel.data(), sizeof(texel));
+        std::ranges::copy(std::as_bytes(std::span{texel}),
+                          bytes->data() + ((std::size_t{y} * face_size + x) * sizeof(texel)));
       }
     }
   }

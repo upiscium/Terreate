@@ -27,6 +27,7 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <optional>
 #include <span>
 #include <string>
@@ -126,7 +127,7 @@ void testDemoModel() {
   check(loaded->report.unsupported.empty() && loaded->report.diagnostic_warnings == 0,
         "the generated model has nothing unsupported and no warning");
   if (!loaded->report.unsupported.empty())
-    ge::print(loaded->report, stderr);
+    ge::print(loaded->report, std::cerr);
 
   auto plan = ge::prepare(std::move(*loaded));
   if (!check(static_cast<bool>(plan), "the plan is made"))
@@ -134,7 +135,7 @@ void testDemoModel() {
   check(plan->report.problemCount() == 0,
         "the plan of the generated model reports nothing (strict would pass)");
   if (plan->report.problemCount() != 0)
-    ge::print(plan->report, stderr);
+    ge::print(plan->report, std::cerr);
   check(plan->draws.size() == ge::demo::draw_count, "8 draws");
   check(plan->materials.size() == 8, "7 materials and the default one");
   check(plan->uploads.size() == 2 && plan->uploads[0] &&
