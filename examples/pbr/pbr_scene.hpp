@@ -79,11 +79,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <expected>
 #include <functional>
+#include <iostream>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -253,7 +252,8 @@ inline constexpr std::array<std::uint8_t, 4> checker_dark{40, 32, 28, 255};
     for (std::uint32_t x = 0; x < texture_size; ++x) {
       const bool light = (((x / cell) + (y / cell)) % 2) == 0;
       const auto &texel = light ? checker_light : checker_dark;
-      std::memcpy(image.data.data() + ((std::size_t{y} * texture_size + x) * 4), texel.data(), 4);
+      std::ranges::copy(std::as_bytes(std::span{texel}),
+                        image.data.data() + ((std::size_t{y} * texture_size + x) * 4));
     }
   }
   return image;
@@ -294,7 +294,8 @@ inline constexpr std::array<std::uint8_t, 4> checker_dark{40, 32, 28, 255};
           static_cast<std::uint8_t>(std::lround((0.5 * nx + 0.5) * 255.0)),
           static_cast<std::uint8_t>(std::lround((0.5 * ny + 0.5) * 255.0)),
           static_cast<std::uint8_t>(std::lround((0.5 * nz + 0.5) * 255.0)), 255};
-      std::memcpy(image.data.data() + ((std::size_t{y} * texture_size + x) * 4), texel.data(), 4);
+      std::ranges::copy(std::as_bytes(std::span{texel}),
+                        image.data.data() + ((std::size_t{y} * texture_size + x) * 4));
     }
   }
   return image;
@@ -419,7 +420,7 @@ private:
   [[nodiscard]] auto submitBlocking(
       const graphics::Device &device, graphics::Queue queue, graphics::CommandPool &pool,
       const std::function<terreate::Result<void>(const graphics::CommandBuffer &)> &record,
-      const char *what) -> terreate::Result<void>;
+      std::string_view what) -> terreate::Result<void>;
   [[nodiscard]] auto uploadMesh(const graphics::Device &device,
                                 const graphics::Allocator &allocator, graphics::Queue queue)
       -> terreate::Result<void>;
@@ -466,7 +467,7 @@ private:
 inline auto Scene::submitBlocking(
     const graphics::Device &device, graphics::Queue queue, graphics::CommandPool &pool,
     const std::function<terreate::Result<void>(const graphics::CommandBuffer &)> &record,
-    const char *what) -> terreate::Result<void> {
+    std::string_view what) -> terreate::Result<void> {
   constexpr std::uint64_t timeout_ns = 10'000'000'000;
   auto command = pool.allocatePrimary();
   if (!command)
@@ -485,13 +486,12 @@ inline auto Scene::submitBlocking(
   const auto receipt =
       graphics::submitFenced(device, queue, *fence, {&identity, 1}, {.command_buffers = commands});
   if (!receipt)
-    return failed(receipt, std::string("submit ") + what);
+    return failed(receipt, "submit " + std::string{what});
   const auto waited = fence->wait(timeout_ns);
   if (!waited || *waited != graphics::WaitStatus::satisfied) {
     // The GPU may still use the staging memory and the images: nothing can be destroyed safely.
-    std::fprintf(stderr, "pbr example: the upload fence of %s did not signal\n", what);
-    std::fflush(stderr);
-    std::_Exit(EXIT_FAILURE);
+    std::cerr << "pbr example: the upload fence of " << what << " did not signal\n" << std::flush;
+    std::_Exit(1);
   }
   return {};
 }

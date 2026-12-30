@@ -51,10 +51,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <numbers>
 #include <optional>
@@ -154,13 +154,13 @@ struct Report {
   }
 };
 
-inline void print(const Report &report, std::FILE *out = stdout) {
-  const auto section = [&](const char *title, const std::vector<std::string> &lines) {
+inline void print(const Report &report, std::ostream &out = std::cout) {
+  const auto section = [&](std::string_view title, const std::vector<std::string> &lines) {
     if (lines.empty())
       return;
-    std::fprintf(out, "%s (%zu):\n", title, lines.size());
+    out << title << " (" << lines.size() << "):\n";
     for (const std::string &line : lines)
-      std::fprintf(out, "  %s\n", line.c_str());
+      out << "  " << line << '\n';
   };
   section("unsupported by the decoder", report.unsupported);
   section("decoder diagnostics", report.diagnostics);
@@ -168,7 +168,7 @@ inline void print(const Report &report, std::FILE *out = stdout) {
   section("not drawn or changed by this example", report.refused);
   section("texture uploads", report.textures);
   if (report.problemCount() == 0 && report.diagnostics.empty())
-    std::fprintf(out, "model report: nothing unsupported, ignored or refused\n");
+    out << "model report: nothing unsupported, ignored or refused\n";
 }
 
 /// A decoded model with the decoder's report.
