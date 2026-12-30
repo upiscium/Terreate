@@ -380,31 +380,306 @@ other headless tests (the [test matrix](development/graphics-test-matrix.md) exp
 
 ## 3. Draw something
 
-Continue with the examples, in this order ([all of them](examples.md)):
+This section adds two programs to the project of section 2: one draws a triangle in a window, the
+other changes it into a quad. Both are complete files in the repository,
+[`examples/draw`](https://github.com/upiscium/Terreate/tree/main/examples/draw), and are included
+here unchanged: the CTests `example.draw_triangle` and `example.draw_quad` build and run them, so
+this page cannot drift from code that works.
 
-1. **Triangle** (`examples/triangle`): a window, a Swapchain and an application-owned frame loop that
-   recreates the Swapchain on resize. Read the header comment first; it lists the native Vulkan calls
-   the file still makes.
-2. **Textured quad** (`examples/textured_quad`): vertex, index and uniform buffers, an uploaded texture,
-   a descriptor set and depth. It also keeps a gap report of what the API could not yet express.
-3. **Text** (`examples/text`, needs the Asset-Graphics Integration): glyphs drawn from baked atlases with the
-   glyph renderer, a distance field kept sharp at several sizes, and a line rebuilt every frame
-   (see [Glyph quads](architecture/asset_graphics_glyph.md), "Drawing text with a baked atlas").
+### Add the files to your project
 
-`just project::build` builds the examples (they need the Platform-Graphics Integration, which is on by
-default). Start one from the `Terreate` directory with `.build/default/examples/<name>/terreate_example_<name>`,
-for example:
+Copy three files from `examples/draw` into your project directory, next to `main.cpp`:
+
+| File | What it is |
+| --- | --- |
+| `triangle.cpp` | the triangle program |
+| `quad.cpp` | the same program, changed to draw a quad |
+| `draw_spirv.hpp` | the compiled shaders of both programs (SPIR-V words in a C++ array; [the shaders](#the-shaders) below) |
+
+Download them from [the repository](https://github.com/upiscium/Terreate/tree/main/examples/draw), in the
+project directory:
 
 ```sh
-.build/default/examples/triangle/terreate_example_triangle
+for file in triangle.cpp quad.cpp draw_spirv.hpp; do
+  curl -fsSLO "https://raw.githubusercontent.com/upiscium/Terreate/main/examples/draw/$file"
+done
 ```
 
-The windowed ones run until you close the window.
+They are on `main` and newer than the releases `v0.3.0` and `v0.3.1`, so a clone of a release (C) does not
+contain them. With A or B, build against a Terreate commit that has them as well
+(`nix flake update terreate`, or a newer `GIT_TAG`), so that the programs and the library match.
+
+A window needs the Platform component (GLFW) and the Platform-Graphics Integration, which connects a window
+to Vulkan. `Terreate::IntegrationPlatformGraphics` brings Platform and Graphics with it, so each program
+links only that. Your `CMakeLists.txt` for A and C becomes:
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.28)
+project(app CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)   # no C++ modules; keeps compile_commands.json readable by clangd
+
+find_package(Terreate 0.3 REQUIRED COMPONENTS Graphics IntegrationPlatformGraphics)
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE Terreate::Graphics)
+
+add_executable(triangle triangle.cpp)
+target_link_libraries(triangle PRIVATE Terreate::IntegrationPlatformGraphics)
+add_executable(quad quad.cpp)
+target_link_libraries(quad PRIVATE Terreate::IntegrationPlatformGraphics)
+```
+
+For B, add the last four lines after `FetchContent_MakeAvailable(terreate)`. Nothing else changes: the
+flake of A already brings GLFW, and for B and C GLFW is one of the [dependencies](#what-you-need).
+Build and run, in the same shell as before:
+
+```sh
+cmake --build build
+./build/triangle
+```
+
+A 640 x 480 window opens with a triangle on a dark background: red at the top, green at the bottom right,
+blue at the bottom left, the colors blended in between. The program prints the name of the device it
+chose, and runs until you close the window. Resize the window and the triangle follows it.
+
+If the Vulkan validation layer is installed, the program turns it on and prints its warnings and errors as
+`validation:` lines; a correct run prints none. The last line of the run says whether it was on
+(`validation=on`). The flake of A does not bring the layer: add `pkgs.vulkan-validation-layers` to
+`nativeBuildInputs` to have it (Debian: `vulkan-validationlayers`). Warnings of the Vulkan loader itself
+(about a driver or a layer it skips, for example) are printed as `diagnostic:` lines. Without a window
+system (no `DISPLAY` or `WAYLAND_DISPLAY`) the program stops with `error: create the Platform Runtime`.
+`--frames N` presents N frames and exits, which is how the CTests run it.
+
+### The triangle, part by part
+
+Here is `triangle.cpp`, in the order you read it. The numbered comments in `run()` match the headings
+below. Every step follows the [habits](#what-terreate-is-and-is-not) of section 2:
+a request, resolved against what the machine offers, then created; every wait is a call you can see.
+
+**The top of the file**: the headers, a sink for the diagnostics, the `Vertex` the shader reads, a helper that
+creates a Buffer and copies bytes into it, and `Target`, which keeps the Swapchain together with one
+semaphore per Swapchain image.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:end-before: "int run("
+:lineno-match:
+```
+
+**1. Window, Instance and Surface.** Platform opens the window (`createRuntime`, `createWindow`). GLFW
+names the Instance extensions it needs to present, and they become required in the Instance request. The
+validation layer and `VK_EXT_debug_utils` are optional: used when installed, with their messages sent to
+the sink. `createWindowSurface` (the Platform-Graphics Integration) makes the Vulkan Surface of the window.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "int run("
+:end-before: "// ---- 2."
+:lineno-match:
+```
+
+**2. Physical device and Device.** `evaluateSurfaceCandidates` asks every physical device whether it can
+present to this Surface, and with what. The program takes the first one that can and that has
+the two Vulkan 1.3 features its recording uses (dynamic rendering and synchronization2); you can choose
+by any rule you like. `applyPresentation` adds what presenting needs to the Device request: the swapchain
+extension and a Queue named `"present"` that can both draw and present.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 2."
+:end-before: "// ---- 3."
+:lineno-match:
+```
+
+**3. The vertices.** Three `Vertex` values go into a Buffer. `createFilledBuffer` (at the top of the
+file) asks for host-visible memory (`BufferMemoryIntent::host_sequential_write`), maps it, copies the
+bytes, flushes and unmaps. The GPU reads the data from there directly; no upload step is needed.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 3."
+:end-before: "// ---- 4."
+:lineno-match:
+```
+
+**4. The pipeline.** The shader modules are made from the SPIR-V in `draw_spirv.hpp`. `vertexLayout`
+describes how the vertex shader reads a `Vertex`: you state the location and the format of each member,
+and the offsets and the stride come from the struct. The pipeline is made for one image format (the
+Swapchain's), so `make_pipeline` is a lambda that the loop can call again if that format changes.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 4."
+:end-before: "// ---- 5."
+:lineno-match:
+```
+
+**5. The Swapchain.** It is resolved from what the Surface supports (step 2) and the size of the window,
+then created. `make_target` adds one "rendering done" semaphore per Swapchain image: the present of an
+image waits for the semaphore of that image.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 5."
+:end-before: "// ---- 6."
+:lineno-match:
+```
+
+**6. What one frame needs.** A command buffer, a semaphore that the acquire of an image signals, and a fence
+that tells when the frame is done. The fence starts signaled, so the first frame does not wait. Then comes
+the one native Vulkan call of the program: destroying an object never waits for the GPU, so `IdleOnExit`
+waits for the Queue to be idle on every way out of `run()`, before the objects above are destroyed.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 6."
+:end-before: "// ---- 7."
+:lineno-match:
+```
+
+**7. The frame loop.** It is yours, and each turn does the same steps in order:
+
+1. Read the window's events: close, or a new framebuffer size.
+2. After a resize, replace the Swapchain (`recreateSwapchain`). A minimized window has no size; the
+   program then waits for events and tries again. The old Swapchain and its semaphores may be destroyed
+   only when the GPU is done with them, so the program waits for the Queue to be idle first.
+3. Wait for the fence of the previous frame, so its command buffer and semaphore can be used again.
+4. Acquire an image. `out_of_date` means the Swapchain no longer fits the window: replace it first.
+5. Record: a barrier that makes the image a color attachment, rendering that clears it, the pipeline, the
+   vertex Buffer and the draw of 3 vertices, then a barrier that makes it presentable.
+   `GraphicsBindingState` checks the draw against what is bound before the native call.
+6. Submit: wait for the acquire, signal the image's semaphore and the frame's fence.
+7. Present the image after its semaphore.
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "// ---- 7."
+:end-before: "} // namespace"
+:lineno-match:
+```
+
+`main` reads `--frames N` and reports SKIP for a test run without a window system:
+
+```{literalinclude} ../examples/draw/triangle.cpp
+:language: cpp
+:start-at: "int main("
+:lineno-match:
+```
+
+### The shaders
+
+The vertex shader passes the position on and hands the color to the fragment shader, which writes it;
+the color is interpolated between the corners. Locations 0 and 1 are the ones `vertexLayout` names in step 4.
+
+```{literalinclude} ../examples/draw/shaders/draw.vert
+:language: glsl
+```
+
+```{literalinclude} ../examples/draw/shaders/draw.frag
+:language: glsl
+```
+
+Vulkan takes shaders as SPIR-V, not GLSL. `draw_spirv.hpp` holds the SPIR-V of these two files, compiled
+once and stored as `std::array<std::uint32_t, N>` values. That is why building the programs needs no
+shader compiler, in any of the three ways: you only copy the header. Terreate's own shaders (the
+Rendering-Graphics presets) are shipped the same way. Compiling GLSL at run time is possible too, with the
+optional [shaderc Adapter](architecture/graphics_shaderc.md), but it adds a dependency these programs do
+not need.
+
+To change a shader, you need `glslangValidator` (glslang) and `spirv-val` (SPIRV-Tools):
+
+| Way | How to get them |
+| --- | --- |
+| A | in your `flake.nix`: `nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.glslang pkgs.spirv-tools ];` |
+| B, C | your distribution's packages (Debian: `glslang-tools` and `spirv-tools`); Terreate's `nix develop` shell has both |
+
+Then copy `examples/draw/shaders` (the GLSL and the script `make_draw_spirv.sh`) into your project, next to
+`draw_spirv.hpp`, edit the GLSL and run `shaders/make_draw_spirv.sh`. It compiles both files, checks them
+with `spirv-val` and writes `draw_spirv.hpp` again. Rebuild, and the programs use the new shaders.
+
+### From a triangle to a quad
+
+A quad is two triangles that share two corners. You could put six vertices in the vertex Buffer, but an
+*index Buffer* lets each corner be stored once: the draw reads the indices 0, 1, 2 and 2, 3, 0, and each
+index picks a vertex. `quad.cpp` is `triangle.cpp` with two changes (and its own comments and name); the
+shaders, the pipeline and the rest of the frame loop stay as they are.
+
+**Step 3 holds four vertices and six indices**, each in a Buffer. `createFilledBuffer` serves both; the
+indices get the `eIndexBuffer` usage.
+
+```{literalinclude} ../examples/draw/quad.cpp
+:language: cpp
+:start-at: "// ---- 3."
+:end-before: "// ---- 4."
+:lineno-match:
+```
+
+**The draw in step 7 uses them.** `recordBindIndexBuffer` binds the indices (16-bit:
+`vk::IndexType::eUint16`), and `recordDrawIndexed` draws 6 indices where the triangle called `recordDraw`
+with 3 vertices:
+
+```{literalinclude} ../examples/draw/quad.cpp
+:language: cpp
+:start-at: "!graphics::recordBindVertexBuffers("
+:end-at: "!graphics::recordDrawIndexed("
+:lineno-match:
+```
+
+Run it with `./build/quad`: the window shows a rectangle with a red, a green, a blue and a white corner (a
+rectangle, not a square: clip space runs from -1 to 1 across the window's width and its height alike, so
+the shape stretches with the window). To see every changed line, compare the two files:
+`diff triangle.cpp quad.cpp`.
+
+### What the programs leave out
+
+They are the shortest complete programs, not the most careful ones. The repository's other examples show
+what is left out:
+
+- **Waiting less.** When the window changes size, and at the end, the programs wait for the Queue to be
+  idle (`vkQueueWaitIdle`) before the old Swapchain goes. `examples/triangle` instead proves with present
+  fences that the presents are done and hands the old Swapchain to a retirement queue
+  ([retirement](architecture/gpu_retirement.md)), and it counts which of these paths ran.
+- **Faster memory.** The vertices stay in host-visible memory. `examples/textured_quad` copies them into
+  device-local memory with an upload batch ([upload batch](architecture/upload_batch.md)).
+- **More than vertices.** Textures, uniform buffers, descriptor sets and depth are in `examples/textured_quad`;
+  meshes from the Asset module, and lighting, in `examples/mesh` and [section 4](#4-put-a-mesh-or-a-texture-on-the-gpu).
+
+What could not be made shorter is the API at work: the request, plan and create steps for the Instance,
+the Device and the Swapchain; the image barriers before and after rendering; the semaphores and the fence of
+the frame loop. Terreate makes each of them a checked call, but does not hide them, because they are the
+decisions of your program.
+
+### What to read next
+
+The [examples page](examples.md) lists every example with its CTest. In order:
+
+1. **Triangle** (`examples/triangle`): the same triangle, with present fences, a retirement queue and a
+   report of which paths ran.
+2. **Textured quad** (`examples/textured_quad`): an upload to device-local memory, a uniform buffer, a
+   texture with a sampler, a descriptor set and depth.
+3. **Mesh** (`examples/mesh`): meshes uploaded with the Asset-Graphics Integration and drawn with the
+   shader presets of the Rendering-Graphics Integration.
+4. **Text** (`examples/text`): glyphs drawn from baked atlases (see [Glyph quads](architecture/asset_graphics_glyph.md),
+   "Drawing text with a baked atlas").
+
+`just project::build` builds them (they need the Platform-Graphics Integration, which is on by default).
+Start one from the `Terreate` directory with `.build/default/examples/<name>/terreate_example_<name>`,
+for example `.build/default/examples/triangle/terreate_example_triangle`. The windowed ones run until you
+close the window.
+
+## 4. Put a mesh or a texture on the GPU
+
+The Asset module describes meshes and images on the CPU, and the optional Asset-Graphics Integration
+(component `IntegrationAssetGraphics`, linked as `Terreate::IntegrationAssetGraphics`) puts them on the GPU.
+The snippets below are fragments, not programs: `device`, `allocator` and `queue` are the objects of the
+programs of section 3 (`*device`, `*allocator` and `queue` there), and `terreate::unwrap` ends the program
+at an error instead of returning it. `examples/mesh` draws uploaded meshes in a complete program.
 
 ### Your first mesh on the GPU
 
-With the optional Asset-Graphics Integration (`Terreate::IntegrationAssetGraphics`), one call puts a mesh on
-the GPU. It **blocks** until the copy is done, which is fine at start-up:
+One call puts a mesh on the GPU. It **blocks** until the copy is done, which is fine at start-up:
 
 ```cpp
 #include <terreate/asset/primitives.hpp>
@@ -455,7 +730,7 @@ auto sampler = terreate::unwrap(graphics::createSampler(device, sampler_descript
 (Mind `view_type` for images with several layers.) `submitImageUpload` is the non-blocking version, with your
 own command buffer, fence and queue, and a receipt for your `RetirementQueue`.
 
-## 4. Where to look next
+## 5. Where to look next
 
 | I want to... | Read | API reference |
 | --- | --- | --- |

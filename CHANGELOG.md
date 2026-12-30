@@ -17,6 +17,10 @@ public API (the installed package is compatible only within the same `MAJOR.MINO
   default for a top-level build, off as a subproject) turns the tests and examples off; the examples need it. Getting
   Started lists these ways first and keeps the clone, build and install of a release for `v0.3.x` and for working
   on Terreate.
+- Getting Started, "3. Draw something", draws a triangle and then a quad with two short, complete programs
+  (`examples/draw`, CTests `example.draw_triangle` and `example.draw_quad`), included on the page part by part, with
+  the shaders and how to add the programs to the reader's project. The snippets that put a mesh or a texture on the
+  GPU move to a new section 4; "Where to look next" is section 5.
 
 ### Changed
 
